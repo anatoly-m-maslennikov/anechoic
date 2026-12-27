@@ -44,6 +44,12 @@ As-Is realization facts to the published Formal Spec.
    Preserve the existing Static checks and their coverage. Verify that the
    required Static case inventory is complete and rejects stale or handwritten
    case definitions. This migration is Stage 2 work, not a Stage 1 gate.
+6. Review and deliver large MCP query results as CSV. Start from the deferred
+   Ready delivery contracts. Backend returns the complete matrix inline below
+   4 KiB, or chooses an exact `.anechoic_tmp/query_results/` path and returns it
+   after C210 confirms writing the complete CSV. MCP only relays the response.
+   Generate and verify both branches against the promoted Stage 2 contracts.
+   Stage 1 continues to return complete matrices inline and writes no result files.
 
 ## Definition of Done
 

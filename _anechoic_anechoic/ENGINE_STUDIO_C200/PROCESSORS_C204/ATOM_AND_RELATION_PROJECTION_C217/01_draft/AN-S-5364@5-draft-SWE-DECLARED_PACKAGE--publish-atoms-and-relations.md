@@ -25,6 +25,15 @@ publish_atoms_and_relations
 
 Publish the validated Atom projection from staged carriers in DuckDB.
 
+The Stage 1 target is **SQL-only carrier validation and projection**, as
+described in the trigger-backed section below. Lean execution belongs to the
+Model, Structure and Architecture builders and the Code-to-Lean comparison
+against Formal Spec. It is not part of C211 intake, C202 transactions or C217
+projection. Authored Formal sections are data on those paths, not executable
+inputs. Lean may still express and check the Formal Spec for these components.
+
+### Existing publication baseline (for comparison, not a runtime fallback)
+
 For the first live slice, read the Canonical Model and bootstrap Templates
 installed from the verified image payload. Consume the exact retained C211
 foreground staging generation and its receipt. A newer staging commit does
@@ -131,19 +140,106 @@ owned table and dependent hash view in the same transaction, and reproject
 all retained candidates. Refuse a mismatching installed definition on an
 unchanged basis. A digest change alone does not authorize schema replacement.
 
-Use C217's separately issued read and write authorities on the same selected
-Project database as C211. Correlate the staging receipt to the issued C211
-writer and the `<jobId>/projection` receipt to the issued C217 writer. A
-known refusal is not a publication. Unknown settlement is not retried even
-if the published table can be read back.
+### Atomic DuckDB projection (review)
+
+Run C217's verified SQL explicitly in the same C202 transaction as C211's
+staging writes. DuckDB does the validation and projection; C211 does not
+interpret the Model or write an independent projection. C211 first reconciles
+staging and ingestion issues under a checked transaction-local generation.
+The projection SQL then selects both sides of the delta using `valid_from`
+and `valid_until` equal to that generation number, and includes affected
+dependents under the checked Model and Relation rules. A changed path alone
+does not define validation scope. `started` → `done` is the final state change
+only after projection succeeds; it does not start projection. Do not depend
+on a trigger or trigger order.
+
+C213 generates validation and projection SQL when it builds the checked Model
+and resolved Templates. C217 verifies that generated artifact against the exact
+committed basis and installs its own projection definitions. C213 does not
+install or execute those definitions. DuckDB evaluates that SQL against the affected staged inputs
+and their dependents, including Template selection, required sections and
+retained Project/Component containment. Require exactly one outcome for each
+candidate in the checked scope before publication. Route accepted rows to the
+stored Atom and Relation intermediates and then to `mrt_atoms`. Route rejected
+rows and their explicit reasons to `ops_parse_atom_issues`, removing stale
+current projections. Do not define `mrt_no` or derive issues from a row's
+absence in `mrt_atoms`. C211 file/format errors still go to its own staging
+issue table. Preserve the existing terminal errors for unsupported applicable
+rules or incomplete evidence. Refuse an admitted rule that cannot be lowered; do not
+skip it or call Lean. An ordinary edit regenerates no SQL and starts no worker. Reconcile the affected
+stored parsed Atom and Relation rows, parsed issues and `mrt_atoms` within the
+staging transaction. Remove superseded current rows and stale Relations;
+preserve retained staging history. Keep the same Atom revision identity on a
+move, and update its path. A terminal SQL error prevents the completion
+commit. Require one confirmed native settlement for the exact admitted
+Project, Model, generation and checked SQL artifact. Do not represent it as two
+independent writer commits or use a readable `done` row as settlement evidence.
+
+- **Cold start:** with fixed tables and verified image Model installed, verify
+  and install the paired dynamic table and hash view, and bind the checked
+  projection SQL before dispatching the first staging transaction. Reconcile
+  the full first candidate set and require exact foreground confirmation before Ready.
+- **Incremental start:** verify the retained catalog and Model basis and bind
+  the same checked projection SQL. Do not recreate the table or view. Reconcile a
+  newly admitted foreground scan against retained staging, including changes
+  made while stopped; require fresh correlated settlement before Ready.
+- **Confirmed Model change:** pin the exact retained generation and new basis;
+  revalidate the full retained set even if the physical layout is unchanged.
+  Keep the physical table if its definition is identical. Replace it and its
+  dependent view only if their definitions require replacement. The new
+  projection and its checked SQL must settle before consumers advance to the
+  new basis. Ordinary staging cannot switch basis or run against a mixed basis.
+
+This decision supersedes the trigger-backed, Lean callback and C202 validator-hook
+proposals. No generated projection SQL is admitted until lowering and exact
+ownership are checked. Compare accepted rows, rejected carriers and their issues, and
+terminal errors against the existing model-derived rules on the full admitted
+scope, not just fixture carriers. The Formal blocks below still describe the
+existing foreground path and are not an executable contract for the new one.
+
+### Existing separate-process foreground handoff (comparison only)
+
+For Stage 1 C201 calls this internal endpoint only after matching the
+confirmed registration and first staging commit to its independently
+admitted Project and C211 writer. A registration retained after a failed
+stage does not authorize publication.
+
+C217 receives the Project, Runtime, instance, attempt, and generation as an
+exact read selector, plus the observed staging receipts as data. No C211
+loader object, adapter, credential, or live writer handle crosses this
+handoff. C217 uses its own issued C209 reader on the same admitted database,
+storage, and C202 instance to read the exact retained attempt and generation,
+all candidate rows, and the installed Model and Templates. A newer attempt
+or a successful database read cannot substitute for the staging receipt.
+
+Compare the two confirmed effects, in order: `<attempt>/start` and
+`<attempt>/stage`, each on the independently issued C211 writer, each with a
+nonempty commit ID. The staging effect must equal the returned database
+commit. Bind C213 validation and C217's exact row and layout guards to that
+same staging basis, then correlate the `<jobId>/projection` commit to the
+issued C217 writer. This changes no endpoint caller or owner. A known refusal
+is not a publication. Unknown settlement is not retried even if the published
+table can be read back.
+
+The Draft Formal Solution below binds the exact RO observation and the
+independently observed EP38 receipt before scoped validation and guarded
+publication. Its formal native RO decoder, compiled C213 validation and SQL
+lowering ports still require live implementation evidence. This Draft does
+not replace the Active entry or supply a later-stage verification gate.
+The isolated Draft Lean review uses these SHA-256 source pins:
+
+- `DraftAtomProjectionScoped.lean`: `16f8b909543de0799283f6e84b63c601aed55dc11ac6b1b4ba509abf1ad59138`
+- `DraftC217StageSelection.lean`: `1f6b27b3525689d841b23cf9bb1f0e4935b1f3b41b32ecd9732f9ac979a061d7`
+- `DraftC217Publication.lean`: `f17f74231983767aff0c1a77a6879daeadcb6f7d47f4eb72603e8f4f6837daae`
+- `DraftC217PublicationChecks.lean`: `40a6f4d7140cf5da48d7d12e5897eb08f3369706fc4ab239f6193609f75f74b3`
 
 ## Formal Identity
 
 ```lean
-import C217
+import DraftC217Publication
 
 open Anechoic.Programmatic Anechoic.Programmatic.Endpoint
-open Anechoic.Foreground Anechoic.AtomPublication
+open Anechoic.Foreground Anechoic.AtomPublication.SeparateProcess
 open Anechoic.LocalDatabase (Connection)
 
 def endpoint_identity : EndpointIdentity := ⟨.atomProjection, "publish_atoms_and_relations", some .background⟩
@@ -153,13 +249,14 @@ def endpoint_id : String := "EP28"
 ## Formal Access
 
 ```lean
-def access : FormalSpec.Api.Access := Anechoic.AtomPublication.access
+def access : FormalSpec.Api.Access := Anechoic.AtomPublication.SeparateProcess.access
 ```
 
 ## Formal Contract
 
 ```lean
-def publish_atoms_and_relations (binding : FormalSpec.Api.IpcBinding) : FormalSpec.Api.IpcContract access := Anechoic.AtomPublication.contract binding
+def publish_atoms_and_relations (binding : FormalSpec.Api.IpcBinding) : FormalSpec.Api.IpcContract access :=
+  Anechoic.AtomPublication.SeparateProcess.contract binding
 ```
 
 ## Formal Solution
@@ -167,12 +264,9 @@ def publish_atoms_and_relations (binding : FormalSpec.Api.IpcBinding) : FormalSp
 ```lean
 def publication_evidence := Anechoic.AtomPublication.agrees_with_model
 
--- Native RO supplies exact retained carriers and complete installed row images;
--- the scoped adapter supplies C213's ModelEntity, input JSON and fixture resolvers.
--- Unavailable scoped rules refuse the batch; no Formal Declaration is executed.
--- External validation returns exactly one content/basis/receipt-bound verdict per path.
--- The native RW transaction compares exact contents and installed row images before
--- publishing; no live C213 driver or completed SQL lowering bridge is asserted.
+-- The scoped adapter supplies the C213 ModelEntity, input JSON and fixture resolvers.
+-- No authored Lean is executed; unsupported rules or incomplete verdicts refuse the batch.
+-- C217 uses one guarded write and reports only a correlated C217 database commit.
 
 namespace publish_atoms_and_relations
 
@@ -181,15 +275,14 @@ namespace publish_atoms_and_relations
 
 end publish_atoms_and_relations
 
-example : publish_atoms_and_relations.imports.within Anechoic.AtomPublication.access = true := by decide
+example : publish_atoms_and_relations.imports.within Anechoic.AtomPublication.SeparateProcess.access = true := by decide
 
 @[endpoint]
-def publish_atoms_and_relations (database : ProjectDatabase) (issued_staging_writer : Connection .rw)
-    (reader : Connection .ro) (ports : Anechoic.AtomPublication.Scoped.Ports)
-    (trace : String) (input : ProjectionInput) : PipelineReply ProjectionCommit :=
-  Anechoic.AtomPublication.Scoped.publish database issued_staging_writer reader ports trace input
+def publish_atoms_and_relations (database : ProjectDatabase) (reader : Connection .ro)
+    (pin : IssuedStagePin) (ports : Ports) (trace : String) (input : ProjectionInput) : PipelineReply ProjectionCommit :=
+  Anechoic.AtomPublication.SeparateProcess.publish database reader pin ports trace input
 
 example (binding : FormalSpec.Api.IpcBinding) :
-    Anechoic.AtomPublication.Scoped.solution_type (Anechoic.AtomPublication.contract binding) :=
+    Anechoic.AtomPublication.SeparateProcess.solution_type (Anechoic.AtomPublication.SeparateProcess.contract binding) :=
   publish_atoms_and_relations
 ```

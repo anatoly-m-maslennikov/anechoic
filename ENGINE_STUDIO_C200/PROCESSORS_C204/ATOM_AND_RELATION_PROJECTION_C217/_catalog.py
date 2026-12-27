@@ -1,4 +1,4 @@
-"""Pin C217's actual table and view definitions to the native write receipt."""
+"""Compare and pin C217's exact native table and view definitions."""
 
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
@@ -36,6 +36,35 @@ def layout_guard(layout: PublishedLayout | None):
         None,
         None,
     ]
+
+
+def reflect_layout(definition: str, view_ddl: str, parsed_atoms_ddl: str):
+    """Get DuckDB's canonical SQL on a scratch connection, never the Project DB."""
+    import duckdb
+
+    with duckdb.connect(":memory:") as scratch:
+        scratch.execute("CREATE SCHEMA atom_processor")
+        scratch.execute(parsed_atoms_ddl)
+        scratch.execute(definition)
+        scratch.execute(view_ddl)
+        rows = scratch.execute(CATALOG).fetchall()
+    return observed_layout(definition, {"rows": rows})
+
+
+def verify_layout(expected: PublishedLayout, result) -> None:
+    ((table, view),) = result["rows"]
+    for name, installed, reflection in (
+        ("mrt_atoms", table, expected.table_sql),
+        ("mrt_current_hashes", view, expected.view_sql),
+    ):
+        if installed is None:
+            raise ValueError(
+                f"Missing retained C217 output: atom_processor.{name}"
+            )
+        if installed != reflection:
+            raise ValueError(
+                f"Retained C217 layout differs: atom_processor.{name}"
+            )
 
 
 def observed_layout(definition: str, result) -> PublishedLayout:

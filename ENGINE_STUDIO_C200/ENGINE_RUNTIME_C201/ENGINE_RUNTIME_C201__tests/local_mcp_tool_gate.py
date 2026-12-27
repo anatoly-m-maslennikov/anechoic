@@ -15,7 +15,7 @@ from .local_mcp_atom_effects import check_atom_effects
 from .orbstack_mcp_smoke import check_peer_absence, check_session
 from .stage1_effect_cases import Stage1EffectCases
 
-ENTRYPOINT = "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.container_start"
+ENTRYPOINT = "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.runtime_start__shared"
 ROOT_CARRIER = Path("AN-S-3037-SWE-PROJECT_DECLARATION--declare-anechoic.md")
 STUDIO_CARRIER = Path(
     "_anechoic_anechoic/01_TIER_1_ARCHITECTURE/AN-S-3039-SWE-COMPONENT_DECLARATION--declare-engine-studio.md"

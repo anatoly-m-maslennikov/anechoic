@@ -9,6 +9,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass
 
+from .lean_engine.project_declarations import PreparedProjectDeclarations
 from .project_config_inputs import PublishedDeclaration
 
 _FORMAL_BLOCK_TYPE = "Formal Declaration"
@@ -96,3 +97,45 @@ def capture_project_model_attempt_inputs(
     return ProjectModelAttemptInputs(
         tuple(selected_atoms), blocks, _formal_source_hash(blocks)
     )
+
+
+def compiler_attempt_basis(
+    declarations: tuple[PublishedDeclaration, ...],
+    prepared: PreparedProjectDeclarations,
+) -> dict[str, object]:
+    """Bind exact ordered selected sources to the request Lean will consume."""
+    selected = capture_project_model_attempt_inputs(declarations)
+    try:
+        request = json.loads(prepared.request)["declarations"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise ValueError("Invalid prepared C213 compiler request") from error
+    if not isinstance(request, list) or len(request) != len(declarations):
+        raise ValueError("Prepared C213 compiler request differs from selected inputs")
+    modules = []
+    for declaration, row in zip(declarations, request, strict=True):
+        if (
+            not isinstance(row, dict)
+            or row.get("source") != vars(declaration.source)
+            or row.get("body") != declaration.body
+            or row.get("template_id") != declaration.template_id
+            or row.get("viewpoint") != declaration.viewpoint
+            or row.get("project_parent") is not None
+            or not isinstance(row.get("module_name"), str)
+            or row["module_name"] not in prepared.modules
+        ):
+            raise ValueError("Prepared C213 compiler declaration differs from selected input")
+        modules.append({
+            "source": vars(declaration.source).copy(),
+            "module_name": row["module_name"],
+            "template_id": declaration.template_id,
+            "viewpoint": declaration.viewpoint,
+        })
+    if len({item["module_name"] for item in modules}) != len(modules):
+        raise ValueError("Prepared C213 compiler modules are not distinct")
+    return {
+        **selected.input_basis(),
+        "selected_modules": modules,
+        "canonical_model_sha256": prepared.model_sha256,
+        "canonical_build_receipt_sha256": prepared.receipt_sha256,
+        "compiler_request_sha256": prepared.request_sha256,
+    }

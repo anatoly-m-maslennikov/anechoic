@@ -12,8 +12,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from behavior_traits import rule_claim_source, trait_sources
+from ready_delivery_review import REGISTRATION, check_review, review_paths
 from studio_atoms import STUDIO, include_drafts, selected, status
-from studio_atoms import atoms as studio_atoms
+from studio_atoms import atoms as active_or_draft_atoms
 from contract_mutations import verify_contract_mutations
 
 ROOT = Path(__file__).resolve().parent
@@ -29,6 +30,19 @@ RULE_FOUNDATION = {"Lean", BACKEND}
 CONTRACT_CHECKS = ("IsolatedContractChecks", "ParentChildContractChecks", "PeerContractChecks", "ReplyTraitChecks")
 CONSUMERS = ("SolutionEntryChecks", "ModelCompilerRecords", SOLUTION, CHECKS, *CONTRACT_CHECKS, "CheckDeclaredBehavior", "PilotGuarantees",
              "ModelEngineFixtures", "ModelEngineChecks", IDEMPOTENCY, "IdempotencyCounterexample", "FixtureTrait", "ExtensionControl")
+
+
+READY_REVIEW = None
+
+
+def studio_atoms(root=STUDIO):
+    if READY_REVIEW is None:
+        return active_or_draft_atoms(root)
+    return [path for path in review_paths(READY_REVIEW) if path.is_relative_to(root)]
+
+
+def reviewed_ready(atom):
+    return READY_REVIEW is not None and status(atom) == "ready" and atom in studio_atoms()
 
 
 def lean_section(atom, heading):
@@ -146,10 +160,12 @@ def active_carrier_provenance(atom, studio):
     header = source.decode("utf-8").partition("\n---\n")[0]
     atom_ids = CARRIER_ATOM_ID.findall(header)
     versions = CARRIER_VERSION.findall(header)
-    if status(atom) != "active" or len(atom_ids) != 1 or len(versions) != 1:
-        raise ValueError(f"{atom}: expected one current Active carrier identity")
+    ready = reviewed_ready(atom)
+    if (status(atom) != "active" and not ready) or len(atom_ids) != 1 or len(versions) != 1:
+        raise ValueError(f"{atom}: expected one current carrier identity")
     path = atom.relative_to(studio).as_posix()
-    if "@" in atom.name or any(part in {"01_draft", "02_ready", "09_archived"} for part in atom.relative_to(studio).parts):
+    excluded = {"01_draft", "09_archived"} if ready else {"01_draft", "02_ready", "09_archived"}
+    if "@" in atom.name or excluded.intersection(atom.relative_to(studio).parts):
         raise ValueError(f"{atom}: Active carrier path is stale or non-current")
     return path, atom_ids[0], versions[0], hashlib.sha256(source).hexdigest()
 
@@ -160,7 +176,7 @@ def authored_endpoint_records(*, active_only=False):
     marked = []
     ids = set()
     for entry, atom in registered_components():
-        if active_only and status(atom) != "active":
+        if active_only and status(atom) != "active" and not reviewed_ready(atom):
             continue
         identity = lean_section(atom, "Formal Identity")
         if "def direct_endpoints :" not in identity:
@@ -187,7 +203,7 @@ def authored_endpoint_records(*, active_only=False):
     for atom in studio_atoms():
         if not package_carrier(atom):
             continue
-        if active_only and status(atom) != "active":
+        if active_only and status(atom) != "active" and not reviewed_ready(atom):
             continue
         source = atom.read_text()
         carrier = ENDPOINT_CARRIER.findall(source.partition("\n---\n")[0])
@@ -255,8 +271,13 @@ def validate_atom_body(atom, source):
 
 def registered_components():
     project = STUDIO.parents[1]
-    entries = json.loads((ROOT.parent / "REGISTRATION.json").read_text())["components"]
-    return [(entry, project / entry["path"]) for entry in entries if selected(project / entry["path"])]
+    registration = READY_REVIEW / "ready-registration.json" if READY_REVIEW is not None else REGISTRATION
+    entries = json.loads(registration.read_text())["components"]
+    if READY_REVIEW is None:
+        return [(entry, project / entry["path"]) for entry in entries if selected(project / entry["path"])]
+    effective = set(studio_atoms())
+    return [(entry, path) for entry in entries if (path := project / entry["path"]) in effective
+            or (not path.is_relative_to(STUDIO) and status(path) == "active")]
 
 
 def root_runtime_identity_checks(entry, atom, source, viewpoint):
@@ -300,7 +321,7 @@ def component_identity_checks():
             raise ValueError(f"{atom}: Formal Identity parent {parent} differs from the carrier")
         scope = "Identity_" + component
         key = entry["key"]
-        viewpoint = "SWE" if status(atom) == "active" else "SPEC"
+        viewpoint = "SWE" if status(atom) == "active" or reviewed_ready(atom) else "SPEC"
         if key == 'studio':
             guards.extend(root_runtime_identity_checks(entry, atom, source, viewpoint))
             parents[component] = parent
@@ -331,9 +352,10 @@ def validate_atom_layouts():
     for module in sorted(ROOT.parent.rglob("*.lean")):
         if module != ROOT / "SolutionEntryChecks.lean" and ENDPOINT_MARKER.search(module.read_text()):
             raise ValueError(f"{module}: declare @[endpoint] in its Component or Declared Package Solution")
-    for atom in sorted(studio.rglob("*.md")):
+    candidates = studio_atoms() if READY_REVIEW is not None else sorted(studio.rglob("*.md"))
+    for atom in candidates:
         folders = atom.relative_to(studio).parts[:-1]
-        if "FORMAL_LEAN" in folders or not selected(atom):
+        if "FORMAL_LEAN" in folders or (READY_REVIEW is None and not selected(atom)):
             continue
         source = atom.read_text()
         if not source.startswith("---\n"):
@@ -362,13 +384,19 @@ def validate_atom_layouts():
         else:
             continue
 
+        ready = reviewed_ready(atom)
+        if ready and "\n## Formal Checks\n" in body:
+            expected.append("Formal Checks")
+            formal = [*formal, "Formal Checks"]
         sections = re.split(r"^## (.+)\n", body, flags=re.M)
         headings = sections[1::2]
         if headings != expected:
             raise ValueError(f"{atom}: expected sections {', '.join(expected)} in order")
         contents = dict(zip(headings, sections[2::2], strict=True))
+        # The four reviewed Ready carriers can explain a block after its closing
+        # fence. Keep the Active/Draft layout rule and Atom body rule unchanged.
+        block = r"```lean\n[\s\S]+?\n```" + (r"(?:\n\n[\s\S]+)?" if ready else "")
         for heading in formal:
-            block = r"```lean\n[\s\S]+?\n```"
             if not re.fullmatch(block, contents[heading].strip()) or contents[heading].count("```") != 2:
                 raise ValueError(f"{atom}: expected exactly one formal block in {heading}")
         if "```" in contents["Purpose"] or not contents["Purpose"].strip():
@@ -579,7 +607,7 @@ MUTATIONS = [
      "PilotGuarantees", "respects_operation_mechanisms"),
 ]
 
-def compile_case(lean, directory, sources, mutation=None):
+def write_case_sources(directory, sources, mutation=None):
     directory.mkdir()
     for module, source in sources.items():
         name = f"{module}.lean"
@@ -591,6 +619,9 @@ def compile_case(lean, directory, sources, mutation=None):
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(source)
+
+
+def elaborate_case(lean, directory, sources):
     environment = {**os.environ, "LEAN_PATH": str(directory)}
     for module in sources:
         result = subprocess.run([lean, "-DwarningAsError=true", "-o", f"{module}.olean", f"{module}.lean"],
@@ -637,14 +668,16 @@ def matches_obligation(directory, module, target, log):
 def check_mutation(lean, receipt, sources, mutation):
     name, _, _, _, rejected_module, target = mutation
     directory = receipt / name
-    module, log = compile_case(lean, directory, sources, mutation)
+    write_case_sources(directory, sources, mutation)
+    module, log = elaborate_case(lean, directory, sources)
     if module != rejected_module or not matches_obligation(directory, module, target, log):
         raise RuntimeError(f"{name} did not fail at {target}: {log}")
     print(f"CAUGHT {name}: {target}", flush=True)
     return {"contradiction": name, "rejected_at": target, "log": f"runs/{name}/{module}.log"}
 
 
-def verify(lean, root, mutations):
+def prepare_baseline(lean, root):
+    """Materialize the exact baseline and source-selection artifacts, without elaboration."""
     receipt = root / "runs"
     receipt.mkdir()
     (root / "component_identities.lean").write_text(component_identity_checks())
@@ -654,7 +687,14 @@ def verify(lean, root, mutations):
     (root / "authored_endpoints.lean").write_text(endpoint_checks)
     (root / "ActiveEndpointSources.lean").write_text(active_endpoint_sources())
     (root / "marked_endpoint_paths.txt").write_text(marked_paths)
-    failed_module, failure = compile_case(lean, receipt / "baseline", sources)
+    write_case_sources(receipt / "baseline", sources)
+    return sources
+
+
+def verify(lean, root, mutations):
+    sources = prepare_baseline(lean, root)
+    receipt = root / "runs"
+    failed_module, failure = elaborate_case(lean, receipt / "baseline", sources)
     if failed_module is not None:
         raise RuntimeError(f"{failed_module} failed to compile:\n{failure}")
     count = sum(name.startswith("BehaviorTraits/") for name in sources)
@@ -673,16 +713,29 @@ def verify(lean, root, mutations):
 
 
 def main():
+    global READY_REVIEW
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lean", type=Path)
-    parser.add_argument("--mutations", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--mutations", action="store_true")
+    mode.add_argument("--sources-only", action="store_true",
+                      help="write the exact baseline sources without elaborating them")
     parser.add_argument("--report-dir", type=Path)
+    parser.add_argument("--ready-review-dir", type=Path)
     args = parser.parse_args()
+    if args.sources_only and args.report_dir is None:
+        parser.error("--sources-only requires --report-dir")
+    if args.ready_review_dir is not None:
+        check_review(args.ready_review_dir)
+        READY_REVIEW = args.ready_review_dir
     lean = args.lean.resolve()
     if args.report_dir is not None:
         root = args.report_dir.resolve()
         root.mkdir()
-        verify(lean, root, args.mutations)
+        if args.sources_only:
+            prepare_baseline(lean, root)
+        else:
+            verify(lean, root, args.mutations)
     else:
         with TemporaryDirectory(prefix="lean-policies-") as directory:
             verify(lean, Path(directory), args.mutations)

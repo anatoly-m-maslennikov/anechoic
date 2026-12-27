@@ -40,29 +40,6 @@ def check_tool_catalog(request):
     )
 
 
-def _csv_fixture(case):
-    fixture = case.get("csv_fixture")
-    if not isinstance(fixture, dict) or set(fixture) != {"sql", "columns", "rows"}:
-        raise RuntimeError("Generated CSV fixture is malformed")
-    sql, columns, rows = fixture["sql"], fixture["columns"], fixture["rows"]
-    if (
-        not isinstance(sql, str)
-        or not sql.strip()
-        or "\x00" in sql
-        or not isinstance(columns, list)
-        or not all(isinstance(column, str) for column in columns)
-        or not isinstance(rows, list)
-        or any(
-            not isinstance(row, list)
-            or len(row) != len(columns)
-            or not all(isinstance(value, str) for value in row)
-            for row in rows
-        )
-    ):
-        raise RuntimeError("Generated CSV fixture is not a rectangular string matrix")
-    return sql, columns, rows
-
-
 def _checked_csv_file(project_root, payload, columns, rows):
     if not isinstance(project_root, Path):
         raise RuntimeError("CSV verification requires the explicit host Project root")
@@ -105,9 +82,19 @@ def _checked_csv_file(project_root, payload, columns, rows):
     return path, raw
 
 
+def _query_artifact_entries(project_root):
+    directory = project_root / ".anechoic_tmp" / "query_results"
+    try:
+        return tuple(sorted(entry.name for entry in directory.iterdir()))
+    except FileNotFoundError:
+        return None
+
+
 def check_project_query(request, basis, *, stage1_cases=None):
+    expected = basis + "é" * 2048
     arguments = {
-        "sql": "WITH model AS (SELECT basis FROM canon.mrt_model) SELECT basis FROM model",
+        "sql": "WITH model AS (SELECT basis FROM canon.mrt_model) "
+        "SELECT basis || repeat('é', 2048) AS basis FROM model",
         "result_format": "json_matrix",
     }
     if stage1_cases is not None:
@@ -132,7 +119,7 @@ def check_project_query(request, basis, *, stage1_cases=None):
     if (
         result.get("isError", False)
         or not isinstance(payload, dict)
-        or payload.get("rows") != [[basis]]
+        or payload.get("rows") != [[expected]]
         or payload.get("column_count") != 1
         or not isinstance(payload.get("query_id"), str)
         or not payload["query_id"].strip()
@@ -143,38 +130,19 @@ def check_project_query(request, basis, *, stage1_cases=None):
         raise RuntimeError(
             "query_run did not return the selected Project Model basis as an inline Result"
         )
-    if stage1_cases is not None:
-        stage1_cases.verified_effect()
     print(
-        "PASS Studio query_run reads the selected Project Model basis inline"
+        "PASS Studio query_run returns the selected Project Model basis and more than 4 KiB inline"
     )
 
 
-def check_project_csv(request, project_root, *, stage1_cases, cleanup_file=None):
-    case = stage1_cases.next_case()
-    if case is None or case["input_variant"] != "query.complete_csv":
-        raise RuntimeError("Generated trace did not select the complete CSV oracle")
-    sql, columns, rows = _csv_fixture(case)
-    if cleanup_file is None and project_root is None:
-        raise RuntimeError("CSV query requires a known host Project and cleanup control")
-    arguments = {"sql": sql, "result_format": "json_matrix"}
-    tool = stage1_cases.dispatch(case, arguments)
-    result = rpc_result(
-        request(
-            "tools/call",
-            number=5,
-            params={"name": tool, "arguments": arguments},
-        ),
-        tool,
-    )
-    if result.get("isError", False):
-        raise RuntimeError("query_run CSV invocation returned an error")
-    payload = result.get("structuredContent")
-    path, raw = _checked_csv_file(project_root, payload, columns, rows)
-    if cleanup_file is not None:
-        cleanup_file(path, raw)
+def _verify_inline_query(request, basis, stage1_cases, project_root):
+    if project_root is None:
+        raise RuntimeError("Generated inline query check requires the mounted Project root")
+    before = _query_artifact_entries(project_root)
+    check_project_query(request, basis, stage1_cases=stage1_cases)
+    if _query_artifact_entries(project_root) != before:
+        raise RuntimeError("Stage 1 inline query changed the Project query artifact inventory")
     stage1_cases.verified_effect()
-    print("PASS Studio query_run writes the generated complete UTF-8 CSV only")
 
 
 def probed_atoms(atom_ids):
@@ -227,7 +195,6 @@ def check(
     require_tools=False,
     stage1_effect_cases=None,
     effect_receipt=None,
-    csv_cleanup_file=None,
 ):
     if require_tools != (stage1_effect_cases is not None):
         raise ValueError(
@@ -270,7 +237,6 @@ def check(
         check_local_effects=effects,
         stage1_cases=cases,
         project_host_path=fixture,
-        csv_cleanup_file=csv_cleanup_file,
     )
     check_session(
         peer,
@@ -296,6 +262,14 @@ def _publication_read_options(method, params, budget):
     return {"timeout": budget}
 
 
+def _require_foreground_receipts(project):
+    fields = ("staging_commit", "projection_commit", "model_basis")
+    if any(not isinstance(project.get(field), str) or not project[field] for field in fields):
+        raise RuntimeError("Project readiness is missing its Model or commit evidence")
+    if project["staging_commit"] == project["projection_commit"]:
+        raise RuntimeError("Project readiness requires distinct staging and projection commits")
+
+
 def check_session(
     project,
     url,
@@ -304,13 +278,8 @@ def check_session(
     check_local_effects=None,
     stage1_cases=None,
     project_host_path=None,
-    csv_cleanup_file=None,
 ):
-    assert (
-        project["staging_commit"]
-        and project["projection_commit"]
-        and project["model_basis"]
-    )
+    _require_foreground_receipts(project)
     headers = {
         "Authorization": f"Bearer {project['token']}",
         "Accept": "application/json, text/event-stream",
@@ -371,15 +340,8 @@ def check_session(
         if stage1_cases is not None:
             while (case := stage1_cases.next_case()) is not None:
                 if case["input_variant"] == "query.inline_read_only":
-                    check_project_query(
-                        request, project["model_basis"], stage1_cases=stage1_cases
-                    )
-                elif case["input_variant"] == "query.complete_csv":
-                    check_project_csv(
-                        request,
-                        project_host_path,
-                        stage1_cases=stage1_cases,
-                        cleanup_file=csv_cleanup_file,
+                    _verify_inline_query(
+                        request, project["model_basis"], stage1_cases, project_host_path
                     )
                 elif check_local_effects is not None:
                     observed = check_local_effects(request)

@@ -13,20 +13,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/Cargo.toml \
     ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/Cargo.lock \
     ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/rust-toolchain.toml \
-    ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/build.rs ./
+    ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/build__shared.rs ./
 COPY ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/src ./src
-COPY ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/native/c202_existing_open ./native/c202_existing_open
+COPY ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/native ./native
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=anechoic-c202-target-${TARGETARCH},target=/db-kernel/target,sharing=locked \
     cargo fetch --locked \
-    && set -- /usr/local/cargo/registry/src/*/libduckdb-sys-1.20000.2 \
+    && set -- /usr/local/cargo/registry/src/*/libduckdb-sys-1.20001.0 \
     && test "$#" -eq 1 \
-    && grep -Fxq 'DUCKDB_RELEASE_VERSION=v2.0.0' "$1/.duckdb-release" \
+    && grep -Fxq 'DUCKDB_RELEASE_VERSION=v2.0.1' "$1/.duckdb-release" \
     && grep -Eq '^DUCKDB_RELEASE_URL=https://[^[:space:]]+$' "$1/.duckdb-release" \
     && C202_DUCKDB_SOURCE_PACKAGE="$1" DUCKDB_DOWNLOAD_LIB=1 \
     cargo build --locked --offline --release --features c202-native-open,duckdb-download \
     && install -s target/release/anechoic-db-kernel /anechoic-db-kernel \
-    && install -m644 "target/duckdb-download/$(rustc --print host-tuple)/v2.0.0/libduckdb.so" \
+    && install -m644 "target/duckdb-download/$(rustc --print host-tuple)/v2.0.1/libduckdb.so" \
     /usr/local/lib/libduckdb.so
 
 FROM \
@@ -69,20 +69,28 @@ LABEL org.anechoic.runtime.stack=studio
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH=/opt/venv/bin:/usr/local/bin:/usr/bin:/bin \
     PYTHONPATH=/workspace:/workspace/ENGINE_STUDIO_C200/PROCESSORS_C204
-COPY --from=studio_canon / /opt/anechoic/
+COPY --from=studio_canon --exclude=.DS_Store --exclude=**/.DS_Store / /opt/anechoic/
 COPY --from=studio_db_kernel /anechoic-db-kernel /opt/anechoic/bin/anechoic-db-kernel
 COPY --from=studio_db_kernel /usr/local/lib/libduckdb.so /usr/local/lib/libduckdb.so
 COPY --exclude=DB_SERVER_C202/DB_KERNEL_C115 \
     --exclude=PROCESSORS_C204/c202_c209_rust_ast \
     --exclude=PROCESSORS_C204/c202_c209_source_extractor.py \
-    --exclude=PROCESSORS_C204/verify_core.py \
+    --exclude=PROCESSORS_C204/verify_core__shared.py \
     ENGINE_STUDIO_C200 ./ENGINE_STUDIO_C200
 COPY LICENSE LICENSE.TLDR.md version.toml ./
 RUN chmod -R a+rX /opt/anechoic \
     && /sbin/ldconfig \
     && install -d -m 0700 -o ${RUNTIME_UID} -g ${RUNTIME_GID} /var/lib/anechoic
 USER anechoic
-RUN cd /opt/anechoic && sha256sum -c SHA256SUMS >/dev/null && lean/bin/lean --version
-RUN /opt/venv/bin/python -B -m ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.container_start --help
+ARG STUDIO_MODEL_SHA256
+ARG STUDIO_CANON_INVENTORY_SHA256
+RUN cd /opt/anechoic \
+    && printf '%s\n' "$STUDIO_MODEL_SHA256" "$STUDIO_CANON_INVENTORY_SHA256" \
+      | awk '!/^[0-9a-f]+$/ || length != 64 { exit 1 }' \
+    && printf '%s  model.json\n%s  SHA256SUMS\n' \
+      "$STUDIO_MODEL_SHA256" "$STUDIO_CANON_INVENTORY_SHA256" | sha256sum -c - \
+    && sha256sum -c SHA256SUMS >/dev/null \
+    && lean/bin/lean --version
+RUN /opt/venv/bin/python -B -m ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.runtime_start__shared --help
 EXPOSE 8000
-ENTRYPOINT ["/opt/venv/bin/python", "-B", "-m", "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.container_start"]
+ENTRYPOINT ["/opt/venv/bin/python", "-B", "-m", "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.runtime_start__shared"]

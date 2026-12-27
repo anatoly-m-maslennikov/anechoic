@@ -36,6 +36,10 @@ if [ "$require_tools" = true ] && ! printf '%s\n' "$image" | grep -Eq '^sha256:[
 fi
 studio=LAYER_4_ENGINE_STUDIO_C14
 engine_python=${ENGINE_PYTHON:-"$studio/.venv-dev/bin/python"}
+monotonic_ms() {
+    "$engine_python" -B -c 'from time import monotonic_ns; print(monotonic_ns() // 1_000_000)'
+}
+started=$(monotonic_ms)
 if [ "$require_tools" = true ]; then
     "$engine_python" -B - "$effect_cases" <<'PY'
 import sys
@@ -50,7 +54,9 @@ out=$(cd "$out" && pwd -P)
 fixture="$out/project"
 peer="$out/peer"
 for root in "$fixture" "$peer"; do
-    mkdir -p "$root/_anechoic_anechoic"
+    mkdir -p "$root/_anechoic_anechoic" "$root/.anechoic_runtime"
+    # Only this disposable fixed DB directory is writable on read-only roots.
+    chmod a+rwx "$root/.anechoic_runtime"
     cp AN-S-3037-SWE-PROJECT_DECLARATION--declare-anechoic.md "$root/"
     cp "_anechoic_anechoic/01_TIER_1_ARCHITECTURE/AN-S-3039-SWE-COMPONENT_DECLARATION--declare-engine-studio.md" \
         "$root/_anechoic_anechoic/"
@@ -73,6 +79,8 @@ printf '%s\n' "$image_id" > "$out/image.id"
 orb run -d --name "$name" -p "127.0.0.1:$port:8000" \
     --mount "type=bind,source=$fixture,target=/project$write_mode" \
     --mount "type=bind,source=$peer,target=/peer,readonly" \
+    --mount "type=bind,source=$fixture/.anechoic_runtime,target=/project/.anechoic_runtime" \
+    --mount "type=bind,source=$peer/.anechoic_runtime,target=/peer/.anechoic_runtime" \
     --mount "type=bind,source=$out/settings.toml,target=/etc/anechoic/settings.toml,readonly" \
     "$image_id" --settings /etc/anechoic/settings.toml --listen 0.0.0.0 > "$out/container.id"
 cleanup() {
@@ -95,6 +103,8 @@ until orb exec "$name" test -s /var/lib/anechoic/session.json; do
     remaining=$((remaining - 1))
 done
 orb exec "$name" sh -ec '
+    test -s /project/.anechoic_runtime/project.duckdb
+    test -s /peer/.anechoic_runtime/project.duckdb
     test ! -e /workspace/LAYER_4_ENGINE_STUDIO_C14/FEATURE_PROGRAMMATIC/MCP_PATCHBAY_C21
     test ! -e /workspace/LAYER_4_ENGINE_STUDIO_C14/FEATURE_PROGRAMMATIC/IWE_CONSOLE_C43
 '
@@ -114,6 +124,8 @@ cleanup
 grep ' C201 INFO start_shared_services done ' "$out/container.log" >/dev/null
 [ "$(grep -c 'Application shutdown complete' "$out/container.log")" -eq 2 ]
 cat "$out/smoke.log"
+finished=$(monotonic_ms)
+printf '%s\n' "$((finished - started))" > "$out/smoke.elapsed-ms"
 if [ "$require_tools" = true ]; then
     printf '%s\n' 'PASS exact Studio image, generated Stage 1 effects, one published MCP port, and clean OrbStack shutdown'
     printf '%s\n' "$image_id" > "$out/stage1-smoke.image"

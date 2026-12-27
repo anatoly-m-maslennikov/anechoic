@@ -5,7 +5,7 @@ Run from the repository root with the Engine Python environment:
 ```sh
 uv run --project LAYER_3_DEVOPS_C80/LAYER_1_ENVIRONMENTS_C72/engine \
   --locked --no-compile-bytecode --no-default-groups --group runtime \
-  python -B ENGINE_STUDIO_C200/PROCESSORS_C204/verify_core.py \
+  python -B ENGINE_STUDIO_C200/PROCESSORS_C204/verify_core__shared.py \
   /absolute/path/to/new-report-dir --lean /absolute/path/to/lean
 ```
 

@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
-from PROJECT_MODEL_C213.lean_engine.model_build_receipt import (
+from PROJECT_MODEL_C213.lean_engine.model_build_receipt__shared import (
     RECEIPT,
     require_model_build,
 )

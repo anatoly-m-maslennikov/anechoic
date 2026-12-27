@@ -58,6 +58,28 @@ class LocalLeanCompiler:
         result.check_returncode()
         return result.stdout
 
+    def check_owner_declaration(self, atom_id, sections):
+        if not re.fullmatch(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", atom_id):
+            raise RejectedSpec("Invalid Formal Spec declaration identity")
+        module = f"OwnerDeclaration_{atom_id.replace('-', '_')}"
+        imports = ["import LocalSolution"]
+        bodies = []
+        for code in sections:
+            lines = code.splitlines()
+            while lines and (not lines[0].strip() or re.match(
+                r"(?:(?:public|meta) )*import ", lines[0]
+            )):
+                if lines[0].strip():
+                    imports.append(lines[0])
+                lines.pop(0)
+            if not any(line.strip() for line in lines):
+                raise RejectedSpec("Empty owner Formal Spec section")
+            bodies.append("\n".join(lines))
+        self._check(module, "\n".join([
+            *dict.fromkeys(imports), "open Lean FormalSpec FormalSpec.Api",
+            f"namespace {module}", *bodies, f"end {module}", "",
+        ]))
+
     def check_endpoint(
         self,
         identity,

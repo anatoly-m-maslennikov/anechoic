@@ -28,7 +28,7 @@ from ...LIBRARIES.schema_setup.schema_setup__shared import (
 from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.ANECHOIC_LOADER_C211__tests.c211_process import (
     DropRelay,
 )
-from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._types import (
+from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     Scope,
 )
 from .._live_admission import _AdapterCredential

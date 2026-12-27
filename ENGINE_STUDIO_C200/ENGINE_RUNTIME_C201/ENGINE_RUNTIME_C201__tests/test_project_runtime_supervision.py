@@ -1,6 +1,6 @@
 """Direct fake coverage for C201 Project Runtime supervision boundaries."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -37,7 +37,7 @@ class FakeProject:
 def selected(name):
     root = Path(f"/Projects/{name}")
     return ProjectSelection(
-        root, root / "_anechoic_project", root / "project.md", name, "AN"
+        root, root / "_anechoic_project", root / "project.md", name, "AN", "0" * 64
     )
 
 
@@ -50,8 +50,18 @@ class ProjectRuntimeSupervisionTests(TestCase):
             for index, selection in enumerate(selections, 1)
         )
 
-        def admit(selection: ProjectSelection) -> ProjectRuntime:
-            return cast(ProjectRuntime, owners[selections.index(selection)])
+        @contextmanager
+        def database():
+            events.append(("database_ready",))
+            try:
+                yield "database"
+            finally:
+                events.append(("stop_database",))
+
+        def prepare(selected_projects):
+            self.assertEqual(selected_projects, selections)
+            events.append(("admit_all",))
+            return tuple(cast(ProjectRuntime, owner) for owner in owners), database()
 
         def start(owner: ProjectRuntime) -> ForegroundStart:
             events.append(("start", cast(FakeProject, owner).instance))
@@ -81,23 +91,26 @@ class ProjectRuntimeSupervisionTests(TestCase):
             ),
             supervise_enabled_projects(
                 object(),
-                admit_project=admit,
+                prepare_projects=prepare,
                 start_project=start,
                 launch_services=launch,
-            ) as (returned, bindings, children),
+            ) as (returned, bindings, children, server),
         ):
             self.assertEqual(returned, owners)
             self.assertEqual(len(bindings), 2)
             self.assertEqual(children, ("backend", "mcp"))
+            self.assertEqual(server, "database")
             self.assertEqual(
                 events,
                 [
+                    ("admit_all",),
+                    ("database_ready",),
                     ("start", "instance-1"),
                     ("start", "instance-2"),
                     ("launch", "instance-1", ("instance-1", "instance-2")),
                 ],
             )
-        self.assertEqual(events[-2:], [("stop", "instance-2"), ("stop", "instance-1")])
+        self.assertEqual(events[-3:], [("stop", "instance-2"), ("stop", "instance-1"), ("stop_database",)])
 
     def test_refused_ready_settlement_never_launches_shared_services(self):
         events = []
@@ -118,7 +131,7 @@ class ProjectRuntimeSupervisionTests(TestCase):
             self.assertRaisesRegex(RuntimeError, "did not confirm readiness"),
             supervise_enabled_projects(
                 object(),
-                admit_project=lambda _selection: cast(ProjectRuntime, owner),
+                prepare_projects=lambda _selections: ((cast(ProjectRuntime, owner),), nullcontext()),
                 start_project=lambda _owner: cast(ForegroundStart, object()),
                 launch_services=lambda *_args, **_kwargs: self.fail("must not launch"),
             ),

@@ -25,7 +25,9 @@ from ..SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
     PipelineReply,
     StagingCommit,
 )
-from .live_project_owner import LiveProjectOwner
+from ._c202_process import ServerUnavailable
+from ._live_admission import LiveProjectAdmission
+from .live_project_owner import Admission, LiveProjectOwner, _ProjectContext
 
 _RECORD = ConfigDict(strict=True, extra="forbid", arbitrary_types_allowed=True)
 
@@ -140,7 +142,7 @@ def correlates(binding, job, staged, reply):
     )
 
 
-class ProjectingRuntime(LiveProjectOwner):
+class _ProjectingContext(_ProjectContext[Admission]):
     """One disposable startup; no retry, inferred Ready, or recovered publication."""
 
     def __init__(
@@ -158,11 +160,11 @@ class ProjectingRuntime(LiveProjectOwner):
     @property
     def readiness(self):
         with self._lifecycle:
-            if (
-                self._stopped
-                or self.process is None
-                or self.process.poll() is not None
-            ):
+            if self._stopped:
+                return None
+            try:
+                self._alive()
+            except ServerUnavailable:
                 return None
             return self._ready
 
@@ -394,3 +396,9 @@ class ProjectingRuntime(LiveProjectOwner):
             return ForegroundStart(
                 stage, self._publish(binding, job, stage.result)
             )
+
+
+class ProjectingRuntime(
+    _ProjectingContext[LiveProjectAdmission], LiveProjectOwner
+):
+    """Source-fixture projection with an individually launched C202."""

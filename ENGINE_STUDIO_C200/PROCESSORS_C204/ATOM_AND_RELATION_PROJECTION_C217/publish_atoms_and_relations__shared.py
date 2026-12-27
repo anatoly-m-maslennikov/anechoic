@@ -17,15 +17,45 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     DatabaseUnavailable,
 )
 
-from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._types import (
+from ...LIBRARIES.schema_setup.schema_setup__shared import OwnerCatalog
+from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     CommitReceipt,
-    Scope,
     StagingCommit,
 )
-from ..PROJECT_MODEL_C213.regular_model import ModelCommit
-from ._catalog import CATALOG, PublishedLayout, layout_guard, observed_layout
-from ._compiler import ImageBasis, compile_publication
-from ._snapshot import read_snapshot
+from ..PROJECT_MODEL_C213.model_build__shared import ModelCommit
+from ._catalog import (
+    CATALOG,
+    PublishedLayout,
+    layout_guard,
+    observed_layout,
+    reflect_layout,
+    verify_layout,
+)
+from ._compiler import (
+    ImageBasis,
+    compile_publication,
+    lower_projection_layout,
+)
+from ._snapshot import (
+    Snapshot,
+    read_snapshot,
+    verify_staging_evidence,
+)
+
+
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
+class StagingSelection:
+    """Exact selector on the already admitted Project DB, not a commit receipt."""
+
+    project: str
+    runtime: str
+    instance_id: str
+    attempt_id: str
+    generation: str
+
+    def __post_init__(self):
+        if not all(value.strip() for value in vars(self).values()):
+            raise ValueError("Missing committed-staging selector")
 
 
 @dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
@@ -43,6 +73,18 @@ class ProjectionCommit:
     generation: str
     database_commit: CommitReceipt
     layout: PublishedLayout | None = None
+
+    @property
+    def staging_commit(self) -> CommitReceipt:
+        return self.staged.database_commit
+
+    @property
+    def selection(self) -> StagingSelection:
+        request = self.staged.request
+        scope = request.scope
+        return StagingSelection(
+            scope.project, scope.runtime, scope.instance_id, request.attempt_id, request.generation
+        )
 
 
 @dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
@@ -72,7 +114,7 @@ class ProjectionBinding:
             (self.reader_adapter, self.reader, "RO", "C217"),
             (self.writer_adapter, self.writer, "RW", "C217"),
         )
-        request, receipt = staged.request, staged.database_commit
+        request = staged.request
         if (
             self.project_declaration is not None
             and self.project_declaration not in request.covered_paths
@@ -99,12 +141,10 @@ class ProjectionBinding:
                 or (connection.database, connection.storage_id) != storage
                 or adapter._context.target
                 != self.writer_adapter._context.target
-                or Scope(
-                    connection.project,
-                    connection.runtime,
-                    connection.instance_id,
+                or any(
+                    getattr(connection, key) != getattr(request.scope, key)
+                    for key in ("project", "runtime", "instance_id")
                 )
-                != request.scope
             ):
                 raise ValueError(
                     "Projection requires separately issued handles on the same scoped database"
@@ -112,20 +152,18 @@ class ProjectionBinding:
         if (
             len({connection.connection_id for _, connection, _, _ in members})
             != 3
-            or receipt.connection_id != self.staging_writer.connection_id
-            or receipt.transaction_id != f"{request.attempt_id}/stage"
-            or not receipt.commit_id
-            or len(staged.confirmed_effects) != 2
-            or staged.confirmed_effects[1] != receipt
-            or staged.confirmed_effects[0].connection_id
-            != receipt.connection_id
-            or staged.confirmed_effects[0].transaction_id
-            != f"{request.attempt_id}/start"
-            or not staged.confirmed_effects[0].commit_id
         ):
             raise ValueError(
                 "Projection requires the exact foreground C211 receipt"
             )
+        verify_staging_evidence(
+            request.attempt_id,
+            issued_writer_id=self.staging_writer.connection_id,
+            database_commit=vars(staged.database_commit),
+            confirmed_effects=tuple(
+                vars(effect) for effect in staged.confirmed_effects
+            ),
+        )
         self.reader_adapter._execute_context(self.read_context)
         self.writer_adapter._execute_batch_context(self.batch_context)
         if (
@@ -151,6 +189,156 @@ class ProjectionReply:
             raise ValueError(
                 "Projection reply must report one commit or failure"
             )
+
+
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
+class IssuedStageWriter:
+    """Identity from C201's independent admission, never from a stage reply."""
+
+    connection_id: str
+    database_path: InstanceOf[Path]
+    storage_id: str
+    server_instance: str
+
+
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
+class WireProjectionBinding:
+    """C217 authority only. C201 already correlated coverage and foreground phase."""
+
+    database_path: InstanceOf[Path]
+    reader_adapter: InstanceOf[C209Adapter]
+    reader: InstanceOf[Connection]
+    writer_adapter: InstanceOf[C209Adapter]
+    writer: InstanceOf[Connection]
+    read_context: InstanceOf[AdmissionContext]
+    batch_context: InstanceOf[BatchAdmissionContext]
+    fixture_component: str
+    project_declaration: str | None = None
+
+    def verify(
+        self, selection: StagingSelection, issued_writer: IssuedStageWriter
+    ):
+        if (
+            not self.database_path.is_absolute()
+            or not self.fixture_component.strip()
+            or self.database_path != issued_writer.database_path
+            or self.writer.storage_id != issued_writer.storage_id
+            or self.writer_adapter._server_instance
+            != issued_writer.server_instance
+        ):
+            raise ValueError(
+                "Projection requires the independently admitted database and C211 writer"
+            )
+        self._verify_handle(self.reader_adapter, self.reader, "RO", selection)
+        self._verify_handle(self.writer_adapter, self.writer, "RW", selection)
+        if (
+            len(
+                {
+                    issued_writer.connection_id,
+                    self.reader.connection_id,
+                    self.writer.connection_id,
+                }
+            )
+            != 3
+        ):
+            raise ValueError(
+                "Projection requires distinct C211 and C217 connection IDs"
+            )
+        self.reader_adapter._execute_context(self.read_context)
+        self.writer_adapter._execute_batch_context(self.batch_context)
+        if (
+            self.read_context.operation != "read_sql"
+            or self.batch_context.operation != "publish_atoms_and_relations"
+        ):
+            raise ValueError(
+                "Projection requires its separate read and internal publication grants"
+            )
+
+    def _verify_handle(self, adapter, connection, mode, selection):
+        adapter._check_handle(connection, mode)
+        if (
+            connection.original_component != "C217"
+            or adapter._server_instance != self.writer_adapter._server_instance
+            or connection.database != self.writer.database
+            or connection.storage_id != self.writer.storage_id
+            or adapter._context.target != self.writer_adapter._context.target
+            or any(
+                getattr(connection, key) != getattr(selection, key)
+                for key in ("project", "runtime", "instance_id")
+            )
+        ):
+            raise ValueError(
+                "Projection requires separately issued handles on the same scoped database"
+            )
+
+
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
+class ProjectionReceipt:
+    """C217-owned immutable wire receipt data, not a connection or grant."""
+
+    connection_id: str
+    transaction_id: str
+    commit_id: str
+
+
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
+class WireProjectionCommit:
+    job: ProjectionJob
+    selection: StagingSelection
+    staging_commit: ProjectionReceipt
+    generation: str
+    database_commit: ProjectionReceipt
+    layout: PublishedLayout
+
+
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
+class WireProjectionReply:
+    result: WireProjectionCommit | None = None
+    error: str | None = None
+    is_unknown: bool = False
+    failed_statement: int | None = None
+
+    def __post_init__(self):
+        if (self.result is None) == (self.error is None) or (
+            self.is_unknown and self.result is not None
+        ):
+            raise ValueError(
+                "Projection reply must report one commit or failure"
+            )
+
+
+def verify_retained_projection_layout(
+    read,
+    invocation: str,
+    image: ImageBasis,
+    catalog: OwnerCatalog,
+    expected_catalog_basis: str,
+    *,
+    project_config: bool,
+) -> PublishedLayout:
+    """Verify only the derived outputs via the already-bound C217 RO reader.
+
+    The caller supplies the admitted image, pinned fixed C217 catalog and the
+    selected Project Declaration mode. This neither checks installed Model
+    rows nor certifies a previous publication, settlement, or readiness.
+    """
+    if catalog.owner != "C217":
+        raise ValueError(
+            "Retained projection requires the pinned C217 catalog"
+        )
+    catalog.verify(expected_catalog_basis)
+    (parsed_atoms,) = (
+        row
+        for row in catalog.declarations
+        if row.name == "atom_processor.int_parsed_atoms"
+    )
+    verified = image.verify()
+    ddl = lower_projection_layout(image, project_config)
+    expected = reflect_layout(ddl["definition"], ddl["view"], parsed_atoms.sql)
+    verified.recheck(image)
+    reply = read(f"{invocation}/layout", CATALOG, [])
+    verify_layout(expected, reply["data"])
+    return expected
 
 
 def follows_publication(binding, job, staged, prior):
@@ -211,21 +399,46 @@ def verify_generation(binding, job, staged):
         )
 
 
-def _compile_args(binding, job, staged, snapshot):
-    request, prior = staged.request, binding.prior_publication
-    if prior is not None and prior.layout is None:
-        raise ValueError(
-            "Reconciliation requires the confirmed predecessor layout"
-        )
-    layout = prior.layout if prior else None
+def _compile_args(binding, job, staged, snapshot, *, layout, changed_basis):
+    request = staged.request
+    return _publication_inputs(
+        binding,
+        job,
+        StagingSelection(
+            request.scope.project,
+            request.scope.runtime,
+            request.scope.instance_id,
+            request.attempt_id,
+            request.generation,
+        ),
+        staged.database_commit,
+        snapshot,
+        layout=layout,
+        changed_basis=changed_basis,
+    )
+
+
+def _publication_inputs(
+    binding,
+    job,
+    selection,
+    staging_commit,
+    snapshot: Snapshot,
+    *,
+    layout,
+    changed_basis,
+):
     return {
-        **vars(request.scope),
+        "project": selection.project,
+        "runtime": selection.runtime,
+        "instance_id": selection.instance_id,
         "database_path": str(binding.database_path),
         "server_instance": binding.writer_adapter._server_instance,
-        "stage_connection": binding.staging_writer.connection_id,
-        "stage_commit": staged.database_commit.commit_id,
-        "attempt": request.attempt_id,
-        "staged_generation": request.generation,
+        "stage_connection": staging_commit.connection_id,
+        "stage_transaction": staging_commit.transaction_id,
+        "stage_commit": staging_commit.commit_id,
+        "attempt": selection.attempt_id,
+        "staged_generation": selection.generation,
         "model_basis": job.model_basis,
         "manifest": job.manifest,
         "bootstrap_version": job.bootstrap_version,
@@ -233,13 +446,14 @@ def _compile_args(binding, job, staged, snapshot):
         "component_id": binding.fixture_component,
         "project_declaration_path": binding.project_declaration,
         "prior_definition": layout.definition if layout else None,
-        "changed_basis": prior is not None
-        and prior.job.model_basis != job.model_basis,
-        **vars(snapshot),
+        "changed_basis": changed_basis,
+        "model_rows": snapshot.model_rows,
+        "template_rows": snapshot.template_rows,
+        "candidates": snapshot.candidates,
     }
 
 
-def _plan_publication(binding, job, staged, image):
+def _verify_job(job):
     if not all(
         isinstance(value, str) and value.strip()
         for value in vars(job).values()
@@ -247,6 +461,10 @@ def _plan_publication(binding, job, staged, image):
         raise ValueError("Missing projection job or bootstrap pin")
     if "/" in job.job_id or "\\" in job.job_id:
         raise ValueError("Invalid projection job ID")
+
+
+def _plan_publication(binding, job, staged, image):
+    _verify_job(job)
     binding.verify(staged)
     verify_generation(binding, job, staged)
     verified = image.verify()
@@ -263,12 +481,51 @@ def _plan_publication(binding, job, staged, image):
         raise ValueError(
             "Projection validator does not match the confirmed C213 package receipt"
         )
-    snapshot = read_snapshot(binding, job, staged.request, verified)
+    request = staged.request
+    snapshot = read_snapshot(
+        binding.reader_adapter,
+        binding.reader,
+        binding.read_context,
+        f"{job.job_id}/basis",
+        StagingSelection(
+            request.scope.project,
+            request.scope.runtime,
+            request.scope.instance_id,
+            request.attempt_id,
+            request.generation,
+        ),
+        verified,
+    )
+    prior = binding.prior_publication
+    layout = prior.layout if prior else None
+    if prior is not None and layout is None:
+        raise ValueError(
+            "Reconciliation requires the confirmed predecessor layout"
+        )
     plan = compile_publication(
-        image, _compile_args(binding, job, staged, snapshot)
+        image,
+        _compile_args(
+            binding,
+            job,
+            staged,
+            snapshot,
+            layout=layout,
+            changed_basis=prior is not None
+            and prior.job.model_basis != job.model_basis,
+        ),
     )
     verified.recheck(image)
-    return plan
+    return plan, layout
+
+
+def _guarded_publication_statements(plan, layout: PublishedLayout | None):
+    # The write guard needs the layout, not a receipt. Admission to a write
+    # mode is decided separately, before lowering or entering this batch.
+    return [
+        layout_guard(layout),
+        *((item["sql"], item["parameters"]) for item in plan["statements"]),
+        (CATALOG, []),
+    ]
 
 
 def publish_atoms_and_relations(
@@ -278,7 +535,7 @@ def publish_atoms_and_relations(
     image: ImageBasis,
 ) -> ProjectionReply:
     try:
-        plan = _plan_publication(binding, job, staged, image)
+        plan, layout = _plan_publication(binding, job, staged, image)
     except subprocess.CalledProcessError as err:
         return ProjectionReply(
             error=err.stderr.strip()
@@ -292,13 +549,129 @@ def publish_atoms_and_relations(
         ValueError,
     ) as err:
         return ProjectionReply(error=str(err))
+
+    def confirm(generation, receipt, installed):
+        return ProjectionCommit(
+            job, staged, generation, CommitReceipt(**vars(receipt)), installed
+        )
+
+    return _settle_publication(
+        binding, job, plan, layout, ProjectionReply, confirm
+    )
+
+
+def publish_atoms_and_relations_from_evidence(
+    binding: WireProjectionBinding,
+    job: ProjectionJob,
+    selection: StagingSelection,
+    image: ImageBasis,
+    *,
+    issued_writer: IssuedStageWriter,
+    database_commit: object,
+    confirmed_effects: object,
+    retained_layout: PublishedLayout | None = None,
+) -> WireProjectionReply:
+    """Settle an initial foreground publication from C201-correlated EP38 data.
+
+    The selector and writer pin come from C201's independent admission; C201
+    supplies the commit and effects only after matching registration, scope,
+    coverage and foreground generation. An optional retained layout must be
+    verified by C217's layout check before the call. It permits same-definition
+    reconciliation, not a predecessor receipt, basis transition or retry.
+    """
+    try:
+        _verify_job(job)
+        binding.verify(selection, issued_writer)
+        # Copy observed data into a C217 value; SQL alone cannot produce this.
+        staging_commit = ProjectionReceipt(
+            **verify_staging_evidence(
+                selection.attempt_id,
+                issued_writer_id=issued_writer.connection_id,
+                database_commit=database_commit,
+                confirmed_effects=confirmed_effects,
+            )
+        )
+        verified = image.verify()
+        if job.model_basis != verified.basis:
+            raise ValueError(
+                "Projection Model basis does not match the verified image"
+            )
+        snapshot = read_snapshot(
+            binding.reader_adapter,
+            binding.reader,
+            binding.read_context,
+            f"{job.job_id}/basis",
+            selection,
+            verified,
+        )
+        if retained_layout is not None:
+            verify_layout(
+                retained_layout,
+                {"rows": [(snapshot.table_sql, snapshot.view_sql)]},
+            )
+        elif snapshot.table_sql is not None or snapshot.view_sql is not None:
+            raise ValueError(
+                "Installed C217 outputs require a verified retained layout"
+            )
+        plan = compile_publication(
+            image,
+            _publication_inputs(
+                binding,
+                job,
+                selection,
+                staging_commit,
+                snapshot,
+                layout=retained_layout,
+                changed_basis=False,
+            ),
+        )
+        verified.recheck(image)
+    except subprocess.CalledProcessError as err:
+        return WireProjectionReply(
+            error=(err.stderr or "").strip()
+            or "C213 validation or SQL lowering refused"
+        )
+    except (
+        DatabaseCallError,
+        DatabaseNotDispatched,
+        DatabaseUnavailable,
+        OSError,
+        ValueError,
+    ) as err:
+        return WireProjectionReply(error=str(err))
+
+    def confirm(generation, receipt, installed):
+        return WireProjectionCommit(
+            job, selection, staging_commit, generation, receipt, installed
+        )
+
+    return _settle_publication(
+        binding, job, plan, retained_layout, WireProjectionReply, confirm
+    )
+
+
+def _matches_publication_receipt(receipt, outcome, writer, transaction):
+    return (
+        outcome.get("settlement") == "committed"
+        and receipt.connection_id == writer.connection_id
+        and receipt.transaction_id == transaction
+        and bool(receipt.commit_id.strip())
+    )
+
+
+def _settle_publication(binding, job, plan, layout, reply_type, confirm):
     transaction = f"{job.job_id}/projection"
-    prior = binding.prior_publication
-    statements = [
-        layout_guard(prior.layout if prior else None),
-        *((item["sql"], item["parameters"]) for item in plan["statements"]),
-        (CATALOG, []),
-    ]
+    try:
+        if (
+            plan["generation"] != f"{job.job_id}/atoms"
+            or not plan["statements"]
+        ):
+            raise ValueError(
+                "C217 lowering returned an uncorrelated or empty plan"
+            )
+        statements = _guarded_publication_statements(plan, layout)
+    except (KeyError, TypeError, ValueError) as err:
+        return reply_type(error=f"Invalid C217 publication plan: {err}")
     try:
         result = binding.writer_adapter.write_sql(
             binding.writer,
@@ -308,31 +681,31 @@ def publish_atoms_and_relations(
             batch_context=binding.batch_context,
         )
     except DatabaseOutcomeUnknown:
-        return ProjectionReply(
-            error="projection_outcome_unknown", is_unknown=True
-        )
+        return reply_type(error="projection_outcome_unknown", is_unknown=True)
     except DatabaseCallError as err:
-        return ProjectionReply(
+        return reply_type(
             error=str(err),
             failed_statement=err.reply["error"].get("statement_index"),
         )
-    except (DatabaseNotDispatched, ValueError) as err:
-        return ProjectionReply(error=str(err))
-    outcome = result["outcome"]
-    receipt = CommitReceipt(
-        outcome["connection_id"],
-        outcome["transaction_id"],
-        outcome["commit_id"],
-    )
+    except (DatabaseNotDispatched, DatabaseUnavailable, ValueError) as err:
+        return reply_type(error=str(err))
     try:
-        layout = observed_layout(plan["definition"], result["results"][-1])
-    except (KeyError, TypeError, ValueError) as err:
-        return ProjectionReply(
-            error=f"Cannot confirm C217 installed layout: {err}",
+        outcome = result["outcome"]
+        receipt = ProjectionReceipt(
+            outcome["connection_id"],
+            outcome["transaction_id"],
+            outcome["commit_id"],
+        )
+        if not _matches_publication_receipt(
+            receipt, outcome, binding.writer, transaction
+        ):
+            return reply_type(error="uncorrelated_projection", is_unknown=True)
+        installed = observed_layout(plan["definition"], result["results"][-1])
+        if layout is not None and layout.definition == installed.definition:
+            verify_layout(layout, result["results"][-1])
+    except (IndexError, KeyError, TypeError, ValueError) as err:
+        return reply_type(
+            error=f"Cannot confirm C217 commit and installed layout: {err}",
             is_unknown=True,
         )
-    return ProjectionReply(
-        result=ProjectionCommit(
-            job, staged, plan["generation"], receipt, layout
-        )
-    )
+    return reply_type(result=confirm(plan["generation"], receipt, installed))

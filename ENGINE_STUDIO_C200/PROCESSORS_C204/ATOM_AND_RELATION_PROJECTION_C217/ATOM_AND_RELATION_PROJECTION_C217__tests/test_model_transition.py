@@ -12,21 +12,23 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     Connection,
 )
 
-from ....SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._types import (
+from ....SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     CommitReceipt,
     LoadRequest,
     Scope,
     StagingCommit,
 )
 from ...PROJECT_MODEL_C213.committed_basis import verify_committed_basis
-from ...PROJECT_MODEL_C213.regular_model import ModelCommit
+from ...PROJECT_MODEL_C213.model_build__shared import ModelCommit
 from .. import publish_atoms_and_relations__shared as endpoint
+from .._catalog import PublishedLayout
 from .._compiler import ImageBasis, VerifiedImage
 from ..publish_atoms_and_relations__shared import (
     ProjectionBinding,
     ProjectionCommit,
     ProjectionJob,
     ProjectionReply,
+    StagingSelection,
     verify_generation,
 )
 
@@ -136,8 +138,17 @@ class TransitionAdmission(TestCase):
                 verify_generation(binding, self.refresh, self.staged)
 
     def test_changed_validator_receipt_blocks_native_write_dispatch(self):
-        binding = Mock(spec=ProjectionBinding, **vars(self.binding))
+        binding = Mock(
+            spec=ProjectionBinding,
+            reader_adapter=Mock(),
+            reader=Mock(),
+            read_context=Mock(),
+            **vars(self.binding),
+        )
         binding.writer_adapter = Mock(_server_instance="server")
+        binding.prior_publication = replace(
+            self.prior, layout=PublishedLayout("ddl", "table", "view")
+        )
         pin = VerifiedImage("extended", {"templates": []}, "receipt-1")
         binding.canon_model_commit = replace(
             self.model, package_receipt=pin.package_receipt
@@ -148,13 +159,21 @@ class TransitionAdmission(TestCase):
             replace(pin, package_receipt="receipt-2"),
         ]
         with (
-            patch.object(endpoint, "read_snapshot"),
+            patch.object(endpoint, "read_snapshot") as receive,
             patch.object(endpoint, "_compile_args"),
             patch.object(endpoint, "compile_publication", return_value={}),
         ):
             reply = endpoint.publish_atoms_and_relations(
                 binding, self.refresh, self.staged, image
             )
+        receive.assert_called_once_with(
+            binding.reader_adapter,
+            binding.reader,
+            binding.read_context,
+            "refresh/basis",
+            StagingSelection("p", "r", "i", "load", "g1"),
+            pin,
+        )
         self.assertEqual(
             reply.error,
             "Paired C213 Model or validator changed before dispatch",

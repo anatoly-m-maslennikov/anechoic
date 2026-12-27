@@ -1,7 +1,10 @@
 #!/bin/sh
 # Run from the repo root. Static and the host tool/effect gate precede Docker.
 set -eu
-unset ANECHOIC_STUDIO_INCLUDE_DRAFTS
+unset ANECHOIC_STUDIO_INCLUDE_DRAFTS ANECHOIC_STUDIO_READY_REVIEW
+unset ANECHOIC_DB_SETTLEMENT_CASES ANECHOIC_C211_LOAD_CASES
+unset ANECHOIC_STAGE1_EFFECT_CASES ANECHOIC_STUDIO_STATEMENT_EVIDENCE
+unset STAGE_ONE_SQL_RECEIPT STAGE_ONE_SQL_PROJECTION_RECEIPT
 [ "$#" -eq 4 ] || { echo 'Usage: sh build_studio_candidate.sh HOST_PACKAGE LINUX_CANON_CONTEXT IMAGE EVIDENCE_DIRECTORY' >&2; exit 2; }
 studio=LAYER_4_ENGINE_STUDIO_C14
 runtime=ENGINE_STUDIO_C200
@@ -61,7 +64,80 @@ if [ -f "$frontend/package-lock.json" ]; then
     fi
     verify_source_tree
 fi
+carrier_pins="$evidence/static-active-carriers.json"
+PYTHONPATH="$PWD:$PWD/LAYER_5_QUALITY_ASSURANCE_C223:$PWD/$runtime/PROCESSORS_C204" \
+    "$engine_python" -B - "$carrier_pins" > "$evidence/static-carrier-capture.log" 2>&1 <<'PY' || rc=$?
+import json
+import sys
+from pathlib import Path
+
+from LAYER_1_TEST_GATES_C96.studio_boundary_inputs import capture_carrier_digests
+
+pins = capture_carrier_digests(Path.cwd())
+with Path(sys.argv[1]).open("x", encoding="utf-8") as output:
+    output.write(json.dumps(pins, sort_keys=True, separators=(",", ":")) + "\n")
+print(f"Captured {len(pins)} Active carriers from the frozen candidate source")
+PY
+printf '%s\n' "$rc" > "$evidence/static-carrier-capture.exit"
+if [ "$rc" -ne 0 ]; then
+    echo "Studio Static carrier capture failed; see $evidence/static-carrier-capture.log" >&2
+    exit "$rc"
+fi
+static_model="$evidence/static-model.json"
+PYTHONPATH="$PWD" "$engine_python" -B - "$host_package" "$static_model" \
+    > "$evidence/static-model.log" 2>&1 <<'PY' || rc=$?
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.prepare_container_canon import BLUEPRINT
+from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.model_build_receipt__shared import require_model_build
+from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.verify import (
+    CANONICAL_SOURCE_PINS, canonical_source_receipt,
+)
+
+host, destination = map(Path, sys.argv[1:])
+model = host / "model.json"
+package = host / "model-package"
+version = subprocess.check_output([host / "lean/bin/lean", "--version"], text=True).strip()
+receipt = require_model_build(model, package, version)
+source_pins = canonical_source_receipt(Path.cwd() / BLUEPRINT)
+if (package / CANONICAL_SOURCE_PINS).read_bytes() != source_pins:
+    sys.exit("Host Model build inputs differ from the frozen Canonical sources")
+raw = model.read_bytes()
+digest = receipt["model_json_sha256"]
+if hashlib.sha256(raw).hexdigest() != digest:
+    sys.exit("Model export changed after its C213 package was verified")
+with destination.open("xb") as output:
+    output.write(raw)
+with destination.with_suffix(".sha256").open("x", encoding="ascii") as output:
+    output.write(digest + "\n")
+with destination.with_suffix(".source-pins.json").open("xb") as output:
+    output.write(source_pins)
+print(json.dumps(receipt, sort_keys=True))
+PY
+printf '%s\n' "$rc" > "$evidence/static-model.exit"
+if [ "$rc" -ne 0 ]; then
+    echo "Studio Static Model admission failed; see $evidence/static-model.log" >&2
+    exit "$rc"
+fi
+IFS= read -r static_model_digest < "$evidence/static-model.sha256"
+case "${STUDIO_BOUNDARY_DECLARATIONS-}" in
+    "") echo 'Set STUDIO_BOUNDARY_DECLARATIONS to a tracked ownership declaration.' >&2; exit 2 ;;
+    "$root"/*) declaration=${STUDIO_BOUNDARY_DECLARATIONS#"$root"/} ;;
+    /*) echo 'Studio ownership declaration must be in the source checkout.' >&2; exit 2 ;;
+    *) declaration=$STUDIO_BOUNDARY_DECLARATIONS ;;
+esac
+if [ ! -f "$declaration" ] || ! git --literal-pathspecs ls-files --error-unmatch -- "$declaration" >/dev/null 2>&1; then
+    echo 'Studio ownership declaration is not a file in the frozen candidate.' >&2
+    exit 2
+fi
+printf '%s\n' "$declaration" > "$evidence/static-boundary-declaration.path"
 PYTHONPATH="$PWD:$PWD/$studio:$PWD/LAYER_5_QUALITY_ASSURANCE_C223:$PWD/LAYER_6_RELEASE_C27" \
+    STUDIO_BOUNDARY_MODEL="$static_model" STUDIO_BOUNDARY_MODEL_SHA256="$static_model_digest" \
+    STUDIO_BOUNDARY_DECLARATIONS="$PWD/$declaration" STUDIO_BOUNDARY_CARRIERS="$carrier_pins" \
     C46_FORMAL_PYTHON="$engine_python" \
     "$engine_python" -B -m LAYER_1_TEST_GATES_C96.test_suite__pub --phase static --studio-source-scope \
     > "$evidence/static.log" 2>&1 || rc=$?
@@ -72,11 +148,13 @@ if [ "$rc" -ne 0 ]; then
     exit "$rc"
 fi
 formal_endpoints="$PWD/_anechoic_anechoic/$runtime/_SPEC/FORMAL_LEAN/programmatic-endpoints"
+verify_source_tree
 effect_cases="$evidence/stage1-effect-cases.json"
 spec_started=$(monotonic_ms)
 PATH="$(dirname "$engine_python"):$PATH" \
     PYTHONPATH="$PWD:$PWD/$studio:$PWD/$runtime/PROCESSORS_C204" \
-    ANECHOIC_STUDIO_RELEASE_SPEC=1 ANECHOIC_STAGE1_EFFECT_CASES="$effect_cases" \
+    ANECHOIC_STAGE1_EFFECT_CASES="$effect_cases" \
+    ANECHOIC_STUDIO_STATEMENT_EVIDENCE="$evidence" \
     sh "$formal_endpoints/verify.sh" "$host_package/lean/bin/lean" "" \
     "$host_package/model-package" > "$evidence/release-spec.log" 2>&1 || rc=$?
 printf '%s\n' "$rc" > "$evidence/release-spec.exit"
@@ -84,6 +162,10 @@ record_elapsed release-spec "$spec_started"
 if [ "$rc" -ne 0 ] || [ ! -s "$effect_cases" ]; then
     printf '%s\n' "Studio release Spec did not produce passing effect cases; see $evidence/release-spec.log" >&2
     [ "$rc" -eq 0 ] || exit "$rc"
+    exit 2
+fi
+if ! printf '%s\n' 0 | cmp -s - "$evidence/static-formal-statements.exit"; then
+    printf '%s\n' 'Studio release Spec is missing a passing formal statement Static receipt; no effects will run.' >&2
     exit 2
 fi
 verify_source_tree
@@ -157,18 +239,57 @@ then
     exit 2
 fi
 verify_source_tree
-test -f "$context/SHA256SUMS"
+if ! cmp -s "$static_model" "$context/model.json"; then
+    echo 'Linux Canon Model differs from the Model checked by the frozen candidate gates.' >&2
+    exit 2
+fi
+if ! PYTHONPATH="$PWD" "$engine_python" -B - "$context" "$host_package/lean/bin/lean" \
+    "$evidence/static-model.source-pins.json" > "$evidence/linux-canon-inventory.sha256" <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.prepare_container_canon import require_inventory_entry, verify_canon_context
+from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.verify import CANONICAL_SOURCE_PINS
+from hashlib import sha256
+
+try:
+    context, lean, source_pins = map(Path, sys.argv[1:])
+    digest = verify_canon_context(Path('_anechoic_anechoic/ENGINE_STUDIO_C200'), context, lean)
+    inventory = (context / "SHA256SUMS").read_bytes()
+    if sha256(inventory).hexdigest() != digest:
+        raise ValueError("Linux Canon inventory changed before Model verification")
+    carried = context / "model-package" / CANONICAL_SOURCE_PINS
+    require_inventory_entry(inventory.decode("utf-8").splitlines(), context, carried)
+    if carried.read_bytes() != source_pins.read_bytes():
+        raise ValueError("Linux Model build inputs differ from the frozen Canonical sources")
+    print(digest)
+except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    sys.exit(f"Linux Canon source verification failed: {error}")
+PY
+then
+    exit 2
+fi
+IFS= read -r linux_canon_inventory < "$evidence/linux-canon-inventory.sha256"
 parallel_started=$(monotonic_ms)
-PYTHONPATH="$PWD:$PWD/LAYER_5_QUALITY_ASSURANCE_C223:$PWD/$runtime/PROCESSORS_C204" \
-    DYLD_LIBRARY_PATH="${STUDIO_HOST_DYLD_LIBRARY_PATH:-${DYLD_LIBRARY_PATH-}}" \
-    "$engine_python" -B -m LAYER_1_TEST_GATES_C96.functional_process__pub \
-    --project-root "$PWD" --c202-binary "$host_package/bin/anechoic-db-kernel" \
-    --studio-atoms "$PWD/_anechoic_anechoic/$runtime" --generated-cases "$native_cases" \
-    --report "$evidence/functional-process.json" > "$evidence/functional-process.log" 2>&1 &
+(
+    native_rc=0
+    PYTHONPATH="$PWD:$PWD/LAYER_5_QUALITY_ASSURANCE_C223:$PWD/$runtime/PROCESSORS_C204" \
+        DYLD_LIBRARY_PATH="${STUDIO_HOST_DYLD_LIBRARY_PATH:-${DYLD_LIBRARY_PATH-}}" \
+        "$engine_python" -B -m LAYER_1_TEST_GATES_C96.functional_process__pub \
+        --project-root "$PWD" --c202-binary "$host_package/bin/anechoic-db-kernel" \
+        --studio-atoms "$PWD/_anechoic_anechoic/$runtime" --generated-cases "$native_cases" \
+        --report "$evidence/functional-process.json" > "$evidence/functional-process.log" 2>&1 || native_rc=$?
+    # Measure at the native lane's completion, not after waiting for Docker.
+    record_elapsed pre-smoke-test-suite "$static_started"
+    exit "$native_rc"
+) &
 functional_pid=$!
 rc=0
 docker --context orbstack build --platform linux/arm64 --progress=plain --target packaged \
-    --build-context "studio_canon=$context" --iidfile "$evidence/build.iid" -t "$3" \
+    --build-context "studio_canon=$context" --build-arg "STUDIO_MODEL_SHA256=$static_model_digest" \
+    --build-arg "STUDIO_CANON_INVENTORY_SHA256=$linux_canon_inventory" \
+    --iidfile "$evidence/build.iid" -t "$3" \
     -f "$runtime/ENGINE_RUNTIME_C201/docker/Dockerfile" . \
     > "$evidence/build.log" 2>&1 || rc=$?
 printf '%s\n' "$rc" > "$evidence/build.exit"
@@ -182,7 +303,9 @@ if [ "$functional_rc" -ne 0 ]; then
 fi
 [ "$rc" -eq 0 ] || exit "$rc"
 if ! PYTHONPATH="$PWD:$PWD/LAYER_5_QUALITY_ASSURANCE_C223" \
-    "$engine_python" -B - "$evidence/functional-process.json" "$native_cases" <<'PY'
+    "$engine_python" -B - "$evidence/functional-process.json" "$native_cases" \
+    "$host_package/bin/anechoic-db-kernel" <<'PY'
+from hashlib import sha256
 import json
 import sys
 from pathlib import Path
@@ -191,7 +314,13 @@ from LAYER_1_TEST_GATES_C96.functional_process_suite import checked_manifest
 
 try:
     report = json.loads(Path(sys.argv[1]).read_bytes())
-    manifest = checked_manifest(Path.cwd(), Path(sys.argv[2]))
+    artifact, binary = (Path(arg).resolve(strict=True) for arg in sys.argv[2:])
+    atoms = str(Path.cwd() / "_anechoic_anechoic/ENGINE_STUDIO_C200")
+    manifest = checked_manifest(Path.cwd(), artifact)
+    expected_commands = [
+        [sys.executable, "-B", "-m", case["command_module"], str(binary), atoms, str(artifact)]
+        for case in manifest
+    ]
     commands = report["commands"]
     if (
         report["phase"] != "functional-process"
@@ -199,6 +328,10 @@ try:
         or report["exit_code"] != 0
         or not manifest
         or report["checked_manifest"] != manifest
+        or report["python_executable"] != sys.executable
+        or report["c202_binary"] != str(binary)
+        or report["c202_binary_sha256"] != sha256(binary.read_bytes()).hexdigest()
+        or [command["command"] for command in commands] != expected_commands
         or [command["name"] for command in commands] != [case["name"] for case in manifest]
         or any(command["status"] != "passed" or command["exit_code"] != 0 for command in commands)
     ):

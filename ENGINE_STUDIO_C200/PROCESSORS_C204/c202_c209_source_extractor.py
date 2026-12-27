@@ -68,7 +68,7 @@ ENDPOINTS = (
         "AN-S-5339",
         2,
         C202,
-        "mod.rs",
+        "create_database__shared.rs",
         "rust",
     ),
     Endpoint(
@@ -79,7 +79,7 @@ ENDPOINTS = (
         "AN-S-5340",
         3,
         C202,
-        "mod.rs",
+        "open_database__shared.rs",
         "rust",
     ),
     Endpoint(
@@ -90,7 +90,7 @@ ENDPOINTS = (
         "AN-S-5341",
         2,
         C202,
-        "mod.rs",
+        "execute_query__shared.rs",
         "rust",
     ),
     Endpoint(
@@ -101,7 +101,7 @@ ENDPOINTS = (
         "AN-S-5418",
         1,
         C202,
-        "mod.rs",
+        "health__shared.rs",
         "rust",
     ),
     Endpoint(

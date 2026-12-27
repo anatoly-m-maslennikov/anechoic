@@ -192,8 +192,17 @@ def main(argv: list[str] | None = None) -> int:
     artifact = arguments.generated_cases.resolve(strict=False)
     started = datetime.now(UTC)
     clock = monotonic()
-    status, commands = run_registered_cases(root, binary, atoms, artifact)
+    try:
+        binary_digest = _digest(binary)
+        status, commands = run_registered_cases(root, binary, atoms, artifact)
+        if _digest(binary) != binary_digest:
+            raise ValueError("Native C202 executable changed during the process gate")
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"Studio functional process verification failed: {error}\n")
     report = {
+        "python_executable": sys.executable,
+        "c202_binary": str(binary),
+        "c202_binary_sha256": binary_digest,
         "started_at": started.isoformat(),
         "phase": "functional-process",
         "target_elapsed_seconds": 900,

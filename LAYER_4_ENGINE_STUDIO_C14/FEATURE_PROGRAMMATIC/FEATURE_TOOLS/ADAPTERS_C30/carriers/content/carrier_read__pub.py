@@ -1,6 +1,6 @@
 """Temporary compatibility exports for legacy carrier readers."""
 
-from ENGINE_STUDIO_C200.LIBRARIES._carrier_read import (
+from ENGINE_STUDIO_C200.LIBRARIES.carrier_read__shared import (
     CarrierError,
     ParsedCarrier,
     parse_carrier,

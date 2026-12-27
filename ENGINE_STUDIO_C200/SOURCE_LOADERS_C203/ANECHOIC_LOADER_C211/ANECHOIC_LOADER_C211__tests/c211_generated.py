@@ -24,8 +24,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def check_source(active):
-    package = HERE.parent / "load_anechoic"
-    sidecar = package / "load_anechoic__spec_bind.yaml"
+    sidecar = HERE.parent / "load_anechoic__spec_bind.yaml"
     assert list(HERE.parent.rglob("*__spec_bind.yaml")) == [sidecar]
     assert sidecar.read_text() == "implements:\n  - AN-S-5352@3\n", (
         "C211: incorrect Active Atom pin"
@@ -64,7 +63,14 @@ def check_source(active):
     assert db_calls == ["write_sql", "write_sql"], (
         "C211 DB writes bypass the bound C209 write_sql endpoint"
     )
-    for path in (HERE.parent / "load_anechoic__shared.py", *package.glob("*.py")):
+    for name in (
+        "load_anechoic__shared.py",
+        "_capture.py",
+        "_file_capture.py",
+        "_staging.py",
+        "_types.py",
+    ):
+        path = HERE.parent / name
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

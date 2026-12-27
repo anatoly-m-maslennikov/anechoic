@@ -3,13 +3,14 @@
 import json
 import os
 import subprocess
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
-from .model_build_receipt import require_model_build
+from .model_build_receipt__shared import require_model_build
 from .project_model_package import (
     MODULE,
     ProjectModelPackage,
@@ -53,20 +54,43 @@ def _canonical_modules(package: Path):
     ]
 
 
-def compile_project_declarations(
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
+class PreparedProjectDeclarations:
+    lean: Path
+    model: Path
+    package: Path
+    version: str
+    model_sha256: str
+    receipt_sha256: str
+    modules: frozenset[str]
+    request: bytes
+
+    @property
+    def request_sha256(self) -> str:
+        return sha256(self.request).hexdigest()
+
+    def verify_canonical_basis(self) -> None:
+        basis = require_model_build(self.model, self.package, self.version)
+        if (basis["model_json_sha256"], basis["build_receipt_sha256"]) != (
+            self.model_sha256, self.receipt_sha256,
+        ):
+            raise ValueError("Canonical Model build changed after Project compiler intake")
+
+
+def prepare_project_declarations(
     lean: Path,
     canonical_model: Path,
     canonical_package: Path,
     declarations: tuple[AdmittedProjectDeclaration, ...],
-    destination: Path,
-) -> ProjectModelPackage:
-    """Compile a closed Project roster; do not publish or read carrier paths."""
+) -> PreparedProjectDeclarations:
+    """Materialize the exact compiler request before any Lean elaboration."""
     lean, canonical_package = (
         lean.resolve(strict=True),
         canonical_package.resolve(strict=True),
     )
+    canonical_model = canonical_model.resolve(strict=True)
     version = subprocess.check_output([lean, "--version"], text=True).strip()
-    require_model_build(canonical_model, canonical_package, version)
+    basis = require_model_build(canonical_model, canonical_package, version)
     modules = {item.module_name for item in declarations}
     if (
         not declarations
@@ -87,6 +111,28 @@ def compile_project_declarations(
         raise ValueError(
             "Project Model modules cannot replace Canonical modules"
         )
+    raw = json.dumps({
+        "canonical": canonical,
+        "declarations": [
+            {
+                **vars(row),
+                "source": vars(row.source),
+                "project_parent": vars(row.project_parent) if row.project_parent else None,
+            }
+            for row in declarations
+        ],
+    }).encode("utf-8")
+    return PreparedProjectDeclarations(
+        lean, canonical_model, canonical_package, version,
+        basis["model_json_sha256"], basis["build_receipt_sha256"], frozenset(modules), raw,
+    )
+
+
+def compile_prepared_project_declarations(
+    prepared: PreparedProjectDeclarations, destination: Path,
+) -> ProjectModelPackage:
+    prepared.verify_canonical_basis()
+    lean, canonical_package = prepared.lean, prepared.package
     with TemporaryDirectory(
         prefix="c213-declarations-", dir=destination.parent
     ) as scratch:
@@ -96,24 +142,7 @@ def compile_project_declarations(
             root / "modules.json",
             root / "run_manifest.lean",
         )
-        inputs.write_text(
-            json.dumps(
-                {
-                    "canonical": canonical,
-                    "declarations": [
-                        {
-                            **vars(row),
-                            "source": vars(row.source),
-                            "project_parent": vars(row.project_parent)
-                            if row.project_parent
-                            else None,
-                        }
-                        for row in declarations
-                    ],
-                }
-            ),
-            encoding="utf-8",
-        )
+        inputs.write_bytes(prepared.request)
         runner.write_text(
             "import canonical_manifest_driver\n", encoding="utf-8"
         )
@@ -144,21 +173,34 @@ def compile_project_declarations(
             ) from error
         if (
             not isinstance(compiled, list)
-            or len(compiled) != len(modules)
+            or len(compiled) != len(prepared.modules)
             or any(
-                not isinstance(entry, str) or entry not in modules
+                not isinstance(entry, str) or entry not in prepared.modules
                 for entry in compiled
             )
-            or set(compiled) != modules
+            or set(compiled) != prepared.modules
         ):
             raise ValueError(
                 "C213 compiler did not confirm the complete Project declaration roster"
             )
+        prepared.verify_canonical_basis()
         return finalize_project_model(
             lean,
-            canonical_model,
+            prepared.model,
             canonical_package,
             root,
             tuple(compiled),
             destination,
         )
+
+
+def compile_project_declarations(
+    lean: Path,
+    canonical_model: Path,
+    canonical_package: Path,
+    declarations: tuple[AdmittedProjectDeclaration, ...],
+    destination: Path,
+) -> ProjectModelPackage:
+    """Compile a closed Project roster; do not publish or read carrier paths."""
+    prepared = prepare_project_declarations(lean, canonical_model, canonical_package, declarations)
+    return compile_prepared_project_declarations(prepared, destination)

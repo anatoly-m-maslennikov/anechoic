@@ -23,7 +23,7 @@ from ..PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relat
 from ..PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.project_declarations import (
     SourceRevision,
 )
-from ..PROCESSORS_C204.PROJECT_MODEL_C213.regular_model import (
+from ..PROCESSORS_C204.PROJECT_MODEL_C213.model_build__shared import (
     ModelCommit,
     ModelStore,
     publish_model,
@@ -158,6 +158,8 @@ def rebuild_canon(
             canonical.package,
             project_config.modules,
             project_config.destination,
+            formal_package=canonical.formal_package,
+            rule_package=canonical.rule_package,
         )
         image = replace(
             image,

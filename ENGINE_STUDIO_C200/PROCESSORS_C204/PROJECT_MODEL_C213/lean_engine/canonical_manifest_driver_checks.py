@@ -1,8 +1,5 @@
 """Run fault controls for the Canonical Manifest verifier with the pinned Lean."""
 
-# Pyright cannot inspect this script's local, non-package `verify` module.
-# pyright: reportAttributeAccessIssue=false
-
 import argparse
 import json
 import os
@@ -13,7 +10,7 @@ from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
 
-from verify import (
+from .verify import (
     LAYERS,
     ManifestCompilerFailure,
     _check_import_graph,
@@ -106,8 +103,13 @@ def check_driver(command, scratch):
         assert (accepted == [name]) != (name in skipped)
         return skipped.get(name)
 
+    def diagnostic(name: str, source: str) -> str:
+        rejected = compile_manifest(name, source)
+        assert isinstance(rejected, str), f"Expected {name} to be rejected"
+        return rejected
+
     assert compile_manifest("Good", "def good : Nat := 1\n") is None
-    assert "Type mismatch" in compile_manifest(
+    assert "Type mismatch" in diagnostic(
         "BadType", 'def bad : Nat := "invalid"\n'
     )
     assert compile_isolated("Good") == "compiled"
@@ -124,7 +126,7 @@ def check_driver(command, scratch):
     }
     assert "Type mismatch" in bad_type_debug[0]["original_diagnostic"]
     marker = sources / "elaboration-marker"
-    assert "Type mismatch" in compile_manifest(
+    assert "Type mismatch" in diagnostic(
         "ElaborationMarker",
         "import Lean\n"
         "run_cmd do\n"
@@ -137,10 +139,10 @@ def check_driver(command, scratch):
     marker_debug = debug_entries()
     assert marker_debug[0]["phase"] == "manifest_rejected"
     assert child_receipt(marker_debug)["status"] == "declaration_rejected"
-    assert "unexpected end of input" in compile_manifest(
+    assert "unexpected end of input" in diagnostic(
         "BadHeader", "import\n"
     )
-    assert "unused" in compile_manifest(
+    assert "unused" in diagnostic(
         "BadLint", "def bad (unused : Nat) := 1\n"
     )
     require_failure("read_source", lambda: compile_manifest("Missing", None))

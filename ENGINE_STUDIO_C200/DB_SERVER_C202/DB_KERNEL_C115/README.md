@@ -49,8 +49,8 @@ uv run --project "$ENGINE_PROJECT" --locked --no-compile-bytecode \
 The experimental `c202-native-open` Cargo feature builds the existing-only
 bridge beside the pinned DuckDB library. It is off by default. Set
 `C202_DUCKDB_SOURCE_PACKAGE` to the locked
-`libduckdb-sys` 1.20000.2 source directory containing `.duckdb-release` and
-`duckdb.tar.gz`, and `DUCKDB_LIB_DIR` to the matching DuckDB v2.0.0 native
+`libduckdb-sys` 1.20001.0 source directory containing `.duckdb-release` and
+`duckdb.tar.gz`, and `DUCKDB_LIB_DIR` to the matching DuckDB v2.0.1 native
 library. The bridge is only supported when built and linked against that
 exact source pin. C202 does not accept a custom extension directory.
 
@@ -74,6 +74,12 @@ directory. It supplies a fresh `server_instance` v4 UUID for each launch and
 `bearer`, `project`, `runtime`, `instance_id`, `database`, `storage_id`, `target`,
 `operation`, `authority_ref`, `original_component` (canonical component ID),
 and a pinned absolute `path`. Open grants also have `mode` (`RO` or `RW`).
+For an existing Project database selected before launch, every open grant for
+that path carries the same private `expected_file_identity` object (`device`
+and `inode`), and the path has no create grant. The native no-create open
+checks that identity on the actual file; a replacement is not readmitted at
+first open. Fresh provisioning grants omit the identity pin. This does not
+wire an existing-database branch into packaged startup.
 C209 remains the authenticated transport peer. C202 matches the original
 component in the request to the Runtime-issued grant and echoes it on open.
 Callers send scope fields and an authority reference,

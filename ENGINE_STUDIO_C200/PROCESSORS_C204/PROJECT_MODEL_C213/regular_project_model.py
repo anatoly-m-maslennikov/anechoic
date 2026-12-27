@@ -1,7 +1,6 @@
 """C213 Project Config build and native publication on the exact admitted basis."""
 
 import json
-import subprocess
 from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
@@ -10,15 +9,41 @@ from ..ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relations__shared imp
     ProjectionBinding,
     ProjectionCommit,
 )
-from .lean_engine.model_build_receipt import require_model_build
+from .build_projection_layout import build_projection_layout
+from .lean_engine.model_build_receipt__shared import require_model_build
 from .lean_engine.project_declarations import (
     AdmittedProjectDeclaration,
     SourceRevision,
-    compile_project_declarations,
+    compile_prepared_project_declarations,
+    prepare_project_declarations,
 )
 from .lean_engine.project_model_package import ProjectModelPackage
+from .model_attempt_inputs import compiler_attempt_basis
+from .model_build__shared import ModelCommit, ModelStore, decode_model
 from .project_config_inputs import read_project_config
-from .regular_model import ModelCommit, ModelStore, decode_model
+
+_START_ATTEMPT = (
+    "INSERT INTO canon.ops_model_attempts(instance_id,attempt_id,processor,input_basis,status) "
+    "VALUES (?,?,'model',?::JSON,'pending')"
+)
+_CHECK_ATTEMPT = (
+    "SELECT CASE WHEN count(*)=1 THEN true ELSE error('C213 pending attempt basis changed') END "
+    "FROM canon.ops_model_attempts WHERE instance_id=? AND attempt_id=? AND processor='model' "
+    "AND status='pending' AND input_basis::VARCHAR=?"
+)
+_COMPLETE_ATTEMPT = (
+    "WITH completed AS (UPDATE canon.ops_model_attempts SET status='committed',updated_at=CURRENT_TIMESTAMP "
+    "WHERE instance_id=? AND attempt_id=? AND processor='model' "
+    "AND status='pending' AND input_basis::VARCHAR=? RETURNING attempt_id) "
+    "SELECT CASE WHEN count(*)=1 THEN true ELSE error('C213 attempt did not complete') END FROM completed"
+)
+
+
+def _commit(store, transaction, writes):
+    return store.writer_adapter.write_sql(
+        store.writer, transaction, transaction, statements=writes,
+        batch_context=store.publish,
+    )["outcome"]["commit_id"]
 
 
 def publish_project_model(
@@ -31,8 +56,11 @@ def publish_project_model(
     canonical_package: Path,
     modules: Mapping[SourceRevision, str],
     destination: Path,
+    *,
+    formal_package: Path,
+    rule_package: Path,
 ) -> tuple[ModelCommit, ProjectModelPackage]:
-    """Compile the Runtime-admitted source/module roster and dispatch one owner write.
+    """Record the exact attempt, then compile and publish on confirmed settlement.
 
     Modules are the internal Project admission's names for exact revisions;
     caller input or a filesystem search cannot supply extra declarations.
@@ -54,11 +82,18 @@ def publish_project_model(
         )
         for row in inputs.declarations
     )
-    package = compile_project_declarations(
-        lean, canonical_model, canonical_package, declarations, destination
+    prepared = prepare_project_declarations(lean, canonical_model, canonical_package, declarations)
+    input_basis = json.dumps(
+        compiler_attempt_basis(inputs.declarations, prepared),
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     )
-    version = subprocess.check_output([lean, "--version"], text=True).strip()
-    pin = require_model_build(package.model, package.package, version)
+    attempt = [store.publish.instance_id, invocation, input_basis]
+    _commit(store, f"{invocation}/pending", [
+        inputs.guard(),
+        (_START_ATTEMPT, attempt),
+    ])
+    package = compile_prepared_project_declarations(prepared, destination)
+    pin = require_model_build(package.model, package.package, prepared.version)
     raw = package.model.read_bytes()
     if (
         sha256(raw).hexdigest() != package.basis
@@ -68,8 +103,15 @@ def publish_project_model(
             "Effective package does not match the checked C213 output"
         )
     model, templates = decode_model(raw)
+    layout = build_projection_layout(
+        Path(__file__).resolve().parents[3], lean, package.model,
+        package.package, formal_package, rule_package, effective=True,
+    )
+    with (package.model.parent / "projection-layout.json").open("xb") as output:
+        output.write(layout)
     writes = [
         inputs.guard(),
+        (_CHECK_ATTEMPT, attempt),
         ("DELETE FROM canon.mrt_resolved_templates", []),
         ("DELETE FROM canon.mrt_model", []),
         ("DELETE FROM canon.ops_model_applied", []),
@@ -93,21 +135,16 @@ def publish_project_model(
                 [atom_id, int(version), row.formal_declaration],
             )
         )
+    writes.append((_COMPLETE_ATTEMPT, attempt))
     transaction = f"{invocation}/model"
-    outcome = store.writer_adapter.write_sql(
-        store.writer,
-        transaction,
-        transaction,
-        statements=writes,
-        batch_context=store.publish,
-    )["outcome"]
+    commit_id = _commit(store, transaction, writes)
     commit = ModelCommit(
         package.basis,
         inputs.basis,
         transaction,
         store.writer,
         store.writer_adapter._server_instance,
-        outcome["commit_id"],
+        commit_id,
         pin["build_receipt_sha256"],
     )
     return commit, package

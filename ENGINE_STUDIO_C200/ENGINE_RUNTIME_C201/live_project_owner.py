@@ -1,19 +1,13 @@
-"""Private, single-use C201 owner of a real C202 child and C211 staging cursor.
+"""Single-use C201 Project staging context and legacy native fixture owner."""
 
-Only trusted admission/fixture code constructs LiveProjectAdmission. No public
-Project selection, production grant issuer, or readiness publication lives here.
-"""
-
-import http.client
-import json
-import socket
-import subprocess
-import time
+from abc import ABC, abstractmethod
 from threading import RLock
+from typing import Generic, TypeVar
 from uuid import uuid4
 
 from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     C209Adapter,
+    Connection,
     DatabaseOutcomeUnknown,
 )
 
@@ -21,45 +15,31 @@ from ..LIBRARIES.schema_setup.schema_setup__shared import (
     OWNED_TABLES,
     OwnerSetupReceipt,
 )
-from ._live_admission import LiveProjectAdmission, _AdapterCredential
+from ..SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
+    PipelineReply,
+)
+from . import _c202_process
+from ._live_admission import (
+    BoundProjectAdmission,
+    LiveProjectAdmission,
+    _AdapterCredential,
+)
 from ._staging_binding import ProjectStagingBinding, identifier
 from .project_staging_runtime import ProjectStagingRuntime
 
-
-class ServerUnavailable(RuntimeError):
-    """The owned C202 exited, failed readiness, or returned the wrong instance."""
+ServerUnavailable = _c202_process.ServerUnavailable
+Admission = TypeVar("Admission", BoundProjectAdmission, LiveProjectAdmission)
 
 
 class StartupUncertain(RuntimeError):
     """A provision may have committed; no automatic reopen/retry is safe."""
 
 
-class _HealthHTTP(http.client.HTTPConnection):
-    def __init__(self, path):
-        super().__init__("private", timeout=None)
-        self.path = str(path)
-
-    def connect(self):
-        stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        stream.setblocking(True)
-        try:
-            stream.connect(self.path)
-        except OSError:
-            stream.close()
-            raise
-        self.sock = stream
-
-
-class LiveProjectOwner:
-    """Starts once; stop must settle watcher before child, even after failure."""
-
-    def __init__(
-        self, admission: LiveProjectAdmission, *, watcher_factory=None
-    ):
+class _ProjectContext(ABC, Generic[Admission]):
+    def __init__(self, admission: Admission, *, watcher_factory=None):
         admission.verify()
         self.admission = admission
         self._watcher_factory = watcher_factory
-        self.process = None
         self.staging = None
         self._started = False
         self._stopped = False
@@ -87,68 +67,15 @@ class LiveProjectOwner:
             server_instance=selected.server_instance,
         )
 
-    def _connect_health(self, connection):
-        """Only wait for a listener; do not resubmit a health exchange."""
-        while True:
-            self._alive()
-            try:
-                connection.connect()
-            except FileNotFoundError, ConnectionRefusedError:
-                time.sleep(0.03)
-            else:
-                return
+    @abstractmethod
+    def _alive(self) -> None:
+        """Raise if the bound server is unavailable."""
 
-    def _health(self):
-        selected = self.admission
-        connection = _HealthHTTP(selected.socket_path)
-        try:
-            self._connect_health(connection)
-            connection.request(
-                "POST",
-                "/health",
-                "{}",
-                headers={
-                    "Content-Type": "application/json",
-                    "X-Anechoic-Component": "C201",
-                    "Authorization": "Bearer " + selected.runtime_token,
-                },
-            )
-            response = connection.getresponse()
-            body = response.read(4097)
-            if len(body) > 4096 or response.status != 200:
-                raise ServerUnavailable("C202 health refused or oversized")
-            try:
-                payload = json.loads(body)
-            except (UnicodeError, ValueError) as error:
-                raise ServerUnavailable(
-                    "C202 health reply is not JSON"
-                ) from error
-            if (
-                not isinstance(payload, dict)
-                or payload.keys() != {"ready", "server_instance"}
-                or payload["ready"] is not True
-                or payload["server_instance"] != selected.server_instance
-            ):
-                raise ServerUnavailable(
-                    "C202 health instance or readiness mismatch"
-                )
-        except (OSError, http.client.HTTPException) as error:
-            raise ServerUnavailable(
-                "C202 health exchange did not settle"
-            ) from error
-        finally:
-            connection.close()
+    @abstractmethod
+    def _start_database(self):
+        """Confirm the server is available before any Project dispatch."""
 
-    def _alive(self):
-        if self.process is None or self.process.poll() is not None:
-            raise ServerUnavailable("Owned C202 child exited")
-
-    def _await_health(self):
-        self._alive()
-        self._health()
-        self._alive()
-
-    def start(self, mode, attempt_id, generation):
+    def start(self, mode, attempt_id, generation) -> PipelineReply:
         with self._lifecycle:
             return self._start(mode, attempt_id, generation)
 
@@ -174,7 +101,7 @@ class LiveProjectOwner:
             )
         return settled
 
-    def _prepare_staging(self, mode, attempt_id, generation):
+    def _prepare_database_for_loader(self, mode) -> tuple[C209Adapter, Connection]:
         selected = self.admission
         self._alive()
         if mode == "fresh":
@@ -186,6 +113,12 @@ class LiveProjectOwner:
         writer = writer_adapter.open_write("writer-" + uuid4().hex)
         self._alive()
         self._install_loader_catalog(writer_adapter, writer, mode)
+        self._alive()
+        return writer_adapter, writer
+
+    def _prepare_staging(self, mode, attempt_id, generation):
+        selected = self.admission
+        writer_adapter, writer = self._prepare_database_for_loader(mode)
         binding = ProjectStagingBinding(
             selected.project_root,
             selected.control_root,
@@ -205,7 +138,7 @@ class LiveProjectOwner:
         self._alive()
         return result
 
-    def _start(self, mode, attempt_id, generation):
+    def _start(self, mode, attempt_id, generation) -> PipelineReply:
         if self._started or self._stopped:
             raise RuntimeError("This private C201 owner is single-use")
         self._started = True
@@ -215,22 +148,8 @@ class LiveProjectOwner:
             raise ValueError("Explicit startup mode required")
         if not identifier(attempt_id) or not identifier(generation):
             raise ValueError("Invalid staging identity")
-        env = {
-            **selected.environment,
-            "ANECHOIC_C202_RUNTIME_TOKEN": selected.runtime_token,
-        }
-        self.process = subprocess.Popen(
-            [
-                str(selected.binary),
-                "--c202",
-                str(selected.socket_path),
-                str(selected.grant_file),
-            ],
-            cwd=selected.socket_path.parent,
-            env=env,
-        )
         try:
-            self._await_health()
+            self._start_database()
             return self._prepare_staging(mode, attempt_id, generation)
         except DatabaseOutcomeUnknown as error:
             self.uncertain = True
@@ -260,9 +179,54 @@ class LiveProjectOwner:
             status = self.staging.stop()
         else:
             status = None
-        if self.process is not None:
-            if self.process.poll() is None:
-                self.process.terminate()
-            self.process.wait()
         self._stopped = True
+        return status
+
+
+class LiveProjectOwner(_ProjectContext[LiveProjectAdmission]):
+    """Legacy source fixtures retain an individually launched C202."""
+
+    def __init__(
+        self, admission: LiveProjectAdmission, *, watcher_factory=None
+    ):
+        super().__init__(admission, watcher_factory=watcher_factory)
+        self.process = None
+
+    def _alive(self):
+        _c202_process.require_alive(self.process)
+
+    def _health(self):
+        selected = self.admission
+        _c202_process.await_health(
+            self.process,
+            selected.socket_path,
+            selected.server_instance,
+            selected.runtime_token,
+        )
+
+    def _await_health(self):
+        self._alive()
+        self._health()
+        self._alive()
+
+    def _start_database(self):
+        selected = self.admission
+        self.process = _c202_process.launch(
+            selected.binary,
+            selected.socket_path,
+            selected.grant_file,
+            selected.environment,
+            selected.runtime_token,
+        )
+        self._await_health()
+
+    def _stop(self):
+        was_stopped = self._stopped
+        status = super()._stop()
+        if not was_stopped and self.process is not None:
+            try:
+                _c202_process.stop(self.process)
+            except BaseException:
+                self._stopped = False
+                raise
         return status

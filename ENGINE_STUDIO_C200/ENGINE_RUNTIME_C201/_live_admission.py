@@ -35,28 +35,21 @@ class _AdapterCredential:
     operations: tuple[str, ...]
 
 
-@dataclass(frozen=True, config=_PRIVATE_RECORD)
-class LiveProjectAdmission:
-    """Fixed Project and grants; catalog(adapter_for, mode) uses real C209."""
-
+class _AdmissionChecks:
     project_root: Path
     control_root: Path
     database_path: Path
     scope: Scope
-    binary: Path
     socket_path: Path
-    grant_file: Path
     server_instance: str
-    runtime_token: str = field(repr=False)
-    c209_bearer: str = field(repr=False)
+    c209_bearer: str
     create: AdmissionContext
     writer: AdmissionContext
     statement: AdmissionContext
     batch: BatchAdmissionContext
     catalog: object
-    environment: InstanceOf[dict] = field(repr=False)
     catalog_basis: str
-    project_declaration: Path | None = None
+    project_declaration: Path | None
 
     def verify(self):
         roots = (
@@ -72,15 +65,9 @@ class LiveProjectAdmission:
             or self.database_path.name in ("", ".", "..")
             or self.database_path.is_symlink()
             or not self.socket_path.is_absolute()
-            or self.socket_path.exists()
             or self.socket_path.is_symlink()
             or self.socket_path.parent == self.project_root
             or self.socket_path.parent.stat().st_mode & 0o077
-            or not self.binary.is_file()
-            or not self.binary.is_absolute()
-            or not self.grant_file.is_file()
-            or self.grant_file.is_symlink()
-            or self.grant_file.stat().st_mode & 0o077
             or type(self.scope) is not Scope
             or not all(
                 identifier(value)
@@ -91,16 +78,9 @@ class LiveProjectAdmission:
                 )
             )
             or not identifier(self.server_instance)
-            or not isinstance(self.runtime_token, str)
-            or len(self.runtime_token) < 32
-            or not all(
-                c.isascii() and (c.isalnum() or c in "-_")
-                for c in self.runtime_token
-            )
             or not isinstance(self.c209_bearer, str)
             or len(self.c209_bearer) < 32
             or not callable(self.catalog)
-            or not isinstance(self.environment, dict)
             or not isinstance(self.catalog_basis, str)
             or not self.catalog_basis.strip()
         ):
@@ -140,7 +120,8 @@ class LiveProjectAdmission:
             raise ValueError(
                 "C201 admission grants have incompatible scope or authority"
             )
-        config = json.loads(self.grant_file.read_text(encoding="utf-8"))
+
+    def verify_grants(self, config):
         if config.get("server_instance") != self.server_instance:
             raise ValueError("C202 instance differs from issued configuration")
         for grant, route, mode in (
@@ -178,3 +159,76 @@ class LiveProjectAdmission:
                 raise ValueError(
                     "Issued C202 database path differs from selection"
                 )
+
+
+@dataclass(frozen=True, config=_PRIVATE_RECORD)
+class BoundProjectAdmission(_AdmissionChecks):
+    """Project-scoped C209 binding, without a launch or health credential."""
+
+    project_root: Path
+    control_root: Path
+    database_path: Path
+    scope: Scope
+    socket_path: Path
+    server_instance: str
+    c209_bearer: str = field(repr=False)
+    create: AdmissionContext
+    writer: AdmissionContext
+    statement: AdmissionContext
+    batch: BatchAdmissionContext
+    catalog: object
+    catalog_basis: str
+    project_declaration: Path | None
+
+    def verify(self):
+        super().verify()
+        # The branch was selected before grant issuance. An intervening file
+        # is refused by C202's exclusive create, not reclassified as retained.
+        if self.project_declaration is None:
+            raise ValueError("Packaged admission requires a Project Declaration")
+
+
+@dataclass(frozen=True, config=_PRIVATE_RECORD)
+class LiveProjectAdmission(_AdmissionChecks):
+    """Legacy source-fixture admission with its own native child."""
+
+    project_root: Path
+    control_root: Path
+    database_path: Path
+    scope: Scope
+    binary: Path
+    socket_path: Path
+    grant_file: Path
+    server_instance: str
+    runtime_token: str = field(repr=False)
+    c209_bearer: str = field(repr=False)
+    create: AdmissionContext
+    writer: AdmissionContext
+    statement: AdmissionContext
+    batch: BatchAdmissionContext
+    catalog: object
+    environment: InstanceOf[dict] = field(repr=False)
+    catalog_basis: str
+    project_declaration: Path | None = None
+
+    def verify(self):
+        super().verify()
+        if (
+            self.socket_path.exists()
+            or not self.binary.is_absolute()
+            or not self.binary.is_file()
+            or not self.grant_file.is_file()
+            or self.grant_file.is_symlink()
+            or self.grant_file.stat().st_mode & 0o077
+            or len(self.runtime_token) < 32
+            or not all(
+                c.isascii() and (c.isalnum() or c in "-_")
+                for c in self.runtime_token
+            )
+        ):
+            raise ValueError("Invalid private C202 fixture launch configuration")
+        try:
+            config = json.loads(self.grant_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ValueError("Cannot read the issued fixture configuration") from error
+        self.verify_grants(config)

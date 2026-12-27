@@ -1,15 +1,16 @@
 """Select Studio Projects from trusted startup settings before opening any DB."""
 
 import json
+from hashlib import sha256
 from pathlib import Path
 
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
-from ENGINE_STUDIO_C200.LIBRARIES._carrier_read import parse_carrier
 from ENGINE_STUDIO_C200.LIBRARIES._settings_carrier import (
     parse_settings_carrier,
 )
+from ENGINE_STUDIO_C200.LIBRARIES.carrier_read__shared import parse_carrier
 from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210.file_adapter__shared import (
     ReadContext,
 )
@@ -28,6 +29,7 @@ class ProjectSelection:
     declaration: Path
     identity: str
     prefix: str
+    manifest_sha256: str
 
 
 def guarded_read(reader, path):
@@ -97,7 +99,8 @@ def declaration_selection(root):
     (path,) = candidates
     if path.is_symlink() or not path.is_file():
         raise ValueError("Expected a regular root Project Declaration")
-    carrier = parse_carrier(guarded_read(reader, path), path)
+    raw = guarded_read(reader, path)
+    carrier = parse_carrier(raw, path)
     body, header = carrier.body, carrier.metadata
     if (
         header.get("atom_family") != "SPEC"
@@ -127,7 +130,7 @@ def declaration_selection(root):
     if not canonical_directory(control):
         raise ValueError("Expected the declared Project control directory")
     verify_project_declaration(root, control, path)
-    return ProjectSelection(root, control, path, key, prefix)
+    return ProjectSelection(root, control, path, key, prefix, sha256(raw).hexdigest())
 
 
 def discover_enabled_projects(settings_file):

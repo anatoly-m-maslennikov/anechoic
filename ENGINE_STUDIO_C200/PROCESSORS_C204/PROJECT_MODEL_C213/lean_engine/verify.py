@@ -1,21 +1,20 @@
 """Check the Lean Ontology Engine Lean package and optionally export the Model tree."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
 from time import monotonic
 
-from model_build_receipt import record_model_build, require_model_build
-
+from .model_build_receipt__shared import record_model_build, require_model_build
 
 ENGINE = Path(__file__).resolve().parent
 MODULES = (
@@ -350,11 +349,12 @@ def _compile_module(command, scratch, sources, env, path):
     )
 
 
-def _prepare_manifest_driver(command, scratch, sources, env):
-    for name in ("canonical_manifest_driver.lean", "manifest_build.lean"):
-        module = Path(name)
-        shutil.copyfile(ENGINE / module, sources / module)
-        _compile_module(command, scratch, sources, env, module)
+_MANIFEST_DRIVER_MODULES = ("canonical_manifest_driver.lean", "manifest_build.lean")
+
+
+def _materialize_manifest_driver(sources):
+    for name in _MANIFEST_DRIVER_MODULES:
+        shutil.copyfile(ENGINE / name, sources / name)
     runner = sources / "run_canonical_manifest.lean"
     runner.write_text(
         "import canonical_manifest_driver\n"
@@ -363,6 +363,13 @@ def _prepare_manifest_driver(command, scratch, sources, env):
     )
     batch = sources / "run_manifest_batch.lean"
     shutil.copyfile(ENGINE / batch.name, batch)
+    return batch
+
+
+def _prepare_manifest_driver(command, scratch, sources, env):
+    batch = _materialize_manifest_driver(sources)
+    for name in _MANIFEST_DRIVER_MODULES:
+        _compile_module(command, scratch, sources, env, Path(name))
     return batch
 
 
@@ -393,6 +400,7 @@ def _compile_manifest_batch(
     try:
         result = subprocess.run(
             [*command, "--run", runner, request, response, scratch],
+            check=False,
             cwd=sources,
             env=env,
             capture_output=True,
@@ -599,6 +607,40 @@ def _require_complete_manifest_roster(manifests, admitted, rejected):
         )
 
 
+CANONICAL_SOURCE_PINS = "canonical-source-pins.json"
+
+
+def _canonical_source_receipt(sources, manifests, blueprint):
+    blueprint_root = blueprint.parents[1].resolve()
+    carriers = sorted({entry[0] for entry in manifests.values()})
+    paths = sorted(sources.rglob("*.lean"))
+    document = {
+        "schema": "c213-canonical-source-pins/v1",
+        "active_carriers": {
+            path.relative_to(blueprint_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in carriers
+        },
+        "compiler_sources": {
+            path.relative_to(sources).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in paths
+        },
+    }
+    return (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def canonical_source_receipt(blueprint):
+    """Materialize the exact default Canon compiler inputs without elaboration."""
+    check_source_rosters(blueprint)
+    with tempfile.TemporaryDirectory(prefix="c213-canonical-source-basis-") as directory:
+        sources = Path(directory)
+        catalogs, manifests, _, rejected = prepare_sources(blueprint, sources)
+        admitted = set(manifests) - rejected.keys()
+        _require_complete_manifest_roster(manifests, admitted, rejected)
+        _materialize_manifest_driver(sources)
+        _assemble_package(sources, catalogs, admitted)
+        return _canonical_source_receipt(sources, manifests, blueprint)
+
+
 def rebuild_with_verified_imports(blueprint, lean, output, model, package):
     """Elaborate the Model compiler again; reuse only verified canonical modules."""
     check_source_rosters(blueprint)
@@ -728,6 +770,7 @@ def verify(
         )
         _require_complete_manifest_roster(manifests, accepted, rejected)
         _assemble_package(sources, catalogs, accepted)
+        source_receipt = _canonical_source_receipt(sources, manifests, blueprint)
         for module in MODULES:
             _compile_module(
                 command, scratch, sources, env, Path(f"{module}.lean")
@@ -758,6 +801,9 @@ def verify(
                 ignore=shutil.ignore_patterns("sources", "*.json"),
             )
             if output is not None:
+                if _canonical_source_receipt(sources, manifests, blueprint) != source_receipt:
+                    raise ValueError("Canonical Model inputs changed during compilation")
+                (package_output / CANONICAL_SOURCE_PINS).write_bytes(source_receipt)
                 record_model_build(output, package_output, version)
         if delivery_output is not None:
             export_ontology_delivery(

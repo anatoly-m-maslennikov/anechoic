@@ -63,15 +63,22 @@ CREATE = re.compile(r"^CREATE TABLE IF NOT EXISTS ([a-z_]+\.[a-z_]+)\s*\(")
 CREATE_VIEW = re.compile(
     r"^CREATE VIEW IF NOT EXISTS ([a-z_]+\.[a-z_]+)\s+AS\b"
 )
-VERIFY_VIEW = (
-    "SELECT CASE WHEN count(*) = 1 AND coalesce(bool_and(sql = ?),false) "
-    "THEN true ELSE error('Owner view definition differs') END FROM duckdb_views() "
-    "WHERE database_name = current_database() AND schema_name || '.' || view_name = ?;"
+_EXACT_REFLECTION = "count(*) = 1 AND coalesce(bool_and(sql = ?),false)"
+_TABLE_REFLECTION = (
+    "FROM duckdb_tables() WHERE database_name = current_database() "
+    "AND schema_name || '.' || table_name = ?"
+)
+_VIEW_REFLECTION = (
+    "FROM duckdb_views() WHERE database_name = current_database() "
+    "AND schema_name || '.' || view_name = ?"
 )
 VERIFY = (
-    "SELECT CASE WHEN count(*) = 1 AND coalesce(bool_and(sql = ?),false) "
-    "THEN true ELSE error('Owner table definition differs') END FROM duckdb_tables() "
-    "WHERE database_name = current_database() AND schema_name || '.' || table_name = ?;"
+    f"SELECT CASE WHEN {_EXACT_REFLECTION} THEN true "
+    f"ELSE error('Owner table definition differs') END {_TABLE_REFLECTION};"
+)
+VERIFY_VIEW = (
+    f"SELECT CASE WHEN {_EXACT_REFLECTION} THEN true "
+    f"ELSE error('Owner view definition differs') END {_VIEW_REFLECTION};"
 )
 
 
@@ -167,6 +174,28 @@ class OwnerCatalog:
                 for row in self.view_declarations
             ]
         )
+
+
+def verify_retained_schema(
+    catalog: OwnerCatalog, expected_basis: str, read, invocation: str
+):
+    """Compare installed definitions via a bound owner read; never run catalog DDL."""
+    catalog.verify(expected_basis)
+    for declarations, source in (
+        (catalog.declarations, _TABLE_REFLECTION),
+        (catalog.view_declarations, _VIEW_REFLECTION),
+    ):
+        for row in declarations:
+            reply = read(
+                f"{invocation}/{row.name}",
+                f"SELECT {_EXACT_REFLECTION} {source};",
+                [row.reflection, row.name],
+            )
+            rows = reply["data"]["rows"]
+            if len(rows) != 1 or len(rows[0]) != 1 or rows[0][0] is not True:
+                raise ValueError(
+                    f"Retained {catalog.owner} schema differs: {row.name}"
+                )
 
 
 @dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))

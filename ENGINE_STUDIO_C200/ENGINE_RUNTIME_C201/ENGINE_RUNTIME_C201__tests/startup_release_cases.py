@@ -117,7 +117,7 @@ def _sidecar_bindings(root: Path, path: Path) -> list[dict]:
             raise ValueError(f"Expected one checked binding carrier for {pin}")
         binding = candidates[0]
         expected_source = binding.parent / (
-            "mod.rs" if component == "dbServer" else f"{name}__shared.py"
+            f"{name}__shared.rs" if component == "dbServer" else f"{name}__shared.py"
         )
         if not expected_source.is_file():
             raise ValueError(f"Checked carrier source is unavailable: {expected_source}")
@@ -187,9 +187,10 @@ def write_generated_case(root: Path, output: Path) -> None:
     output = output.resolve(strict=False)
     if output.exists():
         raise ValueError(f"Generated case artifact already exists: {output}")
+    plan = generate(root)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as stream:
-        json.dump(generate(root), stream, sort_keys=True, separators=(",", ":"))
+        json.dump(plan, stream, sort_keys=True, separators=(",", ":"))
         stream.write("\n")
 
 

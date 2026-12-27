@@ -61,6 +61,29 @@ capability refusal, a known DB refusal without cursor advance, and a real
 commit whose reply is dropped without redispatch or cursor advance. The test
 fixture issues grants; the Runtime owner only consumes them.
 
+### Isolated packaged resident startup
+
+Run `ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.native_packaged_resident_staging`
+with the host package path and pinned native C202 binary path. It verifies that
+both disposable Projects reach initial Ready through one resident C211, then
+reopen the same database files in a new run. The retained branch verifies the
+identity-pinned catalogs, Model and C217 layout before launching C211; it runs
+no persistent schema setup or Model bootstrap. C201 correlates a new EP38
+foreground commit, and C217 reconciles using the verified layout before Ready.
+The test checks file identity, preserved staging history, new Atom and relation
+rows, unchanged persistent catalog objects and one EP39 removal per Project
+before the shared child exits.
+
+This is not the default service launch. Before switching the supervisor:
+
+- Feed regular resident C211 generations into a C217 wire publication that
+  also pins the predecessor; advance the watch cursor and Ready only on
+  settlement, and invalidate readiness on child loss or unknown outcome.
+- Carry the C217 wire receipt through readiness/session reporting, C214
+  Structure and C218 lifecycle/C221 query binding, and the formal-work/Canon
+  builder and refresh path. Those paths must not depend on an in-process C211
+  handle or a synthetic staging receipt.
+
 ## Local OrbStack Studio candidate
 
 The `studio_db_kernel` stage builds the pinned native crate at
@@ -96,16 +119,41 @@ sh ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/build_studio_candidate.sh \
   "$HOST_PACKAGE" "$JOB/canon" anechoic-studio:local "$CANDIDATE_EVIDENCE"
 ```
 
+The candidate build requires byte-identical Canonical Model JSON in the
+Linux context and the Model checked by the frozen host gates. The C217
+compilation records its resolved Formal source hashes, including the generated
+hash-view module. The candidate gate regenerates those pins from the frozen
+source and checks the compiled objects and packaged Active DDL against the
+Linux checksum inventory. The image rechecks the pinned inventory and Model
+digest after copying that context.
+
+For the 15-minute test target, retain `pre-smoke-test-suite.elapsed-ms`
+(from the beginning of Static through native process completion, including
+case generation) and the exact-image `smoke.elapsed-ms` (including clean
+shutdown). The live canary records both durations and its own elapsed time
+through cleanup, with a total and comparison against the target. The timing
+files accompany, but do not replace, passing case and image receipts. Docker-only
+build wait and manual pauses are not charged.
+
 Start a **new** container for each disposable run. Publish the host port only
 on loopback. C207 binds the container interface so that port forwarding works;
 C206 does not publish a port. `PROJECT` and `SETTINGS` must be absolute host
-paths, readable by the container. The mode-0600 session file is ephemeral and
-contains the Project credential; do not copy it to logs or share its contents.
+paths, readable by the container. The fixed Project database is
+`$PROJECT/.anechoic_runtime/project.duckdb`, separate from the launch state
+under `/var/lib/anechoic`. For this fresh smoke, prepare an empty
+`$PROJECT/.anechoic_runtime` writable by the container's `anechoic` user, and
+mount only that subdirectory writable if the Project sources are read-only.
+Use a new disposable Project for each fresh smoke. A present database gets
+identity-pinned read-only catalog, Model and projection layout verification;
+the default service launch does not enter the isolated resident retained path.
+The mode-0600 session file is ephemeral and contains the Project credential;
+do not copy it to logs or share its contents.
 
 ```sh
 docker --context orbstack run -d --name anechoic-studio-local \
   -p 127.0.0.1:8000:8000 \
   --mount "type=bind,source=$PROJECT,target=/project,readonly" \
+  --mount "type=bind,source=$PROJECT/.anechoic_runtime,target=/project/.anechoic_runtime" \
   --mount "type=bind,source=$SETTINGS,target=/etc/anechoic/settings.toml,readonly" \
   anechoic-studio:local --settings /etc/anechoic/settings.toml --listen 0.0.0.0
 # After the start_shared_services completion record:

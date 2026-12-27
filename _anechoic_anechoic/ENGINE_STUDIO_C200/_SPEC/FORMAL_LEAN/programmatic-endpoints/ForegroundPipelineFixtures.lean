@@ -48,9 +48,29 @@ def fixture_basis (request : AtomProjectionRequest) (commit : CommitReceipt) : P
   ⟨request, request.anechoicGeneration, request.model, request.model, fixture_entities,
     [⟨["decision"], ["Summary", "Decision"], []⟩], commit, none⟩
 
-def fixture_projection_ports : ProjectionPorts where
-  read_basis := fun _ staged request => .ok (fixture_basis request staged.database_commit)
-  compile_sql := fun basis _ mode => .ok
+open Anechoic.AtomPublication.Scoped in
+private def fixture_candidate : Candidate :=
+  ⟨fixture_atom.filepath, fixture_atom.filename, fixture_atom.header.compress, fixture_atom.content.compress⟩
+
+-- Formal port fixture: bind the C213 verdict to the staged row image and receipt.
+-- The snapshot, lowerer and database adapter are test doubles, not live evidence.
+open Anechoic.AtomPublication.Scoped in
+def fixture_projection_ports : Ports where
+  read_snapshot := fun _ staged request => .ok
+    ⟨fixture_basis request staged.database_commit, [fixture_candidate], "[]", "[]", "C217"⟩
+  scope_cases := fun snapshot =>
+    if snapshot.candidates != [fixture_candidate] then .error "Unexpected fixture row"
+    else .ok [⟨fixture_candidate, .decision, "C217",
+      Anechoic.AtomValidationFixtures.entity_model Anechoic.Model.decision_template.ref,
+      Anechoic.AtomValidationFixtures.fixture {
+        template := some "decision"
+        status := .str "active"
+        id := some #[.str "AN-S-123"]
+        parent_relations := #[Anechoic.AtomValidationFixtures.component_container "C217"]
+        summary := some (.str "First Spec") }, none, none⟩]
+  validate := fun batch => .ok (batch.cases.map fun entry =>
+    ⟨entry.candidate, batch.staging_commit, batch.model_basis, batch.templates_basis, c213_issue entry⟩)
+  lower := fun basis _ mode => .ok
     ⟨basis.model_basis, basis.staging_commit.commit_id, mode, "projected",
      ⟨"fixture INT preparation", []⟩, []⟩
   commit := commit_fixture

@@ -14,7 +14,7 @@ from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.source_watcher import SourceWatcher
 from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.ANECHOIC_LOADER_C211__tests.c211_process import (
     C211_ATOMS,
 )
-from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._staging import (
+from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._staging import (
     START_ATTEMPT,
 )
 from ..project_staging_runtime import (

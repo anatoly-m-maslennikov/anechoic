@@ -17,7 +17,7 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publis
     ImageBasis,
     publish_atoms_and_relations,
 )
-from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.regular_model import (
+from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.model_build__shared import (
     ModelCommit,
     ModelStore,
 )

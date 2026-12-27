@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .model_build_receipt import require_model_build
+from .model_build_receipt__shared import require_model_build
 from .project_declarations import (
     AdmittedProjectDeclaration,
     SourceRevision,

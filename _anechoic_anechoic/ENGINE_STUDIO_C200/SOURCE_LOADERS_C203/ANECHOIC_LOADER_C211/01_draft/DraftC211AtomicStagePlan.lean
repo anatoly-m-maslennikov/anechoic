@@ -1,0 +1,166 @@
+import AnechoicLoadSolution
+
+namespace Anechoic.AnechoicLoad.AtomicReview
+open Lean LocalDatabase Foreground
+open Anechoic.Programmatic (RuntimeScope)
+open Anechoic.Programmatic.Endpoint (LoaderBatch)
+
+private def attempts := "anechoic_loader.stg_ops_load_attempts"
+private def pin := "temp.main.c211_attempt_generation"
+private def serial := "(SELECT number FROM " ++ pin ++ ")"
+
+def allocate (attempt : String) (previous : Option String) (foreground : Bool) : SqlStatement :=
+  ⟨"CREATE TEMP TABLE c211_attempt_generation AS " ++
+    "SELECT CASE WHEN EXISTS (SELECT 1 FROM " ++ attempts ++ " WHERE attempt_id=? AND status='started') " ++
+    "AND ((?::BOOLEAN AND ?::VARCHAR IS NULL) OR (NOT ?::BOOLEAN AND ?::VARCHAR = " ++
+    "(SELECT generation FROM " ++ attempts ++ " WHERE status='done' ORDER BY generation_no DESC LIMIT 1))) " ++
+    "THEN (SELECT coalesce(max(generation_no),0)+1 FROM " ++ attempts ++ ") " ++
+    "ELSE error('Invalid staged generation or predecessor') END AS number;",
+    [toJson attempt, toJson foreground, toJson previous, toJson foreground, toJson previous]⟩
+
+def finish (attempt generation : String) : SqlStatement :=
+  ⟨"WITH completed AS (UPDATE " ++ attempts ++ " SET status='done',generation=?,generation_no=" ++ serial ++
+    ",retained=true WHERE status='started' AND attempt_id=? RETURNING attempt_id) " ++
+    "SELECT CASE WHEN count(*)=1 THEN true ELSE error('Invalid staged attempt completion') END FROM completed;",
+    [toJson generation, toJson attempt]⟩
+
+def dropPin : SqlStatement := ⟨"DROP TABLE " ++ pin ++ ";", []⟩
+
+def versionWrites (foreground : Bool) (rows : Json) : List SqlStatement :=
+  [⟨"CREATE TEMP TABLE c211_capture AS SELECT filepath, filename, " ++
+      "coalesce(header, 'null'::JSON) AS header, coalesce(content, 'null'::JSON) AS content FROM " ++
+      "(SELECT unnest(carrier) FROM (SELECT unnest(json_transform_strict(?::JSON, " ++
+      "'[{\"filepath\":\"VARCHAR\",\"filename\":\"VARCHAR\",\"header\":\"JSON\",\"content\":\"JSON\"}]')) AS carrier));",
+      [toJson rows.compress]⟩,
+   ⟨"UPDATE anechoic_loader.stg_atoms AS old SET valid_until = " ++ serial ++
+      " WHERE old.valid_until IS NULL AND (EXISTS " ++
+      "(SELECT 1 FROM temp.main.c211_capture AS captured WHERE captured.filepath = old.filepath " ++
+      "AND (captured.filename IS DISTINCT FROM old.filename OR captured.header IS DISTINCT FROM old.header " ++
+      "OR captured.content IS DISTINCT FROM old.content)) OR " ++
+      "(?::BOOLEAN AND NOT EXISTS (SELECT 1 FROM temp.main.c211_capture AS captured WHERE captured.filepath = old.filepath)));",
+      [toJson foreground]⟩,
+   ⟨"INSERT INTO anechoic_loader.stg_atoms (filepath, valid_from, filename, header, content) " ++
+      "SELECT captured.filepath, " ++ serial ++ ", captured.filename, captured.header, captured.content " ++
+      "FROM temp.main.c211_capture AS captured WHERE captured.filename IS NOT NULL AND NOT EXISTS (" ++
+      "SELECT 1 FROM anechoic_loader.stg_atoms AS prior WHERE prior.filepath = captured.filepath AND prior.valid_until IS NULL);", []⟩,
+   ⟨"DROP TABLE temp.main.c211_capture;", []⟩]
+
+structure ProjectionStatements where
+  first : SqlStatement
+  rest : List SqlStatement
+
+def plan (writer : Connection .rw) (attempt generation : String) (previous : Option String)
+    (foreground : Bool) (rows : Json) (issues : List SqlStatement) (projection : ProjectionStatements) : TransactionRequest :=
+  ⟨writer, attempt ++ "/stage", allocate attempt previous foreground,
+    versionWrites foreground rows ++ issues ++ [projection.first] ++ projection.rest ++ [finish attempt generation, dropPin]⟩
+
+theorem completion_after_projection (writer : Connection .rw) (attempt generation : String)
+    (previous : Option String) (foreground : Bool) (rows : Json) (issues : List SqlStatement)
+    (projection : ProjectionStatements) :
+    let tx := plan writer attempt generation previous foreground rows issues projection
+    tx.first = allocate attempt previous foreground ∧
+    tx.rest = versionWrites foreground rows ++ issues ++ [projection.first] ++ projection.rest ++ [finish attempt generation, dropPin] :=
+  ⟨rfl, rfl⟩
+
+private def stage_carriers (changes : List CapturedChange) : Json :=
+  let captures := changes.foldl (init := ({} : Std.HashMap String CarrierCapture)) fun rows item =>
+    let rows := match item.change with
+      | .renamed from_path _ => rows.insert from_path (.removed from_path)
+      | _ => rows
+    let path := match item.carrier with
+      | .parsed row => row.filepath
+      | .malformed issue => issue.filepath
+      | .removed path => path
+    rows.insert path item.carrier
+  toJson (captures.toList.map fun (path, capture) =>
+    let staged := match capture with
+      | .parsed row => [("filename", toJson row.filename), ("header", row.header), ("content", row.content)]
+      | _ => [("filename", .null), ("header", .null), ("content", .null)]
+    Json.mkObj (("filepath", toJson path) :: staged))
+
+private def ingestion_statements (attempt_id : String) (changes : List CapturedChange) :
+    List LocalDatabase.SqlStatement :=
+  changes.filterMap fun change =>
+    match change.carrier with
+    | .malformed issue => some ⟨"INSERT INTO anechoic_loader.stg_ops_ingestion_issues_atoms " ++
+        "(attempt_id, filename, filepath, code, message) VALUES (?, ?, ?, ?, ?);",
+      [toJson attempt_id, toJson issue.filename, toJson issue.filepath, toJson issue.code, toJson issue.message]⟩
+    | _ => none
+
+structure CheckedProjectionBasis where
+  scope : RuntimeScope
+  database : DatabasePath
+  attempt : String
+  generation : String
+  model : String
+  artifact : String
+  writes : ProjectionStatements
+
+def CheckedProjectionBasis.matches (projection : CheckedProjectionBasis) (database : ProjectDatabase)
+    (request : LoadRequest) : Bool :=
+  let batch := request.batch
+  projection.scope == batch.scope && projection.scope == database.scope &&
+    projection.database == database.writer.database && projection.attempt == request.attempt_id &&
+    projection.generation == batch.generation && !projection.model.isEmpty && !projection.artifact.isEmpty
+
+def prepareCapture (database : ProjectDatabase) (request : LoadRequest)
+    (changes : List CapturedChange) (projection : CheckedProjectionBasis) : Except String TransactionRequest := do
+  let batch := request.batch
+  unless projection.matches database request do
+    throw "C217 projection basis does not match the admitted C211 attempt"
+  return plan database.writer request.attempt_id batch.generation batch.previousGeneration
+    (batch.phase == .foreground) (stage_carriers changes) (ingestion_statements request.attempt_id changes)
+    projection.writes
+
+structure IssuedLoad where
+  private mk ::
+  projection : CheckedProjectionBasis
+  transaction : TransactionRequest
+  checkedIndex : Nat
+  batch : LoaderBatch
+  issue_paths : List String
+
+structure AtomicLoadReceipt where
+  private mk ::
+  scope : RuntimeScope
+  attempt : String
+  generation : String
+  model : String
+  artifact : String
+  commit : CommitReceipt
+  batch : LoaderBatch
+  issue_paths : List String
+
+inductive AtomicLoadFailure where
+  | database (error : FormalSpec.CallError Fault)
+  | unmatched_settlement (transaction : String)
+  | incomplete_projection (transaction : String)
+
+def issueCapture (database : ProjectDatabase) (request : LoadRequest)
+    (changes : List CapturedChange) (projection : CheckedProjectionBasis) : Except String IssuedLoad := do
+  let tx ← prepareCapture database request changes projection
+  let issues := (changes.filterMap fun entry => match entry.carrier with
+    | .malformed issue => some issue.filepath
+    | _ => none).eraseDups
+  return ⟨projection, tx, tx.rest.length - 2, request.batch, issues⟩
+
+private def coverageMatches (p : CheckedProjectionBasis) (rows : QueryRows) : Bool :=
+  rows.columns.map (·.name) == ["attempt", "generation", "model", "artifact", "coverage_ok"] &&
+    rows.rows == [[toJson p.attempt, toJson p.generation, toJson p.model, toJson p.artifact, toJson true]]
+
+def confirmCapture (issued : IssuedLoad) (observation : TransactionObservation) :
+    Except AtomicLoadFailure AtomicLoadReceipt := do
+  let transaction := issued.transaction.transaction_id
+  let result ← match classify_transaction_result issued.transaction observation with
+    | some (.ok result) => pure result
+    | some (.error error) => throw (.database error)
+    | none => throw (.unmatched_settlement transaction)
+  let p := issued.projection
+  match result.results[issued.checkedIndex]? with
+  | some (some checked) =>
+    if coverageMatches p checked then
+      return ⟨p.scope, p.attempt, p.generation, p.model, p.artifact, result.receipt, issued.batch, issued.issue_paths⟩
+    else throw (.incomplete_projection transaction)
+  | _ => throw (.incomplete_projection transaction)
+
+end Anechoic.AnechoicLoad.AtomicReview

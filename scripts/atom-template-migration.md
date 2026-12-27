@@ -1,6 +1,6 @@
 # One-off Atom template migration
 
-Use the C213 **effective Model tree JSON** for this Project, from the same checkout and with its Project Config overlays, if any. The migration reads the export's `templates` catalog; a canonical-only export is not a substitute when the Project has overlays. The canonical compiler entry point for a project without overlays is `ENGINE_STUDIO_C200/PROCESSORS_C204/PROJECT_MODEL_C213/lean_engine/verify.py` (`LEAN MODEL.json --blueprint FORMAL_LEAN --compile-only`). Use the project's pinned Lean toolchain and Blueprint.
+Use the C213 **effective Model tree JSON** for this Project, from the same checkout and with its Project Config overlays, if any. The migration reads the export's `templates` catalog; a canonical-only export is not a substitute when the Project has overlays. From the checkout root, run the canonical compiler for a project without overlays with `python -B -m ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.verify LEAN MODEL.json --blueprint FORMAL_LEAN --compile-only`. Use the project's pinned Lean toolchain and Blueprint.
 
 ## Preview and apply
 

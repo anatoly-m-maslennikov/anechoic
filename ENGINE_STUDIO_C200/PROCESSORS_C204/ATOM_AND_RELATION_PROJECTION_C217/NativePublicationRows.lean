@@ -82,4 +82,38 @@ def lowering (columns : List Schema.Column) (results : List Result) : Except Str
       "SELECT id,version,'IS_CONTAINED_BY',component FROM temp.main.c217_plan_rows WHERE code IS NULL;", []⟩,
     ⟨"DROP TABLE temp.main.c217_plan_rows;", []⟩])
 
+-- Like DraftScoped.guarded_statements, this lowering uses C211 receipt data
+-- only through the retained-stage pin, never through a C209 CommitReceipt.
+private def exactBasisGuard (modelRows templateRows : String) : SqlStatement :=
+  ⟨"SELECT CASE WHEN coalesce((SELECT to_json(list(to_json(m) ORDER BY to_json(m)::VARCHAR)) " ++
+    "FROM canon.mrt_model AS m), '[]'::JSON)::VARCHAR IS DISTINCT FROM ?::VARCHAR OR " ++
+    "coalesce((SELECT to_json(list(to_json(t) ORDER BY to_json(t)::VARCHAR)) " ++
+    "FROM canon.mrt_resolved_templates AS t), '[]'::JSON)::VARCHAR IS DISTINCT FROM ?::VARCHAR " ++
+    "THEN error('Installed Model or Templates changed') ELSE true END;",
+    [toJson modelRows, toJson templateRows]⟩
+
+private def exactVerdictGuard (results : List Result) : SqlStatement :=
+  let images := results.map fun result => Json.mkObj [("path", toJson result.source.path),
+    ("code", result.issue.map (fun _ => toJson "instance_invalid") |>.getD .null),
+    ("message", result.issue.map toJson |>.getD .null)]
+  ⟨"WITH expected AS (SELECT unnest(row) FROM (SELECT unnest(json_transform_strict(?::JSON, " ++
+    "'[{\"path\":\"VARCHAR\",\"code\":\"VARCHAR\",\"message\":\"VARCHAR\"}]')) AS row)) " ++
+    "SELECT CASE WHEN (SELECT count(*) FROM expected) <> (SELECT count(*) FROM temp.main.c217_attempts) " ++
+    "OR EXISTS (SELECT 1 FROM expected AS e FULL OUTER JOIN temp.main.c217_attempts AS a ON e.path = a.path " ++
+    "WHERE e.path IS NULL OR a.path IS NULL OR e.code IS DISTINCT FROM a.code " ++
+    "OR e.message IS DISTINCT FROM a.message) " ++
+    "THEN error('Projection outcomes disagree with verified C213 verdicts') ELSE true END;",
+    [toJson (toJson images).compress]⟩
+
+def guardedNativeStatements (columns : List Schema.Column) (templates : List ProjectionTemplate)
+    (retained : RetainedStage) (modelRows templateRows : String)
+    (candidates : List Scoped.Candidate) (results : List Result) (mode : ProjectionMode)
+    (program : ProjectionSqlProgram) : Except String (List SqlStatement) := do
+  let statements ← projection_statements columns program.model_basis retained mode program templates
+  let guarded := statements.take 3 ++ [Scoped.exact_source_guard candidates, exactBasisGuard modelRows templateRows] ++
+    statements.drop 3
+  let prior := guarded.takeWhile (·.sql != publish_rows_and_rejections.sql)
+  unless prior.length < guarded.length do throw "Missing publication boundary"
+  return prior ++ [exactVerdictGuard results] ++ guarded.drop prior.length
+
 end Anechoic.C217.Native

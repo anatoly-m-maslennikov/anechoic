@@ -19,13 +19,12 @@ LOADER = STUDIO / "SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211"
 ADAPTER = STUDIO / "LIBRARIES/DB_ADAPTER_C209"
 FORMAL = ROOT / "_anechoic_anechoic" / STUDIO / "_SPEC/FORMAL_LEAN"
 ENDPOINTS = FORMAL / "programmatic-endpoints"
-PACKAGE = LOADER / "load_anechoic"
 ENTRY = LOADER / "load_anechoic__shared.py"
 
 PYTHON_CONTROLS = (
     (
         "stale_active_pin",
-        PACKAGE / "load_anechoic__spec_bind.yaml",
+        LOADER / "load_anechoic__spec_bind.yaml",
         "AN-S-5352@3",
         "AN-S-5352@2",
         "C211: incorrect Active Atom pin",
@@ -71,14 +70,14 @@ PYTHON_CONTROLS = (
     ),
     (
         "undeclared_staging_table",
-        PACKAGE / "_staging.py",
+        LOADER / "_staging.py",
         "INSERT INTO anechoic_loader.stg_atoms (",
         "INSERT INTO other_schema.stg_atoms (",
         "C211 stage SQL or parameters differ: initial",
     ),
     (
         "marker_uncertainty_discarded",
-        PACKAGE / "_types.py",
+        LOADER / "_types.py",
         " or any(\n"
         "            error.is_unknown for error in self.additional_errors\n"
         "        )",

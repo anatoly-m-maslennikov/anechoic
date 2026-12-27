@@ -4,25 +4,16 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from queue import Empty, Queue
 from typing import Any
 
+from watchdog.events import FileSystemEventHandler
+from watchdog.observers import Observer
+from watchdog.observers.polling import PollingObserverVFS
+
 from ._source_watch_paths import additional_watch, watched_roots
-
-NativeObserver: Callable[[], Any] | None
-
-try:
-    from watchdog.events import FileSystemEventHandler
-    from watchdog.observers import Observer
-    from watchdog.observers.polling import PollingObserverVFS
-
-    NativeObserver = Observer
-except ImportError:
-    FileSystemEventHandler = object  # type: ignore[assignment,misc]
-    NativeObserver = None
-
 
 Change = dict[str, str | None]
 
@@ -63,9 +54,7 @@ class SourceWatcher:
     def start(self) -> None:
         if self._observer is not None:
             return
-        factory = self._observer_factory or NativeObserver
-        if factory is None:
-            raise RuntimeError("watchdog runtime is unavailable")
+        factory = self._observer_factory or Observer
         observer = (
             PollingObserverVFS(os.lstat, self._source_entries)
             if self._poll_bind_mount
@@ -83,23 +72,22 @@ class SourceWatcher:
         self._observer = observer
 
     def _schedule_initial_watches(self, observer):
+        exclude = self._exclude_directory
         for path in self._roots:
             filtered = (
                 not self._poll_bind_mount
-                and self._exclude_directory is not None
+                and exclude is not None
                 and path == self._root
             )
             self._watched_directories[path] = observer.schedule(
                 _Handler(self), str(path), recursive=not filtered
             )
-            if filtered:
+            if filtered and exclude is not None:
                 for child in path.iterdir():
                     if (
                         child.is_dir()
                         and not child.is_symlink()
-                        and not self._exclude_directory(
-                            child.relative_to(self._root).as_posix()
-                        )
+                        and not exclude(child.relative_to(self._root).as_posix())
                     ):
                         self._watched_directories[child] = observer.schedule(
                             _Handler(self), str(child), recursive=True
@@ -117,7 +105,9 @@ class SourceWatcher:
                 _Handler(self), str(extra), recursive=False
             )
 
-    def _source_entries(self, directory: str):
+    def _source_entries(self, directory: str | None) -> Iterator[os.DirEntry[str]]:
+        if directory is None:
+            raise ValueError("Polling requires an explicit watch directory")
         exclude = self._exclude_directory
         relative = Path(directory).relative_to(self._root)
         with os.scandir(directory) as entries:
@@ -216,8 +206,8 @@ class SourceWatcher:
     def _watch_directory_tree(self, path: str) -> None:
         if self._poll_bind_mount:
             return
-        if self._exclude_directory is not None:
-            self._watch_filtered_tree(path)
+        if (exclude := self._exclude_directory) is not None:
+            self._watch_filtered_tree(path, exclude)
             return
         directory = Path(path).resolve(strict=False)
         if not any(
@@ -230,7 +220,7 @@ class SourceWatcher:
                 if child.is_dir():
                     self._watch_directory(str(child))
 
-    def _watch_filtered_tree(self, path):
+    def _watch_filtered_tree(self, path: str, exclude: Callable[[str], bool]) -> None:
         candidate = Path(path)
         if (
             not candidate.is_absolute()
@@ -242,7 +232,7 @@ class SourceWatcher:
         if any(
             (
                 self._root.joinpath(*parts[:index]).is_symlink()
-                or self._exclude_directory(Path(*parts[:index]).as_posix())
+                or exclude(Path(*parts[:index]).as_posix())
             )
             for index in range(1, len(parts) + 1)
         ):
@@ -261,7 +251,7 @@ class SourceWatcher:
                 child
                 for child in children
                 if not (Path(parent) / child).is_symlink()
-                and not self._exclude_directory(
+                and not exclude(
                     (Path(parent) / child).relative_to(self._root).as_posix()
                 )
             ]

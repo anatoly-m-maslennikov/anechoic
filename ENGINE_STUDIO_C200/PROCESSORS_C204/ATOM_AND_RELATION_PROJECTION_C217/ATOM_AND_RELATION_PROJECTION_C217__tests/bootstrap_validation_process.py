@@ -10,7 +10,7 @@ from decision_validation_checkpoint import capture
 from pydantic import ConfigDict, InstanceOf
 from pydantic.dataclasses import dataclass
 
-from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.model_build_receipt import (
+from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.model_build_receipt__shared import (
     require_model_build,
 )
 

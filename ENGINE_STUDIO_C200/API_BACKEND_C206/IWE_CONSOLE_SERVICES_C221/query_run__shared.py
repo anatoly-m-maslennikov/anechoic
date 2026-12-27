@@ -18,7 +18,10 @@ class QueryFailure(RuntimeError):
 def query_tool():
     return {
         "name": QUERY_RUN,
-        "description": "Run one read-only SQL statement against the selected Project. Return the complete matrix inline or a relative path to its CSV.",
+        "description": (
+            "Run one read-only SQL statement against the selected Project. "
+            "Return the complete matrix inline."
+        ),
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,

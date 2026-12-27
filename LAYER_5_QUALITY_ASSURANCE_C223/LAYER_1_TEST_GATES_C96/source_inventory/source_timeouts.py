@@ -16,7 +16,7 @@ def _test_file(path):
         return True
     if path.parts[0] == "ENGINE_STUDIO_C200" and (
         "tests" in path.parts[:-1]
-        or path.parts[1:] == ("PROCESSORS_C204", "verify_core.py")
+        or path.parts[1:] == ("PROCESSORS_C204", "verify_core__shared.py")
     ):
         return True
     if path.name.startswith("test_") or any(

@@ -10,17 +10,12 @@ from uuid import uuid4
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
+from ...LIBRARIES.carrier_read__shared import CarrierError, carrier_json_parts
 from ...PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217._compiler import (
     write_model_launcher,
 )
 from ...PROCESSORS_C204.PROJECT_MODEL_C213.committed_basis import (
     verify_committed_basis,
-)
-from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._capture import (
-    _parse,
-)
-from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._types import (
-    StagedAtom,
 )
 from .ATOM_FILE_WRITER.atom_file_writer__shared import AtomFileWriter
 
@@ -193,15 +188,15 @@ class DecisionBasis:
             )
 
     def retained_versions(self, ready, atom_id):
-        request = ready.staged.request
+        selected = ready.selection
         population = self.rows(
             """SELECT json_extract(s.header, '$.state.version')::VARCHAR
             FROM anechoic_loader.stg_atoms s CROSS JOIN anechoic_loader.stg_ops_load_attempts a
             WHERE a.attempt_id = ? AND a.generation = ? AND a.status = 'done' AND a.retained
               AND s.valid_from <= a.generation_no AND (s.valid_until IS NULL OR a.generation_no < s.valid_until)
               AND json_extract_string(s.header, '$.atom_id') = ?""",
-            request.attempt_id,
-            request.generation,
+            selected.attempt_id,
+            selected.generation,
             atom_id,
         )
         versions = tuple(decode(value) for (value,) in population)
@@ -218,28 +213,26 @@ class DecisionBasis:
         self._verify_retained(ready, path, raw)
 
     def _verify_retained(self, ready, path, raw):
-        request = ready.staged.request
+        selected = ready.selection
         rows = self.rows(
             """SELECT s.header::VARCHAR, s.content::VARCHAR
           FROM anechoic_loader.stg_atoms s CROSS JOIN anechoic_loader.stg_ops_load_attempts a
           WHERE a.attempt_id = ? AND a.generation = ? AND a.status = 'done' AND a.retained
             AND s.filepath = ? AND s.valid_from <= a.generation_no
             AND (s.valid_until IS NULL OR a.generation_no < s.valid_until)""",
-            request.attempt_id,
-            request.generation,
+            selected.attempt_id,
+            selected.generation,
             str(path),
         )
-        current = _parse(raw, str(path))
-        if (
-            len(rows) != 1
-            or not isinstance(current, StagedAtom)
-            or [decode(value) for value in rows[0]]
-            != [current.header, current.content]
-        ):
+        try:
+            header, content = carrier_json_parts(raw, path)
+        except CarrierError as error:
+            raise ValueError("Carrier differs from the exact retained publication") from error
+        if len(rows) != 1 or [decode(value) for value in rows[0]] != [header, content]:
             raise ValueError(
                 "Carrier differs from the exact retained publication"
             )
-        return current.header
+        return header
 
     def template_validator(self, family, template):
         if (
@@ -255,14 +248,16 @@ class DecisionBasis:
     def validate(self, header, body):
         owner = header["container"]["component"]
         self.component_directory(owner)
-        staged = _parse(AtomFileWriter.encode(header, body), "candidate.md")
-        if not isinstance(staged, StagedAtom):
-            raise TypeError("Invalid authored carrier")
+        path = Path("candidate.md")
+        try:
+            authored_header, authored_content = carrier_json_parts(AtomFileWriter.encode(header, body), path)
+        except CarrierError as error:
+            raise TypeError("Invalid authored carrier") from error
         carrier = {
-            "path": "candidate.md",
-            "filename": staged.filename,
-            "header": json.dumps(staged.header),
-            "content": json.dumps(staged.content),
+            "path": str(path),
+            "filename": path.name,
+            "header": json.dumps(authored_header),
+            "content": json.dumps(authored_content),
         }
         validate_candidate(self.owner.committed_model_image, owner, carrier)
 

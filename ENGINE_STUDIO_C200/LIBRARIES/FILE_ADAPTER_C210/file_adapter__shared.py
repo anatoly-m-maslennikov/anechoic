@@ -1,14 +1,16 @@
-"""Bound all reads, reject protected paths, and fingerprint actual inputs."""
+"""Provide bounded file reads and raw directory observation."""
 
+import errno
 import hashlib
 import os
 import stat
 import time
 from collections.abc import Callable
+from dataclasses import dataclass as _plain_dataclass
 from dataclasses import field
 from pathlib import Path
 from threading import Lock
-from typing import Any, overload
+from typing import Any, NamedTuple, overload
 
 from pydantic import (
     ConfigDict,
@@ -17,6 +19,9 @@ from pydantic import (
     field_validator,
 )
 from pydantic.dataclasses import dataclass
+from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.observers import Observer
+from watchdog.observers.api import ObservedWatch
 
 from .._timeout_settings import DEFAULT_TIMEOUTS
 from ._file_adapter_io import (
@@ -33,9 +38,13 @@ from ._file_adapter_temporary_boundary import (
 
 __all__ = [
     "CEILINGS",
+    "FileObserver",
+    "RawFileEvent",
     "LimitReached",
     "ReadContext",
     "ReadFailure",
+    "observe_fixed_project_database",
+    "ProjectDatabaseFileIdentity",
     "open_regular",
     "protected",
     "TemporaryBoundaryError",
@@ -50,6 +59,149 @@ CEILINGS = {
     "timeout_seconds": int(DEFAULT_TIMEOUTS.io_seconds),
     "max_findings": 100_000,
 }
+
+
+@_plain_dataclass(frozen=True, slots=True)
+class RawFileEvent:
+    """A backend notification with filesystem-encoded paths, not Project paths.
+
+    An absent backend path is represented by empty bytes.
+    """
+
+    event_type: str
+    src_path: bytes
+    dest_path: bytes
+    is_directory: bool
+    is_synthetic: bool
+
+
+class _RawEventHandler(FileSystemEventHandler):
+    def __init__(self, emit: Callable[[RawFileEvent], None]) -> None:
+        self.emit: Callable[[RawFileEvent], None] | None = emit
+
+    def dispatch(self, event: FileSystemEvent) -> None:
+        if (emit := self.emit) is not None:
+            emit(
+                RawFileEvent(
+                    event.event_type,
+                    os.fsencode(event.src_path),
+                    os.fsencode(event.dest_path),
+                    event.is_directory,
+                    event.is_synthetic,
+                )
+            )
+
+
+class FileObserver:
+    """One active watchdog observer, explicitly closed by its owner.
+
+    Serialize lifecycle calls on the owner side. Callbacks run on the observer
+    thread: they should enqueue and return, not call lifecycle methods. Event
+    order and completeness are those of the native backend.
+    """
+
+    def __init__(self) -> None:
+        self._observer = Observer()
+        self._registrations: dict[object, tuple[ObservedWatch, _RawEventHandler]] = {}
+        self._closed = False
+        try:
+            self._observer.start()
+        except BaseException:
+            self._observer.stop()
+            if self._observer.is_alive():
+                self._observer.join()
+            raise
+
+    def schedule(
+        self,
+        directory: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        emit: Callable[[RawFileEvent], None],
+        *,
+        recursive: bool,
+    ) -> object:
+        """Watch a directory as supplied and return an opaque registration handle."""
+        if self._closed:
+            raise RuntimeError("File observer is closed")
+        path = os.fsdecode(directory)
+        handler = _RawEventHandler(emit)
+        try:
+            if not stat.S_ISDIR(os.stat(path).st_mode):
+                raise NotADirectoryError(
+                    errno.ENOTDIR, os.strerror(errno.ENOTDIR), path
+                )
+            watch = self._observer.schedule(handler, path, recursive=recursive)
+        except BaseException:
+            # Watchdog can attach the handler before the emitter fails to start.
+            handler.emit = None
+            raise
+        registration = object()
+        self._registrations[registration] = (watch, handler)
+        return registration
+
+    def unschedule(self, registration: object) -> None:
+        """Remove only this registration; an unknown handle raises KeyError."""
+        watch, handler = self._registrations[registration]
+        # Watchdog shares an emitter for equal watches. Removing that watch
+        # would detach every associated handler, not just this registration.
+        if any(
+            other_watch == watch and other_handle is not registration
+            for other_handle, (other_watch, _) in self._registrations.items()
+        ):
+            self._observer.remove_handler_for_watch(handler, watch)
+        else:
+            self._observer.unschedule(watch)
+        del self._registrations[registration]
+
+    def close(self) -> None:
+        """Stop and join the observer once, even if no watches are left."""
+        if self._closed:
+            return
+        self._closed = True
+        self._registrations.clear()
+        self._observer.stop()
+        self._observer.join()
+
+
+_STATE_DIRECTORY = ".anechoic_runtime"
+_DATABASE_NAME = "project.duckdb"
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+class ProjectDatabaseFileIdentity(NamedTuple):
+    device: int
+    inode: int
+
+
+def observe_fixed_project_database(
+    root: Path,
+) -> tuple[Path, ProjectDatabaseFileIdentity | None]:
+    """Observe the fixed target and its identity in a single lookup."""
+    target = root / _STATE_DIRECTORY / _DATABASE_NAME
+    if root.anchor != "/" or ".." in root.parts or protected(target):
+        raise ReadFailure("Expected an admitted canonical Project root")
+
+    root_fd = (
+        os.open(root, _DIR_FLAGS)
+        if root == Path("/")
+        else open_regular(root, directory=True)
+    )
+    try:
+        try:
+            state_fd = os.open(_STATE_DIRECTORY, _DIR_FLAGS, dir_fd=root_fd)
+        except FileNotFoundError:
+            return target, None
+        try:
+            info = os.stat(_DATABASE_NAME, dir_fd=state_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return target, None
+        finally:
+            os.close(state_fd)
+    finally:
+        os.close(root_fd)
+
+    if not stat.S_ISREG(info.st_mode):
+        raise ReadFailure(f"Expected a regular Project database: {target}")
+    return target, ProjectDatabaseFileIdentity(info.st_dev, info.st_ino)
 
 
 def _remember_fingerprint(reader, path, raw):

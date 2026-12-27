@@ -1,0 +1,547 @@
+"""Set C211_TEST_C202 to a native C202 binary to run the owner-local tests."""
+
+import json
+import os
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from c211_process import DropRelay, check
+from test_project_watcher import _ControlledObserver, _IdleEmitter
+from watchdog.events import FileModifiedEvent
+
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201 import _loader_replies
+from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210 import file_adapter__shared
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211 import _registration
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._loader_endpoints import (
+    LoaderEndpoints,
+    RemovalEvidence,
+    StartExpectation,
+    project_binding,
+)
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._loader_socket import (
+    LoaderSocketServer,
+)
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._loader_wire import (
+    dispatch,
+)
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._watcher import (
+    ObservedBatch,
+    ProjectWatcher,
+)
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
+    Change,
+    WatcherAdmission,
+)
+
+
+@unittest.skipUnless(
+    os.getenv("C211_TEST_C202"), "Set C211_TEST_C202 for native staging"
+)
+class RegistrationTests(unittest.TestCase):
+    def setUp(self):
+        self.binary = Path(os.environ["C211_TEST_C202"]).resolve(strict=True)
+        self.backend = _ControlledObserver(_IdleEmitter)
+        self.observer = self.enterContext(
+            patch.object(file_adapter__shared, "Observer", return_value=self.backend)
+        )
+        self.watcher = ProjectWatcher("shared-watcher")
+        self.addCleanup(self.watcher.close)
+        ids = iter(("one", "two", "three", "four"))
+        self.owner = _registration.ProjectRegistrations(
+            self.watcher, _new_id=ids.__next__
+        )
+
+    @staticmethod
+    def project(root, scope, adapter, writer, statement, batch, server):
+        control = root / ".anechoic"
+        control.mkdir()
+        second = root / "extra"
+        second.mkdir()
+        declaration = root / "project.md"
+        for path in (
+            control / "a.md",
+            second / "b.md",
+            declaration,
+            root / "sibling.md",
+        ):
+            path.write_text("---\nid: test\n---\n## Summary\nTest\n", encoding="utf-8")
+        return _registration.AdmittedProject(
+            str(control),
+            "manifest-" + scope.project,
+            WatcherAdmission(
+                scope, "shared-watcher", (str(second), str(control)), str(declaration)
+            ),
+            server,
+            adapter,
+            writer,
+            statement,
+            batch,
+        )
+
+    def test_loader_socket_stages_and_removes_through_declared_calls(self):
+        def case(root, scope, rows, adapter, writer, statement, batch, _socket, _via, server):
+            project = self.project(root, scope, adapter, writer, statement, batch, server)
+            endpoints = LoaderEndpoints((project,), self.owner)
+            binding = json.loads(json.dumps(asdict(project_binding(project))))
+            with TemporaryDirectory(dir="/tmp") as scratch, ThreadPoolExecutor(1) as thread:
+                address = Path(scratch) / "c211.sock"
+                with LoaderSocketServer(address, partial(dispatch, endpoints)) as service:
+                    service.timeout = 3
+
+                    future = thread.submit(service.handle_request)
+                    started = _loader_replies.start_loaders(
+                        address, binding, "start-1", "generation-1", writer.connection_id
+                    )
+                    future.result(timeout=3)
+                    self.assertIsNone(started.error)
+                    assert started.registration is not None and started.stage is not None
+                    self.assertEqual(started.registration["attempt_id"], "start-1")
+                    self.assertEqual(
+                        started.confirmed_effects[-1]["transaction_id"], "start-1/stage"
+                    )
+                    self.assertEqual(rows("SELECT count(*) FROM anechoic_loader.stg_atoms"), [[3]])
+                    future = thread.submit(service.handle_request)
+                    stopped = _loader_replies.stop_loaders(address, binding, "start-1", "stop-1")
+                    future.result(timeout=3)
+                    self.assertIsNone(stopped.error)
+                    assert stopped.removal is not None
+                    self.assertEqual(stopped.removal["invocation_id"], "stop-1")
+                    self.assertIsNone(self.owner.registered(scope))
+
+        check(self.binary, registration_cases=case, project="wire")
+
+    def test_foreground_and_failed_peer_are_separate_registrations(self):
+        def first(
+            root, scope, rows, adapter, writer, statement, batch, _sock, _via, server
+        ):
+            a = self.project(root, scope, adapter, writer, statement, batch, server)
+            with self.assertRaisesRegex(ValueError, "issued C211 writer"):
+                self.owner.start(replace(a, server_instance="foreign"), "a1", "ga")
+            self.assertIsNone(self.owner.registered(scope))
+            self.assertEqual(self.backend.scheduled(), set())
+
+            inventory = _registration.FileCapture.initial_paths
+
+            def verify_order(capture):
+                receipt = self.owner.registered(scope)
+                assert receipt is not None
+                self.assertIs(receipt.project, a)
+                self.assertEqual(
+                    self.backend.scheduled(),
+                    {
+                        (str(root), False),
+                        *((r, True) for r in a.admission.roots),
+                    },
+                )
+                with self.assertRaisesRegex(RuntimeError, "not settled"):
+                    self.owner.remove(receipt, "premature")
+                return inventory(capture)
+
+            endpoint = LoaderEndpoints((a,), self.owner)
+            expected = StartExpectation(project_binding(a), "a1", "ga")
+            with self.assertRaisesRegex(ValueError, "admitted Project binding"):
+                endpoint.start_loaders(a.folder, replace(expected, project=replace(expected.project, manifest="other")))
+            self.assertIsNone(self.owner.registered(scope))
+            with patch.object(_registration.FileCapture, "initial_paths", verify_order):
+                reply = endpoint.start_loaders(a.folder, expected)
+            commit = reply.staging.result
+            assert commit is not None
+            self.assertIs(reply.registration, self.owner.registered(scope))
+            self.assertEqual(reply.registration.attempt_id, "a1")
+            self.assertEqual(commit.request.covered_paths, a.admission.coverage)
+            self.assertEqual(commit.request.generation, "ga")
+            self.assertEqual(commit.request.phase, "foreground")
+            self.assertIsNone(commit.request.previous_generation)
+            paths = [
+                str(root / name)
+                for name in (".anechoic/a.md", "extra/b.md", "project.md")
+            ]
+            self.assertEqual(
+                commit.request.changes, tuple(Change("created", p) for p in paths)
+            )
+            self.assertEqual(
+                rows(
+                    "SELECT filepath FROM anechoic_loader.stg_atoms ORDER BY filepath"
+                ),
+                [[path] for path in paths],
+            )
+            self.assertEqual(commit.database_commit.transaction_id, "a1/stage")
+            self.assertEqual(commit.database_commit.connection_id, writer.connection_id)
+            self.assertEqual(
+                rows(
+                    "SELECT attempt_id, status, generation FROM anechoic_loader.stg_ops_load_attempts"
+                ),
+                [["a1", "done", "ga"]],
+            )
+
+            def peer(
+                root_b,
+                scope_b,
+                rows_b,
+                adapter_b,
+                writer_b,
+                statement_b,
+                batch_b,
+                _sock_b,
+                _via_b,
+                server_b,
+            ):
+                b = self.project(
+                    root_b, scope_b, adapter_b, writer_b, statement_b, batch_b, server_b
+                )
+                declaration = root_b / "project.md"
+                marker = root_b / "extra/b.md"
+
+                def remove_after_inventory(capture):
+                    proposed = inventory(capture)
+                    declaration.unlink()
+                    return proposed
+
+                peers = LoaderEndpoints((a, b), self.owner)
+                binding_b = project_binding(b)
+                with patch.object(
+                    _registration.FileCapture, "initial_paths", remove_after_inventory
+                ):
+                    failed = peers.start_loaders(b.folder, StartExpectation(binding_b, "b1", "gb"))
+                self.assertIs(failed.registration, self.owner.registered(scope_b))
+                self.assertEqual(failed.registration.attempt_id, "b1")
+                self.assertIsNone(failed.staging.result)
+                assert failed.staging.error is not None
+                self.assertEqual(failed.staging.error.code, "read_source")
+                self.assertEqual(
+                    [
+                        effect.transaction_id
+                        for effect in failed.staging.confirmed_effects
+                    ],
+                    ["b1/start", "b1/failed"],
+                )
+                self.assertEqual(
+                    rows_b(
+                        "SELECT status, generation FROM anechoic_loader.stg_ops_load_attempts"
+                    ),
+                    [["failed", None]],
+                )
+                with self.assertRaises(ValueError):
+                    self.owner.start(b, "not-a-retry", "gb2")
+                self.backend.deliver(
+                    marker.parent, True, FileModifiedEvent(str(marker))
+                )
+                with self.assertRaises(KeyError):
+                    self.owner.remove(
+                        replace(failed.registration), "wrong-registration"
+                    )
+                with self.assertRaisesRegex(ValueError, "retained registration"):
+                    peers.stop_loaders(b.folder, RemovalEvidence(binding_b, "old-b", "stop-b"))
+                removed = peers.stop_loaders(b.folder, RemovalEvidence(binding_b, "b1", "stop-b"))
+                self.assertIs(removed.registration, failed.registration)
+                self.assertEqual(removed.invocation_id, "stop-b")
+                self.assertIsNone(self.owner.registered(scope_b))
+                with self.assertRaises(KeyError):
+                    self.owner.remove(failed.registration, "stop-b-again")
+                self.assertTrue(self.backend.is_alive())
+                self.assertEqual(
+                    self.backend.scheduled(),
+                    {
+                        (str(root), False),
+                        *((r, True) for r in a.admission.roots),
+                    },
+                )
+
+            check(self.binary, registration_cases=peer, project="peer")
+            self.observer.assert_called_once_with()
+            self.assertIs(self.owner.registered(scope), reply.registration)
+            declaration = root / "project.md"
+            self.backend.deliver(root, False, FileModifiedEvent(str(declaration)))
+            self.assertEqual(
+                self.watcher.drain(),
+                (
+                    ObservedBatch(
+                        reply.registration.watch, (Change("changed", str(declaration)),)
+                    ),
+                ),
+            )
+            self.owner.remove(reply.registration, "stop-a")
+            self.assertTrue(self.backend.is_alive())
+            self.assertEqual(self.backend.scheduled(), set())
+
+        check(self.binary, registration_cases=first)
+
+    def edit(self, path, text):
+        path.write_text(f"---\nid: test\n---\n## Summary\n{text}\n", encoding="utf-8")
+        self.backend.deliver(path.parent, True, FileModifiedEvent(str(path)))
+
+    def test_continuous_commits_follow_each_projects_cursor(self):
+        def first(
+            root, scope, rows, adapter, writer, statement, batch, _sock, _via, server
+        ):
+            a = self.project(root, scope, adapter, writer, statement, batch, server)
+            first_a = self.owner.start(a, "a1", "ga")
+            self.assertIsNotNone(first_a.staging.result)
+            self.assertEqual(self.owner.drain(), ())
+            edited_a = root / "extra/b.md"
+
+            def peer(
+                root_b,
+                scope_b,
+                rows_b,
+                adapter_b,
+                writer_b,
+                statement_b,
+                batch_b,
+                _sock_b,
+                _via_b,
+                server_b,
+            ):
+                b = self.project(
+                    root_b, scope_b, adapter_b, writer_b, statement_b, batch_b, server_b
+                )
+                first_b = self.owner.start(b, "b1", "gb")
+                self.assertIsNotNone(first_b.staging.result)
+                edited_b = root_b / "extra/b.md"
+                self.edit(edited_a, "A edit")
+                self.edit(edited_b, "B edit")
+                outcomes = self.owner.drain()
+                self.assertEqual(len(outcomes), 2)
+                for staged, start, path, previous, token, reader, text in (
+                    (outcomes[0], first_a, edited_a, "ga", "one", rows, "A edit"),
+                    (outcomes[1], first_b, edited_b, "gb", "two", rows_b, "B edit"),
+                ):
+                    self.assertIs(staged.registration, start.registration)
+                    assert isinstance(staged.outcome, _registration.PipelineReply)
+                    committed = staged.outcome.result
+                    assert committed is not None
+                    admitted = staged.registration.project
+                    self.assertEqual(
+                        committed.request,
+                        _registration.LoadRequest(
+                            f"c211-attempt-{token}",
+                            admitted.admission.scope,
+                            "shared-watcher",
+                            f"c211-generation-{token}",
+                            previous,
+                            "continuous",
+                            admitted.admission.coverage,
+                            (Change("changed", str(path)),),
+                        ),
+                    )
+                    self.assertEqual(
+                        [
+                            (e.connection_id, e.transaction_id)
+                            for e in staged.outcome.confirmed_effects
+                        ],
+                        [
+                            (
+                                admitted.writer.connection_id,
+                                f"c211-attempt-{token}/{step}",
+                            )
+                            for step in ("start", "stage")
+                        ],
+                    )
+                    self.assertEqual(
+                        reader(
+                            "SELECT valid_from, valid_until, json_extract_string(content, '$.Summary') "
+                            "FROM anechoic_loader.stg_atoms WHERE filename = 'b.md' ORDER BY valid_from"
+                        ),
+                        [[1, 2, "Test"], [2, None, text]],
+                    )
+
+                # A stale modified notification is an actual capture failure,
+                # with a known marker settlement, not a rollback of B's edit.
+                self.backend.deliver(
+                    edited_b.parent, True, FileModifiedEvent(str(edited_b))
+                )
+                edited_b.unlink()
+                self.edit(edited_a, "A second edit")
+                stopped_b, second_a = self.owner.drain()
+                self.assertIs(stopped_b.registration, first_b.registration)
+                self.assertIs(second_a.registration, first_a.registration)
+                assert isinstance(stopped_b.outcome, _registration.PipelineReply)
+                assert stopped_b.outcome.error is not None
+                self.assertEqual(stopped_b.outcome.error.code, "read_source")
+                self.assertFalse(stopped_b.outcome.is_unknown)
+                self.assertEqual(
+                    [e.transaction_id for e in stopped_b.outcome.confirmed_effects],
+                    ["c211-attempt-three/start", "c211-attempt-three/failed"],
+                )
+                assert isinstance(second_a.outcome, _registration.PipelineReply)
+                assert second_a.outcome.result is not None
+                self.assertEqual(
+                    second_a.outcome.result.request.previous_generation,
+                    "c211-generation-one",
+                )
+                self.edit(edited_b, "must not replay")
+                self.assertEqual(self.owner.drain(), ())
+                self.assertEqual(
+                    rows_b(
+                        "SELECT attempt_id, status, generation FROM anechoic_loader.stg_ops_load_attempts "
+                        "ORDER BY generation_no NULLS LAST"
+                    ),
+                    [
+                        ["b1", "done", "gb"],
+                        ["c211-attempt-two", "done", "c211-generation-two"],
+                        ["c211-attempt-three", "failed", None],
+                    ],
+                )
+                self.owner.remove(first_b.registration, "stop-b")
+
+            check(self.binary, registration_cases=peer, project="peer")
+            self.assertEqual(
+                rows(
+                    "SELECT generation FROM anechoic_loader.stg_ops_load_attempts ORDER BY generation_no"
+                ),
+                [["ga"], ["c211-generation-one"], ["c211-generation-four"]],
+            )
+            self.owner.remove(first_a.registration, "stop-a")
+
+        check(self.binary, registration_cases=first)
+
+    def test_explicit_refusal_is_terminal_but_allows_removal(self):
+        def verify(
+            root, scope, rows, adapter, writer, statement, batch, _sock, _via, server
+        ):
+            project = self.project(
+                root, scope, adapter, writer, statement, batch, server
+            )
+            first = self.owner.start(project, "attempt", "gen")
+            self.assertIsNotNone(first.staging.result)
+            path = root / "extra/b.md"
+            self.edit(path, "refused edit")
+            refused = _registration.PipelineReply(
+                error=_registration.LoadError("required_request_refused")
+            )
+            # Inject only this pre-write receipt, not the successful EP23 path.
+            with patch.object(
+                _registration, "load_anechoic", return_value=refused
+            ) as dispatch:
+                (staged,) = self.owner.drain()
+                self.assertIs(staged.registration, first.registration)
+                self.assertIs(staged.outcome, refused)
+                self.edit(path, "must not replay")
+                self.assertEqual(self.owner.drain(), ())
+                dispatch.assert_called_once()
+            self.assertEqual(self.owner._work[scope].generation, "gen")
+            self.assertEqual(
+                rows(
+                    "SELECT status, generation FROM anechoic_loader.stg_ops_load_attempts"
+                ),
+                [["done", "gen"]],
+            )
+            self.owner.remove(first.registration, "stop")
+
+        check(self.binary, registration_cases=verify)
+
+    def test_uncorrelated_continuous_reply_blocks_removal_and_replay(self):
+        def verify(
+            root, scope, rows, adapter, writer, statement, batch, _sock, _via, server
+        ):
+            project = self.project(
+                root, scope, adapter, writer, statement, batch, server
+            )
+            first = self.owner.start(project, "attempt", "gen")
+            self.assertIsNotNone(first.staging.result)
+            path = root / "extra/b.md"
+            self.edit(path, "actual edit")
+            stage = _registration.load_anechoic
+
+            def foreign(*args, **kwargs):
+                reply = stage(*args, **kwargs)
+                commit = reply.result
+                assert commit is not None
+                return replace(
+                    reply,
+                    result=replace(
+                        commit, request=replace(commit.request, generation="foreign")
+                    ),
+                )
+
+            with patch.object(
+                _registration, "load_anechoic", side_effect=foreign
+            ) as stage_once:
+                (staged,) = self.owner.drain()
+                stage_once.assert_called_once()
+            self.assertIs(staged.registration, first.registration)
+            assert isinstance(staged.outcome, _registration.StagingUncertain)
+            assert staged.outcome.observed is not None
+            self.assertEqual(
+                [e.transaction_id for e in staged.outcome.observed.confirmed_effects],
+                ["c211-attempt-one/start", "c211-attempt-one/stage"],
+            )
+            self.assertIs(self.owner.registered(scope), first.registration)
+            self.assertEqual(self.owner._work[scope].generation, "gen")
+            with self.assertRaisesRegex(RuntimeError, "not settled"):
+                self.owner.remove(first.registration, "stop")
+            self.edit(path, "must not replay")
+            self.assertEqual(self.owner.drain(), ())
+            self.assertEqual(
+                rows(
+                    "SELECT status, generation FROM anechoic_loader.stg_ops_load_attempts ORDER BY generation_no"
+                ),
+                [["done", "gen"], ["done", "c211-generation-one"]],
+            )
+
+        check(self.binary, registration_cases=verify)
+
+    def test_uncertain_failure_marker_preserves_primary_and_registration(self):
+        def verify(
+            root, scope, rows, _adapter, _writer, statement, batch, sock, via, server
+        ):
+            relay_path = root / "drop.sock"
+            with DropRelay(relay_path, sock, "c211-attempt-one/failed") as relay:
+                thread = threading.Thread(
+                    target=relay.serve_forever,
+                    kwargs={"poll_interval": 0.01},
+                    daemon=True,
+                )
+                thread.start()
+                try:
+                    adapter = via(relay_path)
+                    writer = adapter.open_write("relay-writer")
+                    project = self.project(
+                        root, scope, adapter, writer, statement, batch, server
+                    )
+                    first = self.owner.start(project, "attempt", "gen")
+                    self.assertIsNotNone(first.staging.result)
+                    path = root / "extra/b.md"
+                    self.backend.deliver(
+                        path.parent, True, FileModifiedEvent(str(path))
+                    )
+                    path.unlink()
+                    (failed,) = self.owner.drain()
+                    self.assertIs(self.owner.registered(scope), failed.registration)
+                    assert isinstance(failed.outcome, _registration.PipelineReply)
+                    self.assertTrue(failed.outcome.is_unknown)
+                    assert failed.outcome.error is not None
+                    self.assertEqual(failed.outcome.error.code, "read_source")
+                    self.assertEqual(
+                        [e.code for e in failed.outcome.additional_errors],
+                        ["commit_outcome_unknown"],
+                    )
+                    self.assertEqual(
+                        [e.transaction_id for e in failed.outcome.confirmed_effects],
+                        ["c211-attempt-one/start"],
+                    )
+                    self.assertEqual(self.owner._work[scope].generation, "gen")
+                    self.edit(path, "must not replay")
+                    self.assertEqual(self.owner.drain(), ())
+                    with self.assertRaisesRegex(RuntimeError, "not settled"):
+                        self.owner.remove(failed.registration, "stop")
+                    self.assertTrue(relay.settled)
+                    self.assertEqual(relay.forwards, 1)
+                    self.assertEqual(relay.failures, [])
+                finally:
+                    relay.shutdown()
+                    thread.join(timeout=5)
+            self.assertEqual(
+                rows(
+                    "SELECT status, generation FROM anechoic_loader.stg_ops_load_attempts ORDER BY generation_no NULLS LAST"
+                ),
+                [["done", "gen"], ["failed", None]],
+            )
+
+        check(self.binary, registration_cases=verify)

@@ -50,8 +50,16 @@ pub(crate) struct C202CommittedStatement {
     pub receipt: C202CommitReceipt,
 }
 
-fn failure(settlement: C202Settlement, statement_index: Option<usize>, source: Error) -> C202BatchError {
-    C202BatchError { settlement, statement_index, source }
+fn failure(
+    settlement: C202Settlement,
+    statement_index: Option<usize>,
+    source: Error,
+) -> C202BatchError {
+    C202BatchError {
+        settlement,
+        statement_index,
+        source,
+    }
 }
 
 // C209's authenticated local RW administrator is trusted to select any
@@ -91,11 +99,19 @@ const C202_ADMIN_STATEMENTS: &[u32] = &[
 
 fn validate(statements: &[(&str, &[Value])]) -> std::result::Result<(), C202BatchError> {
     if statements.is_empty() {
-        return Err(failure(C202Settlement::PredispatchInvalid, None, "empty C202 batch".into()));
+        return Err(failure(
+            C202Settlement::PredispatchInvalid,
+            None,
+            "empty C202 batch".into(),
+        ));
     }
     for (index, (sql, _parameters)) in statements.iter().enumerate() {
         if sql.trim().is_empty() || c(sql).is_err() {
-            return Err(failure(C202Settlement::PredispatchInvalid, Some(index), "invalid C202 statement".into()));
+            return Err(failure(
+                C202Settlement::PredispatchInvalid,
+                Some(index),
+                "invalid C202 statement".into(),
+            ));
         }
     }
     Ok(())
@@ -112,20 +128,30 @@ impl Connection {
     ) -> std::result::Result<C202StatementResult, C202BatchError> {
         validate(&[(sql, parameters)])?;
         if !self.1.get() {
-            return Err(failure(C202Settlement::Unknown, None, "connection invalidated".into()));
+            return Err(failure(
+                C202Settlement::Unknown,
+                None,
+                "connection invalidated".into(),
+            ));
         }
         if let Err(source) = self.exec("BEGIN TRANSACTION READ ONLY") {
             self.1.set(false);
             return Err(failure(C202Settlement::Unknown, None, source));
         }
         let buffered = (|| -> std::result::Result<_, C202BatchError> {
-            let stmt = self.prepare(sql, &[d::duckdb_statement_type_DUCKDB_STATEMENT_TYPE_SELECT])
+            let stmt = self
+                .prepare(
+                    sql,
+                    &[d::duckdb_statement_type_DUCKDB_STATEMENT_TYPE_SELECT],
+                )
                 .map_err(|source| failure(C202Settlement::PredispatchInvalid, Some(0), source))?;
             let read = (|| -> Result<C202StatementResult> {
                 self.bind(&stmt, parameters)?;
                 let mut result = ResultSet(unsafe { std::mem::zeroed() });
                 if unsafe { d::duckdb_execute_prepared(stmt.0, &mut result.0) } != 0 {
-                    return Err(native_error(unsafe { d::duckdb_result_error(&mut result.0) }));
+                    return Err(native_error(unsafe {
+                        d::duckdb_result_error(&mut result.0)
+                    }));
                 }
                 match collect(&mut result)? {
                     Some(output) => Ok(output),
@@ -155,7 +181,11 @@ impl Connection {
     ) -> std::result::Result<Vec<Option<C202StatementResult>>, C202BatchError> {
         validate(statements)?;
         if !self.1.get() {
-            return Err(failure(C202Settlement::Unknown, None, "connection invalidated".into()));
+            return Err(failure(
+                C202Settlement::Unknown,
+                None,
+                "connection invalidated".into(),
+            ));
         }
         if let Err(source) = self.exec("BEGIN TRANSACTION") {
             self.1.set(false);
@@ -168,7 +198,9 @@ impl Connection {
                 self.bind(&statement, parameters)?;
                 let mut result = ResultSet(unsafe { std::mem::zeroed() });
                 if unsafe { d::duckdb_execute_prepared(statement.0, &mut result.0) } != 0 {
-                    return Err(native_error(unsafe { d::duckdb_result_error(&mut result.0) }));
+                    return Err(native_error(unsafe {
+                        d::duckdb_result_error(&mut result.0)
+                    }));
                 }
                 collect(&mut result)
             })();
@@ -176,7 +208,11 @@ impl Connection {
                 Ok(output) => buffered.push(output),
                 Err(source) => {
                     return match self.exec("ROLLBACK") {
-                        Ok(()) => Err(failure(C202Settlement::ConfirmedRollback, Some(index), source)),
+                        Ok(()) => Err(failure(
+                            C202Settlement::ConfirmedRollback,
+                            Some(index),
+                            source,
+                        )),
                         Err(rollback_error) => {
                             self.1.set(false);
                             Err(failure(C202Settlement::Unknown, Some(index),

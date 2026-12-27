@@ -1,8 +1,8 @@
 import ReleaseBackendContracts
-import C210
+import DraftC210ExactUtf8Write
 
-/-! Draft-only C206 query-delivery integration for AN-S-5371@4 and
-AN-S-5313@8.  This does not alter the Active release contracts. -/
+/-! Ready-only C206 owner routing and MCP query delivery for AN-S-5371@4
+and AN-S-5313@8. This does not alter the Active release contracts. -/
 namespace Anechoic.Programmatic.Endpoint.Stage1.ReleaseCandidate.DraftSplitDelivery
 
 open FormalSpec
@@ -24,46 +24,14 @@ structure C201ScopeReceipt where
   ready : Bool
   deriving DecidableEq
 
-/-- One selected query can be used only after the C201 receipt agrees with the
-actual Backend binding and the existing Backend readiness predicate. -/
-structure ReadySelectedQuery where
-  selected : SelectedTool
-  c201 : C201ScopeReceipt
-
-private def confirmsReadyProject (context : BackendContext) (receipt : C201ScopeReceipt) : Bool :=
-  receipt.ready && receipt.scope == context.access.binding.scope &&
-    receipt.project == context.access.binding.receipt && backend_project_ready context
-
-def selectReadyQuery (context : BackendContext) (input : InvokeRequest) (delegation : EndpointGrant)
-    (receipt : C201ScopeReceipt) : Option ReadySelectedQuery := do
-  if !confirmsReadyProject context receipt then none
-  else
-    let selected ← selectQuery context input delegation
-    if selected.binding.scope == receipt.scope && selected.binding.receipt == receipt.project then
-      some ⟨selected, receipt⟩
-    else none
-
-/-- This is the proposed, narrow C210 port: exactly one selected-Project
-CSV artifact.  It is intentionally not the existing broad `apply_file_effects`
-contract and creates no C206 caller grant. -/
-structure C210TemporaryCsvRequest where
-  scope : Scope
-  project : ProjectReceipt
-  exchange : String
-  relativePath : String
-  content : List UInt8
-
-structure C210TemporaryCsvReceipt where
-  scope : Scope
-  project : ProjectReceipt
-  exchange : String
-  relativePath : String
-  format : String
-  complete : Bool
-  deriving DecidableEq
-
-structure C210TemporaryCsvPort where
-  write : C210TemporaryCsvRequest → Option C210TemporaryCsvReceipt
+/-- Both entries require the C201 receipt to match the Backend binding before
+using the existing EP32 dispatch and owner reply checks. -/
+private def invokeReady (context : BackendContext) (input : InvokeRequest) (delegation : EndpointGrant)
+    (receipt : C201ScopeReceipt) (ports : OwnerPorts) (trace : String) : InvocationReply :=
+  if receipt.ready && receipt.scope == context.access.binding.scope &&
+      receipt.project == context.access.binding.receipt then
+    invoke context input delegation ports trace
+  else .failed (.internal_error .route_unavailable trace)
 
 inductive Response where
   | unchangedOwnerReply (reply : ReceivedOwnerReply)
@@ -71,59 +39,43 @@ inductive Response where
   | backendFailure (error : CallError GatewayFailure)
   | deliveryFailure
 
-def expectedPath (filename : String) : String := resultDirectory ++ filename ++ ".csv"
+/-- C206 chooses a single filename stem and supplies the full path, never a
+folder or a suffix from which C210 chooses a different destination. -/
+private def csvDestination (stem : String) : Option String :=
+  if stem.isEmpty || stem.contains '/' || stem.contains '\\' || stem.contains (Char.ofNat 0) then none
+  else some (resultDirectory ++ stem ++ ".csv")
 
-private def confirmsReceipt (selected : ReadySelectedQuery) (filename : String)
-    (receipt : C210TemporaryCsvReceipt) : Bool :=
-  !filename.isEmpty && receipt.scope == selected.c201.scope &&
-    receipt.project == selected.c201.project && receipt.exchange == selected.selected.request.exchangeId &&
-    receipt.relativePath == expectedPath filename && receipt.format == "csv" && receipt.complete
-
-/-- Validate the execution basis before dispatch. Preserve the checked C221
-outcome; only its successful terminal reply can enter the delivery split. -/
-def routedProviderReply (selected : ReadySelectedQuery) (ports : OwnerPorts) (trace : String) :
-    InvocationReply :=
-  let target := selected.selected
-  let pinned := ports.queryBasis
-  if pinned.scope != target.binding.scope || pinned.run != target.request.exchangeId || pinned.dataPin.isEmpty then
-    .failed (.internal_error .route_unavailable trace)
-  else
-    (ports.query target).deliver (checkQueryEnvelope target pinned)
-      (.failed (.internal_error .owner_unavailable trace))
-      (.failed (.internal_error (.outcome_unknown target.request.exchangeId) trace))
-
-/-- The MCP method executes the selected C221 owner exactly once.  Its only
-oversize branch is the proposed scoped C210 write and matching receipt. -/
+/-- MCP uses the same typed route as IWE. Only a correlated, successful
+query_run can reach byte measurement, CSV preparation, or the C210 writer. -/
 def mcpMethod (context : BackendContext) (input : InvokeRequest) (delegation : EndpointGrant)
-    (c201 : C201ScopeReceipt) (ports : OwnerPorts) (writer : C210TemporaryCsvPort)
-    (filename : String) (compactUtf8Bytes : ReceivedOwnerReply → Nat)
-    (csvBytes : ReceivedOwnerReply → List UInt8) (trace : String) : Response :=
-  match selectReadyQuery context input delegation c201 with
-  | none => .backendFailure (.internal_error .route_unavailable trace)
-  | some selected => match routedProviderReply selected ports trace with
-    | .failed error => .backendFailure error
-    | .terminal reply =>
-      if replyKind reply.reply != .succeeded || compactUtf8Bytes reply < inlineBoundary then
-        .unchangedOwnerReply reply
-      else
-        let request : C210TemporaryCsvRequest :=
-          ⟨selected.c201.scope, selected.c201.project, selected.selected.request.exchangeId,
-            expectedPath filename, csvBytes reply⟩
+    (c201 : C201ScopeReceipt) (ports : OwnerPorts) (writer : DraftC210ExactUtf8Write.Import)
+    (filenameStem : String) (compactUtf8Bytes : ReceivedOwnerReply → Nat)
+    (completeCsv : ReceivedOwnerReply → Option String) (trace : String) : Response :=
+  match invokeReady context input delegation c201 ports trace with
+  | .failed error => .backendFailure error
+  | .terminal reply =>
+    if input.request.name != queryRun.name || replyKind reply.reply != .succeeded ||
+        compactUtf8Bytes reply < inlineBoundary then
+      .unchangedOwnerReply reply
+    else
+      match csvDestination filenameStem, completeCsv reply with
+      | some path, some content =>
+        let request : DraftC210ExactUtf8Write.Request :=
+          ⟨c201.scope, reply.project, reply.exchangeId, path, content⟩
         match writer.write request with
-        | some receipt => if confirmsReceipt selected filename receipt then
-            .resultFile receipt.relativePath "csv"
+        | some confirmation => if confirmation.matches request then
+            .resultFile request.relativePath "csv"
           else .deliveryFailure
         | none => .deliveryFailure
+      | _, _ => .deliveryFailure
 
-/-- IWE shares the exact selected C201/C221 execution but has no writer input,
-no file branch, and no replay/fallback/reset transition. -/
+/-- IWE preserves the typed owner's terminal reply or failure unchanged and
+has no writer input, file branch, or replay/fallback/reset transition. -/
 def iweMethod (context : BackendContext) (input : InvokeRequest) (delegation : EndpointGrant)
     (c201 : C201ScopeReceipt) (ports : OwnerPorts) (trace : String) : Response :=
-  match selectReadyQuery context input delegation c201 with
-  | some selected => match routedProviderReply selected ports trace with
-    | .terminal reply => .unchangedOwnerReply reply
-    | .failed error => .backendFailure error
-  | none => .backendFailure (.internal_error .route_unavailable trace)
+  match invokeReady context input delegation c201 ports trace with
+  | .terminal reply => .unchangedOwnerReply reply
+  | .failed error => .backendFailure error
 
 #check @mcpMethod
 #check @iweMethod

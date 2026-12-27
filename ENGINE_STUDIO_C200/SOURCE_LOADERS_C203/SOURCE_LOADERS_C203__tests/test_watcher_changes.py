@@ -6,8 +6,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from .._watcher_changes import retained_path_changes
-from ..ANECHOIC_LOADER_C211.load_anechoic._capture import capture_carriers
-from ..ANECHOIC_LOADER_C211.load_anechoic._types import Change, StagedAtom
+from ..ANECHOIC_LOADER_C211._capture import capture_carriers
+from ..ANECHOIC_LOADER_C211._types import Change, StagedAtom
 from ..staging_sources import watched_changes
 
 CARRIER = b"""---

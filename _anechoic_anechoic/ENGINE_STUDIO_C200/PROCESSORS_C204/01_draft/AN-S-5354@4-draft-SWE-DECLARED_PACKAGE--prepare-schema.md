@@ -40,9 +40,32 @@ receipt to the exact tables and views and retain unknown settlement without
 retry. An explicitly selected table-only image remains table-only; missing
 objects in a view-bearing image do not fall back to that roster.
 
-C211 and C217 retain their fixed startup tables. C217 creates its `mrt_atoms`
-table and current hash view in its publication transaction, not Schema Setup.
-Regular Canon objects belong to C213, C214 or C215 individually.
+C211 and C217 retain their fixed startup tables. Model-dependent projection
+objects belong to C217 and are not installed by Schema Setup. Regular Canon
+objects belong to C213, C214 or C215 individually. Carry the
+exact Active table declaration inputs for all three regular owners in the
+Stage 1 image. Shipping declarations neither changes the bootstrap roster nor
+authorizes installation under the bootstrap writer; install regular catalogs
+only through their owning setup steps.
+
+### Model-dependent projection setup (review)
+
+The fixed roster supplies the C211 attempt and validity tables and C217's
+physical parsed-Atom, parsed-Relation and issue tables. On cold start C217
+verifies and installs only its generated physical `mrt_atoms` table and
+`mrt_current_hashes` view after those fixed dependencies and before the
+first staging transaction. Bind the exact C213-generated SQL and layout to
+the installed Model and Templates. The maintenance SQL is an explicit step
+inside the staging transaction, not a catalog object or trigger. Neither
+installation nor ordinary SQL execution runs Lean.
+
+On reopen C217 verifies the retained physical table and view by qualified
+name, kind and normalized native definition; do not use catalog OIDs as
+persistent identity or recreate matching objects. On confirmed Model change
+C217 keeps any identical physical definitions, changes only what is required
+and reprojects the retained set before the new basis can serve. The Formal
+blocks below cover the fixed catalog contract, not the effective-Model
+projection handoff.
 
 ## Formal Identity
 

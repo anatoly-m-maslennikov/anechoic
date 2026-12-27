@@ -20,7 +20,7 @@ class BetaResourceCaps(unittest.TestCase):
             for path in PRIVATE_BOUNDS:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text('', encoding='utf-8')
-            native = root / NATIVE / 'c202.rs'
+            native = root / NATIVE / 'c202/c202__shared.rs'
             native.write_text('const CONTROL_LIMIT: usize = 4096;\n', encoding='utf-8')
             self.assertEqual(list(findings(root)), [])
             native.write_text('const EXECUTE_LIMIT: usize = 160 * 1024 * 1024;\n', encoding='utf-8')

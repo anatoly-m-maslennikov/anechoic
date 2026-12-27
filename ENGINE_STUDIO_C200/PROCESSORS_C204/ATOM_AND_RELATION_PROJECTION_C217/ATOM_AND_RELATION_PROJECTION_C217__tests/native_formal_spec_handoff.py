@@ -140,7 +140,7 @@ def verify_rows(store, predecessor, *, with_declared_access=False):
            json_extract(spec, '$.has_solution')::BOOLEAN,
            json_extract(spec, '$.declared_imports')::VARCHAR,
            json_extract(spec, '$.declared_peer_access')::VARCHAR,
-           (SELECT list(section ORDER BY section) FROM canon.ops_formal_spec_applied)
+           (SELECT list([id, section] ORDER BY id, section) FROM canon.ops_formal_spec_applied)
     FROM canon.mrt_formal_spec
     """,
         context=store.read,
@@ -156,7 +156,15 @@ def verify_rows(store, predecessor, *, with_declared_access=False):
             True,
             imports,
             peers,
-            ["access", "contract", "solution"],
+            [
+                ["AN-S-3037", "access"],
+                ["AN-S-3037", "contract"],
+                ["AN-S-3039", "access"],
+                ["AN-S-3039", "contract"],
+                ["AN-S-9001", "access"],
+                ["AN-S-9001", "contract"],
+                ["AN-S-9001", "solution"],
+            ],
         ]
     ], actual
 

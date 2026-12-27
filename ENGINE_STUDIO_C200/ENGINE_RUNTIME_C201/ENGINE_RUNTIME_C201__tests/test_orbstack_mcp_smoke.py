@@ -111,6 +111,17 @@ class OrbStackMcpSmokeTransportTests(TestCase):
                 require_tools=True,
             )
 
+    def test_one_commit_cannot_satisfy_both_current_foreground_receipts(self):
+        project = {
+            "staging_commit": "same-commit",
+            "projection_commit": "same-commit",
+            "model_basis": "basis",
+        }
+        with patch.object(smoke.httpx, "Client") as client:
+            with self.assertRaisesRegex(RuntimeError, "distinct staging and projection commits"):
+                smoke.check_session(project, "http://studio.test")
+            client.assert_not_called()
+
     def test_effect_reads_have_no_deadline_and_writes_are_not_retried(self):
         RecordingClient.instances.clear()
         project = {

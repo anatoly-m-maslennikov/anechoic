@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
-from .model_build_receipt import (
+from .model_build_receipt__shared import (
     RECEIPT,
     record_model_build,
     require_model_build,

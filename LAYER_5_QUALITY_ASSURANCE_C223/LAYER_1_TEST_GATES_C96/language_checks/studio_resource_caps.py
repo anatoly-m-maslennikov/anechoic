@@ -16,11 +16,11 @@ QUOTA = re.compile(
     re.IGNORECASE,
 )
 PRIVATE_BOUNDS = {
-    NATIVE / "c202.rs": r"\b(?:EXECUTE_LIMIT|C202_REPLY_LIMIT)\b|\b413\b|extended\.resize\(",
+    NATIVE / "c202/c202__shared.rs": r"\b(?:EXECUTE_LIMIT|C202_REPLY_LIMIT)\b|\b413\b|extended\.resize\(",
     NATIVE / "database/c202_execution.rs": r"\b(?:ReplyBudget|C202_REPLY_LIMIT)\b|materialized_rows\([^\n]*\bSome\(",
     BETA / "LIBRARIES/DB_ADAPTER_C209/db_adapter__shared.py": r"\b_MAX_REPLY\b|response\.read\(\s*[^)\s]",
     BETA / "ENGINE_RUNTIME_C201/project_discovery.py": r"\bCEILINGS\b|\bmax_(?:file_bytes|total_read_bytes|candidates)\b",
-    BETA / "SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211/load_anechoic/_file_capture.py": (
+    BETA / "SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211/_file_capture.py": (
         r"\bmax_(?:file_bytes|total_read_bytes|candidates)\b|\b(?:dict\(CEILINGS\)|\*\*CEILINGS)"
     ),
     **{

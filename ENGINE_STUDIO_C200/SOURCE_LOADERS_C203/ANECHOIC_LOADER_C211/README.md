@@ -9,12 +9,20 @@ watcher batch, the already-issued Project RW handle, and separate C209 grants
 for the single write and the named atomic stage transaction, both bound to
 original component `C211` and its writer. Both branches call C209's bound
 `write_sql`; only the atomic branch supplies the separate batch context. The default
-capture port uses the existing bounded C30 File Adapter; a foreground load
-independently inventories the admitted roots, matches the proposed paths, and
-rechecks them after capture. C211 does not open files or databases directly and
-does not start or own a watcher. C203's internal `_watcher_changes.py` projects
-shared-watcher notifications into admitted C211 changes; the serving owner
-retains the subscription, cursors, and settlement state.
+capture port uses the bounded C210 File Adapter; a foreground load independently
+inventories the admitted roots, matches the proposed paths, and rechecks them
+after capture. C211 does not open files or databases directly. The existing
+runtime and canary still supply admitted batches through the existing path.
+
+The Stage 1 owner-local slice in `_watcher.py` owns a single C210 observer and
+uses `WatcherAdmission` for its registrations. It schedules recursive root
+watches and a non-recursive watch of the optional exact Declaration's parent,
+filtering that latter watch to the Declaration itself. Draining yields folded
+`Change` batches tied to individual live registrations, not staging receipts.
+Complete moves within one Project can retain both paths; moves between Projects
+emit separate removed/created effects. Routing does not infer missing native
+notifications or enumerate descendants from directory-only events. This slice
+is not yet wired to EP38/39 or packaged startup.
 
 ## What was copied, removed, changed, and added
 
@@ -50,6 +58,10 @@ retains the subscription, cursors, and settlement state.
 
 ## Verification
 
+- `ANECHOIC_LOADER_C211__tests/test_project_watcher.py` runs with `unittest`
+  using the real C210 `FileObserver` over a deterministic watchdog dispatcher
+  and disposable Project directories. It covers exact watch removal, raw-path
+  routing, ambiguity, and moves without assuming native event completeness.
 - `C211DatabaseAlignmentChecks.lean` checks spec-to-spec admission and receipt
   settlement. `verify.sh` also generates 28 deterministic cases with
   `C211LoadCases.lean` and runs `ANECHOIC_LOADER_C211__tests/c211_generated.py`. That executes the

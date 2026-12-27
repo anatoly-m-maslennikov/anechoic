@@ -1,4 +1,5 @@
 import project.anechoic_structure
+import FormalStatementCap
 
 namespace Anechoic.Programmatic
 
@@ -26,7 +27,7 @@ private def owns (owner component : Component) : Nat → Bool
 def MethodStandard.applies_to (standard : MethodStandard) (component : Component) : Bool :=
   owns standard.owner component components.length
 
-def formal_statement_limit : Nat := 25
+def formal_statement_limit : Nat := formalStatementCap
 
 #guard components.all fun component =>
   method_standards.all fun standard => standard.applies_to component

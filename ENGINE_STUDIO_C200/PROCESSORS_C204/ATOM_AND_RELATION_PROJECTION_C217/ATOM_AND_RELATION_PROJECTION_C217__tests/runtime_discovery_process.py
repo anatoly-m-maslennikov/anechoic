@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -54,7 +55,7 @@ def invalid_before_admission(config, a, missing):
     try:
         with supervise_enabled_projects(
             config,
-            admit_project=not_called,
+            prepare_projects=not_called,
             start_project=lambda owner: owner.start_with_projection(
                 "fresh", "startup", "g1"
             ),
@@ -89,7 +90,10 @@ def issuer(binary, image, scratch, selected_roots):
         )
         return owner
 
-    return admit
+    def prepare(selections):
+        return tuple(admit(selected) for selected in selections), nullcontext()
+
+    return prepare
 
 
 def verify_live(
@@ -189,12 +193,12 @@ def check(binary, image, declaration, studio, blueprint):
             capture(logger, level="INFO") as success,
             supervise_enabled_projects(
                 config,
-                admit_project=issuer(binary, image, root, (a, b)),
+                prepare_projects=issuer(binary, image, root, (a, b)),
                 start_project=lambda owner: owner.start_with_projection(
                     "fresh", "startup", "g1"
                 ),
                 launch_services=start_services,
-            ) as (owners, bindings, children),
+            ) as (owners, bindings, children, _database),
         ):
             assert tuple(owner.admission.project_root for owner in owners) == (
                 a,
@@ -222,6 +226,7 @@ def check(binary, image, declaration, studio, blueprint):
             [
                 ("discover_projects", None, "done"),
                 ("admit_projects", None, "done"),
+                ("start_database", None, "done"),
                 ("start_project", 1, "done"),
                 ("start_project", 2, "done"),
                 ("start_shared_services", None, "done"),

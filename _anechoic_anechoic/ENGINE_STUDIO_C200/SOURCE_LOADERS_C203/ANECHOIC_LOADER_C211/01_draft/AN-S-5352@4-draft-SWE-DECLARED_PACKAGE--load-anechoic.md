@@ -28,8 +28,16 @@ header keys and top-level section names and bodies without interpreting them
 against a Project Model. Normalize line endings and outer section newlines
 without removing Markdown indentation or trailing spaces.
 
-The issued C201 watcher may add one exact Project Declaration file beside the
-control directory. It is not a directory root and never grants access to a
+EP23 retains its authored identity for this C211-local loader operation.
+Only the watcher inside the same C211 process invokes it, for the initial
+load triggered by EP38 or for a subsequent admitted change. Do not register
+an IPC route, expose a tool, or admit any cross-component or manual caller.
+The watcher attaches the exact admitted Project binding to each work item;
+the loader reads via C210 and stages through C209. Consumers read committed
+data through C209, not through this operation or a file-event subscription.
+
+C211's watcher may observe one separately admitted exact Project Declaration
+file beside the control directory. It is not a directory root and never grants access to a
 sibling or descendant. The complete foreground capture must contain that
 admitted file and fail if it is missing, not a regular file, or changes during
 capture. Observe the Project root non-recursively and filter root events by
@@ -38,8 +46,9 @@ admits the destination. A regular update at the slot is staged in the next
 retained generation. C211 does not interpret the Declaration or validate the
 parent chain. C217 must not publish a regular projection without a valid root.
 
-For continuous intake, C203 retains the ordered raw watcher batch and
-projects the final effect per admitted path before C211 dispatch. A later
+For continuous intake, C211's watcher retains ordered raw observations and
+projects the final effect per admitted path before invoking its loader.
+Never mix bindings in a batch. A later
 reported removal or move out of a path supersedes an earlier update at that
 path within the same batch. Preserve both sides of a move when neither side
 is superseded. C211 captures only the surviving inputs; it does not infer a
@@ -84,14 +93,45 @@ failure-marker write is itself unknown, retain the original error as primary,
 report the overall outcome as unknown, and report only confirmed receipts. Do
 not retry either write.
 
+### Final load transition for atomic DuckDB projection (review)
+
+Select the next generation number inside the staging transaction for the
+exact `started` attempt and check its predecessor before changing staged rows.
+Carry that number within the transaction; do not populate the persistent
+attempt's generation fields while `started`. Active `AN-S-5855` prohibits
+that state. Use the same number to close validity intervals and insert
+successor rows, then record ingestion issues. Execute C217's checked SQL
+against that generation in the same C202 transaction. A separate final update
+sets `done`, both generation fields and `retained` together only after the
+projection succeeds. It does not fire a projection trigger. Return the one
+exact native outcome; neither retry nor infer confirmation from `done` readback.
+
+A successful staging commit alone does not verify this order. The current
+`stage_transaction()` marks the attempt `done` before writing staged rows.
+`DraftC211AtomicStagePlan.lean` in this Draft folder specifies the replacement
+plan for the exact captured changes and a C217-checked program tied to the
+admitted attempt, Project/database, generation, Model and artifact. Its
+projection step follows the staging and issue writes and precedes `done`.
+Its last SQL statement returns the exact attempt, generation, Model and
+artifact only with complete outcome evidence. The settlement check requires
+that row at the issued result position and correlates it to the single native
+commit. Missing settlement and incomplete projection evidence are terminal;
+neither produces a receipt. The Formal EP23 entry below calls this plan after
+admission and capture. `DraftC211AtomicStartReply.lean` relays the confirmed
+EP23 receipt to the C203-owned EP38 wire contract without creating another
+commit or assuming registration from staging settlement. Before adoption,
+connect the C217 artifact issuer and the actual EP38 adapter to C201.
+
 ## Formal Identity
 
 ```lean
-import C211
+import DraftC211AtomicStagePlan
+import SolutionEntry
 
+open FormalSpec Anechoic.LocalDatabase
 open Anechoic.Programmatic Anechoic.Programmatic.Endpoint
 open Anechoic.Programmatic (WatcherAdmission)
-open Anechoic.Foreground Anechoic.AnechoicLoad
+open Anechoic.Foreground Anechoic.AnechoicLoad Anechoic.AnechoicLoad.AtomicReview
 
 def endpoint_identity : EndpointIdentity := ⟨.anechoicLoader, "load_anechoic", some .background⟩
 def endpoint_id : String := "EP23"
@@ -106,18 +146,69 @@ def access : FormalSpec.Api.Access := Anechoic.AnechoicLoad.access
 ## Formal Contract
 
 ```lean
-def load_anechoic (binding : FormalSpec.Api.IpcBinding) : FormalSpec.Api.IpcContract access := Anechoic.AnechoicLoad.contract binding
+def load_anechoic : FormalSpec.Api.ApcContract access where
+  input := .call "load_anechoic" LoadRequest
+  output := PipelineReply AtomicLoadReceipt
+  typed_errors := PipelineReply.typed_errors AtomicLoadReceipt
+  side_effects := .from_access (.db .rw)
+  caller := .only []
 ```
 
 ## Formal Solution
 
 ```lean
+structure AtomicLoadPorts where
+  loader : LoadPorts
+  observe : TransactionRequest → TransactionObservation
+
+private def markFailure (ports : LoadPorts) (database : ProjectDatabase) (request : LoadRequest)
+    (trace : String) (failure : PipelineReply AtomicLoadReceipt) : PipelineReply AtomicLoadReceipt :=
+  match failure.result with
+  | .ok _ => failure
+  | .error errors =>
+    if failure.is_unknown then failure else
+      let tx := request.attempt_id ++ "/failed"
+      let marker := submit_transaction ports.commit database trace tx
+        ⟨database.writer, tx, Anechoic.AnechoicLoad.StageSql.fail_attempt request.attempt_id, []⟩
+      let extra := match marker.result with
+        | .ok _ => []
+        | .error other => other.to_list
+      ⟨.error { errors with rest := errors.rest ++ extra }, failure.warnings ++ marker.warnings,
+        failure.confirmed_effects ++ marker.confirmed_effects⟩
+
+private def settleStage (ports : AtomicLoadPorts) (database : ProjectDatabase) (request : LoadRequest)
+    (trace : String) (issued : IssuedLoad) : PipelineReply AtomicLoadReceipt :=
+  let observed := ports.observe issued.transaction
+  match confirmCapture issued observed with
+  | .ok receipt => ⟨.ok receipt, [], [receipt.commit]⟩
+  | .error (.database fault) =>
+    let error := match fault with
+      | .invalid_input message => required_step_error trace (.invalid_input message)
+      | .internal_error cause origin => .internal_error (.database cause) origin
+    match observed with
+    | .aborted .. => markFailure ports.loader database request trace (.failure error)
+    | _ => .failure error
+  | .error (.unmatched_settlement tx) =>
+    .failure (.internal_error (.database (.database (.commit_outcome_unknown tx))) trace)
+  | .error (.incomplete_projection _) =>
+    let committed := ((classify_transaction issued.transaction observed).bind Except.toOption).toList
+    ⟨.error ⟨.internal_error .projection_failed trace, []⟩, [], committed⟩
+
+private def captureAndStage (ports : AtomicLoadPorts) (database : ProjectDatabase) (request : LoadRequest)
+    (projection : CheckedProjectionBasis) (trace : String) : PipelineReply AtomicLoadReceipt :=
+  let captured := capture_carriers ports.loader request trace
+  match captured.result with
+  | .error errors => markFailure ports.loader database request trace ⟨.error errors, captured.warnings, captured.confirmed_effects⟩
+  | .ok _ => captured.and_then fun changes =>
+    match issueCapture database request changes projection with
+    | .ok issued => settleStage ports database request trace issued
+    | .error detail => .failure (.internal_error (.projection_shape detail) trace)
+
 @[endpoint]
-def load_anechoic (database : ProjectDatabase) (watcher : WatcherAdmission) (ports : LoadPorts)
-    (trace : String) (request : LoadRequest) : PipelineReply StagingCommit :=
-  if admits_load database watcher request then
-    (record_started ports database request trace).and_then fun _ =>
-      let staged := (capture_carriers ports request trace).and_then (commit_staging ports database request trace)
-      record_confirmed_failure ports database request trace staged
-  else .failure (.invalid_input "Expected an ordered ANECHOIC batch for the Project watcher")
+def load_anechoic (database : ProjectDatabase) (watcher : WatcherAdmission) (ports : AtomicLoadPorts)
+    (projection : CheckedProjectionBasis) (trace : String) (request : LoadRequest) : PipelineReply AtomicLoadReceipt :=
+  if admits_load database watcher request && projection.matches database request then
+    (record_started ports.loader database request trace).and_then fun _ =>
+      captureAndStage ports database request projection trace
+  else .failure (.invalid_input "Expected the admitted ANECHOIC batch and its C217 projection basis")
 ```

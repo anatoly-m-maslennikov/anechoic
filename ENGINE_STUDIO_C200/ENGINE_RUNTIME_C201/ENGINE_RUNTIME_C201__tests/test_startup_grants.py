@@ -10,7 +10,11 @@ from uuid import uuid4
 from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
     Scope,
 )
-from ..startup_grants import issue_startup_grants
+from ..startup_grants import (
+    _FreshProjectBinding,
+    _plan_shared_startup_grants,
+    issue_startup_grants,
+)
 
 
 class StartupGrantTests(TestCase):
@@ -36,6 +40,13 @@ class StartupGrantTests(TestCase):
                 row["authority_ref"]: row for row in document["open_database"]
             }
             self.assertEqual(len(opening), 4)
+            self.assertEqual(
+                issued.loader.opening.authority_ref, "C211/open_write/single"
+            )
+            self.assertEqual(
+                issued.loader.statements[0].authority_ref,
+                "C211/prepare_schema/batch",
+            )
             queries = document["execute_query"]
             self.assertEqual(
                 {
@@ -77,3 +88,77 @@ class StartupGrantTests(TestCase):
             self.assertNotEqual(issued.runtime_token, issued.adapter_bearer)
             self.assertNotIn(issued.adapter_bearer, repr(issued))
             self.assertNotIn(issued.runtime_token, repr(issued))
+
+    def test_one_native_config_combines_two_project_grant_plans(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            bindings = tuple(
+                _FreshProjectBinding(
+                    root / f"{project}.duckdb",
+                    Scope(project, "studio", str(uuid4())),
+                    lifecycle=True,
+                )
+                for project in ("alpha", "beta")
+            )
+            config, plans = _plan_shared_startup_grants(bindings)
+            document = json.loads(json.dumps(config))
+            self.assertEqual(list(root.iterdir()), [])
+
+        self.assertEqual(
+            set(document),
+            {
+                "server_instance",
+                "create_database",
+                "open_database",
+                "execute_query",
+            },
+        )
+        self.assertNotEqual(
+            plans[0].create.storage_id, plans[1].create.storage_id
+        )
+        rows_by_route = {}
+        for route, count in (
+            ("create_database", 2),
+            ("open_database", 16),
+            ("execute_query", 26),
+        ):
+            rows = {row["authority_ref"]: row for row in document[route]}
+            self.assertEqual(len(rows), len(document[route]), route)
+            self.assertEqual(len(rows), count, route)
+            rows_by_route[route] = rows
+
+        creates = rows_by_route["create_database"]
+        opens = rows_by_route["open_database"]
+        executes = rows_by_route["execute_query"]
+        for binding, plan in zip(bindings, plans, strict=True):
+            with self.subTest(project=binding.scope.project):
+                identity = {
+                    **vars(binding.scope),
+                    "storage_id": plan.create.storage_id,
+                }
+                created = creates[plan.create.authority_ref]
+                self.assertEqual(created["path"], str(binding.database))
+                for key, value in identity.items():
+                    self.assertEqual(created[key], value, key)
+                assert plan.lifecycle is not None and plan.query is not None
+                for owner in (
+                    plan.loader,
+                    plan.model,
+                    plan.projection_write,
+                    plan.projection_read,
+                    *plan.lifecycle,
+                    plan.query,
+                ):
+                    open_ref = owner.opening.authority_ref
+                    opened = opens[open_ref]
+                    self.assertEqual(opened["path"], str(binding.database))
+                    for key, value in identity.items():
+                        self.assertEqual(opened[key], value, key)
+                    for statement in owner.statements:
+                        executed = executes[statement.authority_ref]
+                        self.assertEqual(
+                            executed["open_authority_ref"], open_ref
+                        )
+                        for key, value in identity.items():
+                            self.assertEqual(executed[key], value, key)
+                        self.assertNotIn("path", executed)

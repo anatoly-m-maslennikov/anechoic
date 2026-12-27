@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 6
-  updated_at: '2026-12-25T08:02:27Z'
+  version: 7
+  updated_at: '2026-12-27T09:03:22Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5309@5
+  - AN-S-5309@6
 ---
 
 ## Summary
@@ -23,8 +23,26 @@ Declare DB Server
 ## Purpose
 
 Create or open databases, execute SQL, and report server readiness.
-The launched DB Server adopts the resident request process trait. An
-individual SQL call runs within that process and is not a separate role.
+One shared C202 DB Server runs per Studio instance and adopts the resident
+request process trait. Engine Runtime starts it and checks its
+private, server-scoped health endpoint. An individual SQL call runs within
+that process and is not a separate role.
+
+Each admitted Project uses its own distinct database and binding to the
+shared server instance. Sharing the server does not share Project database
+authority, owner connections, or receipts. Database create, open, and SQL
+calls remain mediated by C209 under the existing native operation and
+settlement contracts.
+
+For the Stage 1 patch upgrade, pin the native C202 source and linked DuckDB
+library to v2.0.1, upstream commit `8d78114e90a53823803660bf821f6073ac87da8c`.
+Verify the exact identity before exposing an existing-file handle. Keep the
+Engine Python diagnostic dependency on the same DuckDB patch. This changes
+no database path, endpoint, writer profile or settlement rule.
+
+Loss of the shared server affects every Project bound to that server instance,
+not just the last caller. A lost reply or server exit does not settle a
+dispatched write; preserve the existing unknown-outcome semantics.
 
 ## Formal Identity
 

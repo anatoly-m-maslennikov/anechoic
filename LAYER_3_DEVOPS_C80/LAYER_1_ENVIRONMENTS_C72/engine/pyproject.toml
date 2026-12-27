@@ -13,7 +13,7 @@ runtime = [
     "pydantic==2.14.4",
     "PyYAML==6.0.3",
     "jsonschema>=4.23,<5",
-    "duckdb==2.0.0",
+    "duckdb==2.0.1",
     "markdown-it-py==4.2.0",
     "pytz>=2026.6",
     "toon-format==1.0.0",

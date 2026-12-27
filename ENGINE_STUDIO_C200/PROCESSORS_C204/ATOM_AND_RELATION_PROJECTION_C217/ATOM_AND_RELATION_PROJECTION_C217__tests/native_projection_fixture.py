@@ -34,7 +34,7 @@ from ....LIBRARIES.schema_setup.schema_setup__shared import (
     OwnerSetup,
     prepare_owned_schema,
 )
-from ....SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._types import (
+from ....SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     Scope,
 )
 

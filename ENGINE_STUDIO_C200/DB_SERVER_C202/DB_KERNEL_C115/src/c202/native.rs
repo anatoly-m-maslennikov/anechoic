@@ -10,7 +10,8 @@ use std::{
 
 type Result<T> = database::Result<T>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct FileIdentity {
     pub device: u64,
     pub inode: u64,
@@ -20,6 +21,7 @@ pub(super) struct FileIdentity {
 /// creation. Implementations must verify the identity of the actual opened
 /// handle before DuckDB can use it, and keep sidecar IO within the admission.
 /// The path-based, create-capable DuckDB C API does not implement this port.
+#[cfg(feature = "c202-native-open")]
 pub(super) trait ExistingOnlyOpen {
     fn open_existing(
         &self,
@@ -30,6 +32,7 @@ pub(super) trait ExistingOnlyOpen {
 }
 
 #[cfg(feature = "c202-native-open")]
+#[path = "native/duckdb_bridge__shared.rs"]
 mod duckdb_bridge;
 #[cfg(feature = "c202-native-open")]
 pub(super) use duckdb_bridge::DuckDbExistingOpen;
@@ -123,8 +126,10 @@ struct Entry {
     rw: Option<Connection>,
     ro_id: Option<String>,
     rw_id: Option<String>,
+    #[cfg(feature = "c202-native-open")]
     database: Database,
     identity: FileIdentity,
+    #[cfg(feature = "c202-native-open")]
     extension: String,
 }
 
@@ -136,15 +141,23 @@ pub(super) struct Registry {
 impl Registry {
     /// Only an already-existing, regular, owner-held canonical file is admitted.
     /// The path argument is a selected internal path, not a wire-level grant.
+    #[cfg(feature = "c202-native-open")]
     pub fn open_existing(
         &mut self,
         native: &impl ExistingOnlyOpen,
         path: &Path,
+        expected: Option<FileIdentity>,
         extension: &str,
         mode: Mode,
     ) -> Result<Handle> {
         selected_path(path)?;
         let before = identity(path)?;
+        // Unpinned (e.g. fresh provisioning) grants select at first open;
+        // a retained admission must never adopt the identity at open time.
+        let expected = expected.unwrap_or(before);
+        if before != expected {
+            return Err("Database identity differs from admitted file".into());
+        }
         if path.canonicalize()? != path {
             return Err("Expected a canonical database path".into());
         }
@@ -154,25 +167,31 @@ impl Registry {
             }
             // Revalidation protects handle publication; the native boundary,
             // not this check, must enforce no creation and pin the opened file.
-            let database = native.open_existing(path, before, extension)?;
-            if identity(path)? != before {
+            let database = native.open_existing(path, expected, extension)?;
+            if identity(path)? != expected {
                 return Err("Database identity changed during open".into());
             }
-            self.entries.insert(path.to_owned(), Entry {
-                ro: None,
-                rw: None,
-                ro_id: None,
-                rw_id: None,
-                database,
-                identity: before,
-                extension: extension.to_owned(),
-            });
+            self.entries.insert(
+                path.to_owned(),
+                Entry {
+                    ro: None,
+                    rw: None,
+                    ro_id: None,
+                    rw_id: None,
+                    database,
+                    identity: expected,
+                    extension: extension.to_owned(),
+                },
+            );
         }
-        let entry = self.entries.get_mut(path).ok_or("Database registry unavailable")?;
+        let entry = self
+            .entries
+            .get_mut(path)
+            .ok_or("Database registry unavailable")?;
         if entry.extension != extension {
             return Err("Database configuration changed after admission".into());
         }
-        if identity(path)? != entry.identity {
+        if entry.identity != expected || identity(path)? != expected {
             return Err("Database identity changed after admission".into());
         }
         let (connection, id) = match mode {

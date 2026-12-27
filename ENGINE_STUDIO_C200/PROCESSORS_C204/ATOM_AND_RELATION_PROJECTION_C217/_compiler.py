@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from pydantic import ConfigDict, InstanceOf
 from pydantic.dataclasses import dataclass
 
-from ..PROJECT_MODEL_C213.lean_engine.model_build_receipt import (
+from ..PROJECT_MODEL_C213.lean_engine.model_build_receipt__shared import (
     require_model_build,
 )
 from ..PROJECT_MODEL_C213.lean_engine.project_model_package import ENTRY
@@ -81,7 +81,15 @@ def write_model_launcher(
     )
 
 
+def lower_projection_layout(image: ImageBasis, project_config: bool):
+    return _run_lowering(image, project_config, "runProjectionLayout")
+
+
 def compile_publication(image, arguments):
+    return _run_lowering(image, arguments, "runProjection")
+
+
+def _run_lowering(image, arguments, entry):
     with TemporaryDirectory(prefix="c217-plan-") as location:
         directory = Path(location)
         environment = {
@@ -122,7 +130,7 @@ def compile_publication(image, arguments):
             image,
             SOURCES / "BuildNativeProjection.lean",
             launcher,
-            "runProjection",
+            entry,
         )
         subprocess.run(
             [

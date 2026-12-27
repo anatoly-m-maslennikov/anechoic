@@ -251,7 +251,9 @@ pub fn rows(result: &mut d::duckdb_result, workbench: bool) -> Result<Vec<Vec<Va
 }
 
 pub(crate) fn materialized_rows(
-    result: &mut d::duckdb_result, workbench: bool, byte_limit: Option<usize>,
+    result: &mut d::duckdb_result,
+    workbench: bool,
+    byte_limit: Option<usize>,
 ) -> Result<Vec<Vec<Value>>> {
     let layout = result_layout(result)?;
     let mut output = Vec::new();

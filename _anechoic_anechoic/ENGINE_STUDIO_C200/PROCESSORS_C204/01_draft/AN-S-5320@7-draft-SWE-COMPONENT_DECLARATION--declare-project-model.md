@@ -24,10 +24,22 @@ Declare Project Model
 
 Publish the applicable Project Model and resolved Templates. C213 retains the
 existing Project Model and local bootstrap scope: `bootstrap_model` (EP37) is
-an installer only, and `build_model` (EP25) remains outside this declaration
-change.
+an installer only. `build_model` (EP25) keeps its call and reply shape.
+For the regular Project build it reads the exact settled C217 publication
+and checks its projection issues. It writes only the C213-owned Model,
+resolved Templates, applied hashes and Model attempt rows. It does not write
+the generic shared Canon attempt, applied or compile-issue tables. The
+paired SQL artifact is input to C217, not authority for C213 to write the
+projection. This Access review does not establish the process-role or warm
+coordinator requirements below.
 
-This revision specifies only the Canonical Model builder coordination seam.
+Run each admitted Model build on demand in its own short-lived task process,
+not inside Project Runtime. Report the outcome of that one
+invocation and exit; accept no second invocation. Missing or unknown settlement
+is not a reason to retry, fall back, or roll back. The warm coordination below
+is internal to an invocation and does not serve other build requests.
+
+The following specifies the Canonical Model builder coordination seam.
 Before a build, C213 requires the exact verified Active foundation and an L3
 source/revision/dependency roster. A worker has one isolated elaboration for
 an admitted source in a one-shot pass; its OS/compiler outcome is an IO
@@ -74,7 +86,7 @@ def componentIdentity : AuthoredComponentIdentity where
   layer := some 3
   viewpoint_whitelist := ["SWE"]
   order_number := some 1
-  execution := some "In-Process"
+  execution := some "Process"
 ```
 
 ## Formal Access
@@ -91,13 +103,12 @@ namespace Contract
 def access : Api.Access where
   imports := [.db_adapter .ro, .db_adapter .rw]
   calls := []
-  db.ro := ["atom_processor.mrt_atoms"]
+  db.ro := ["atom_processor.mrt_atoms", "atom_processor.ops_parse_atom_issues"]
   db.rw := [
     "canon.mrt_model",
     "canon.mrt_resolved_templates",
-    "canon.ops_canon_applied",
-    "canon.ops_canon_attempts",
-    "canon.ops_canon_compile_issues"
+    "canon.ops_model_applied",
+    "canon.ops_model_attempts"
   ]
 end Contract
 end ModelCompiler

@@ -17,8 +17,8 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publis
     ProjectionReply,
 )
 
-from ...PROCESSORS_C204.PROJECT_MODEL_C213.regular_model import ModelCommit
-from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._types import (
+from ...PROCESSORS_C204.PROJECT_MODEL_C213.model_build__shared import ModelCommit
+from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     CommitReceipt,
     LoadRequest,
     Scope,

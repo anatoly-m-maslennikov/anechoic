@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[[bin]]
+name = "c202-c209-rust-ast"
+path = "rust_ast__shared.rs"
+
 [dependencies]
 proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
 syn = { version = "=3.0.10", features = ["full"] }

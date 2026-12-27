@@ -37,7 +37,7 @@ jobs:
           set -euo pipefail
           crate=ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115
           test -f "$crate/src/c202/execute_query/write_statement_count.rs"
-          test -f "$crate/verification/core_generated_rust.py"
+          test -f "$crate/verification/core_generated_rust__shared.py"
           test -f "$crate/verification/WriteStatementCountComparison.lean"
       - name: Install locked Engine Python environment
         # v9.0.0, same setup-uv pin and version as publish-release.yml
@@ -164,7 +164,8 @@ jobs:
           exec > >(tee "$REPORT_DIR/verifier.log") 2>&1
           uv run --project LAYER_3_DEVOPS_C80/LAYER_1_ENVIRONMENTS_C72/engine \
             --locked --no-compile-bytecode --no-default-groups --group runtime \
-            python -B ENGINE_STUDIO_C200/PROCESSORS_C204/verify_core.py \
+            python -B \
+            ENGINE_STUDIO_C200/PROCESSORS_C204/verify_core__shared.py \
             "$REPORT_DIR/core" --lean "$LEAN431" --autoform-lean "$LEAN430" --require-autoform-pin --timeout 3600
       - name: Upload evidence and provisioning failures
         if: always()

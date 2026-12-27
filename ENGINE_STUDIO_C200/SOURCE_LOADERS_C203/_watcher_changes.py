@@ -6,7 +6,7 @@ state. This projection does not consume events, grant access, or retry work.
 
 from pathlib import Path, PurePosixPath
 
-from .ANECHOIC_LOADER_C211.load_anechoic._types import Change
+from .ANECHOIC_LOADER_C211._types import Change
 
 
 def anechoic_changes(

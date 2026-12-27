@@ -7,7 +7,7 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publis
     ProjectionReply,
 )
 
-from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._types import (
+from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     CommitReceipt,
     LoadError,
     LoadRequest,

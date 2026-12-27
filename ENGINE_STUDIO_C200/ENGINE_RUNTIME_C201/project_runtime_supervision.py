@@ -29,12 +29,6 @@ class ProjectAdmission(Protocol):
     def database_path(self) -> object: ...
 
     @property
-    def socket_path(self) -> object: ...
-
-    @property
-    def server_instance(self) -> object: ...
-
-    @property
     def scope(self) -> ProjectScope: ...
 
 
@@ -49,6 +43,7 @@ class ProjectRuntime(Protocol):
 
 
 ProjectOwner = TypeVar("ProjectOwner", bound=ProjectRuntime)
+Database = TypeVar("Database")
 ServiceLauncher = Callable[..., AbstractContextManager]
 
 
@@ -72,13 +67,8 @@ def check_project_bindings(selections, owners) -> None:
             raise ValueError(
                 "Issued Runtime admission does not match the discovered Project"
             )
-    for key in ("database_path", "socket_path", "server_instance"):
-        if len({getattr(admission, key) for admission in admissions}) != len(
-            admissions
-        ):
-            raise ValueError(
-                "Enabled Projects require distinct native bindings"
-            )
+    if len({admission.database_path for admission in admissions}) != len(admissions):
+        raise ValueError("Enabled Projects require distinct databases")
     if len({admission.scope.instance_id for admission in admissions}) != len(
         admissions
     ):
@@ -89,7 +79,10 @@ def check_project_bindings(selections, owners) -> None:
 def supervise_enabled_projects(
     settings_file,
     *,
-    admit_project: Callable[[ProjectSelection], ProjectOwner],
+    prepare_projects: Callable[
+        [tuple[ProjectSelection, ...]],
+        tuple[tuple[ProjectOwner, ...], AbstractContextManager[Database]],
+    ],
     start_project: Callable[[ProjectOwner], ForegroundStart],
     launch_services: ServiceLauncher,
     mcp_host="127.0.0.1",
@@ -103,12 +96,14 @@ def supervise_enabled_projects(
     with startup_step("discover_projects", run_id):
         selections = discover_enabled_projects(settings_file)
     with startup_step("admit_projects", run_id):
-        owners = tuple(admit_project(selected) for selected in selections)
+        owners, launch_database = prepare_projects(selections)
         check_project_bindings(selections, owners)
     if not owners:
-        yield (), (), None
+        yield (), (), None, None
         return
     with ExitStack() as stack:
+        with startup_step("start_database", run_id):
+            database = stack.enter_context(launch_database)
         tools = {}
         for ordinal, (selected, owner) in enumerate(
             zip(selections, owners, strict=True), 1
@@ -140,4 +135,4 @@ def supervise_enabled_projects(
                     tools=tools,
                 )
             )
-        yield owners, bindings, children
+        yield owners, bindings, children, database

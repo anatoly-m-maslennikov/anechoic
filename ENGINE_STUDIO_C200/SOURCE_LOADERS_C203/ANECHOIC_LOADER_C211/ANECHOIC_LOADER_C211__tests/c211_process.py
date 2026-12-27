@@ -49,10 +49,10 @@ from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__
     WatcherAdmission,
     load_anechoic,
 )
-from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._capture import (
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._capture import (
     capture_carriers,
 )
-from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._file_capture import (
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._file_capture import (
     FileCapture,
 )
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.source_watcher import SourceWatcher
@@ -100,6 +100,8 @@ class DropRelay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 class DropHandler(socketserver.StreamRequestHandler):
     def handle(self):
+        server = self.server
+        assert isinstance(server, DropRelay)
         try:
             line = self.rfile.readline()
             if not line:
@@ -114,11 +116,11 @@ class DropHandler(socketserver.StreamRequestHandler):
                 headers[key.strip()] = value.strip()
             payload = self.rfile.read(int(headers["Content-Length"]))
             request = json.loads(payload)
-            target = request.get("invocation_id") == self.server.invocation
+            target = request.get("invocation_id") == server.invocation
             if target:
                 assert route == "/execute_query" and method == "POST"
-                self.server.forwards += 1
-            upstream = UnixHttp(self.server.upstream)
+                server.forwards += 1
+            upstream = UnixHttp(server.upstream)
             try:
                 upstream.request(method, route, body=payload, headers=headers)
                 reply = upstream.getresponse()
@@ -129,7 +131,7 @@ class DropHandler(socketserver.StreamRequestHandler):
                         json.loads(body)["outcome"]["settlement"]
                         == "committed"
                     )
-                    self.server.settled = True
+                    server.settled = True
                     return
                 response = (
                     f"HTTP/1.1 {reply.status} {reply.reason}\r\n"
@@ -140,7 +142,7 @@ class DropHandler(socketserver.StreamRequestHandler):
             finally:
                 upstream.close()
         except Exception as exc:
-            self.server.failures.append(exc)
+            server.failures.append(exc)
 
 
 def _ddl(name):
@@ -273,7 +275,7 @@ def _grant(ctx, mode=None, *, token, path=None, opening=None, internal=False):
     return row
 
 
-def check(binary, *, model_cases=None):
+def check(binary, *, model_cases=None, registration_cases=None, project="c211-test"):
     with tempfile.TemporaryDirectory(
         prefix="c211-process-", dir="/tmp"
     ) as directory:
@@ -288,12 +290,14 @@ def check(binary, *, model_cases=None):
             str(uuid.uuid4()),
             secrets.token_urlsafe(32),
         )
-        scope = Scope("c211-test", "native-test", instance)
+        scope = Scope(project, "native-test", instance)
         watcher = WatcherAdmission(scope, "watcher", ("/sources",))
 
         def context(operation, authority, component="C211"):
             return AdmissionContext(
-                *vars(scope).values(),
+                scope.project,
+                scope.runtime,
+                scope.instance_id,
                 "project",
                 "storage",
                 "project-db",
@@ -370,6 +374,21 @@ def check(binary, *, model_cases=None):
                 return read_adapter.read_sql(
                     reader, f"inspect-{sequence}", sql, context=read
                 )["data"]["rows"]
+
+            if registration_cases is not None:
+                registration_cases(
+                    root,
+                    scope,
+                    rows,
+                    write_adapter,
+                    writer,
+                    statement,
+                    batch,
+                    sock,
+                    partial(adapter, open_rw),
+                    server_instance,
+                )
+                return
 
             def request(attempt, generation, previous, changes, *, phase=None):
                 return LoadRequest(

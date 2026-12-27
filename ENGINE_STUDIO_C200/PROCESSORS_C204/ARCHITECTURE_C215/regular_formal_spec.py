@@ -20,7 +20,7 @@ from ..PROJECT_STRUCTURE_C214.regular_structure import (
 from .formal_spec_engine__shared import compile_formal_specs
 
 SNAPSHOT = """
-WITH sources AS (
+WITH active_spec AS (
   SELECT "Header.Identity.ID" AS id, "Header.Revision.version" AS version,
          "Header.Carrier.File.path" AS source, "Header.Directive.Template" AS template,
          "Content.Formal Identity" AS formal_identity, "Content.Formal Endpoints" AS formal_endpoints,
@@ -28,7 +28,16 @@ WITH sources AS (
          "Content.Formal Solution" AS formal_solution
   FROM atom_processor.mrt_atoms
   WHERE "Header.Revision.status" = 'active'
-    AND "Header.Carrier.File.path" IN (SELECT json_extract_string(identity, '$.source') FROM canon.mrt_endpoints)
+), sources AS (
+  SELECT * FROM active_spec
+  WHERE source IN (SELECT json_extract_string(identity, '$.source') FROM canon.mrt_endpoints)
+), owner_sources AS (
+  SELECT id, version, source, template, formal_access, formal_contract, formal_solution
+  FROM active_spec
+  WHERE (template = 'project_declaration' AND source IN (
+      SELECT json_extract_string(identity, '$.source') FROM canon.mrt_project))
+     OR (template = 'component_declaration' AND source IN (
+      SELECT json_extract_string(identity, '$.source') FROM canon.mrt_components))
 ), inputs AS (
   SELECT to_json(struct_pack(
     models := (SELECT list(m ORDER BY m.basis) FROM canon.mrt_model m),
@@ -36,10 +45,15 @@ WITH sources AS (
     components := (SELECT list(c ORDER BY c.id) FROM canon.mrt_components c),
     endpoints := (SELECT list(e ORDER BY e.id) FROM canon.mrt_endpoints e),
     sources := (SELECT list(s ORDER BY s.source, s.id, s.version) FROM sources s),
+    owner_sources := (SELECT list(s ORDER BY s.source, s.id, s.version) FROM owner_sources s),
     hashes := (SELECT list(h ORDER BY h.id, h.section) FROM (
          SELECT v.id, v.version, v.section, v.hash FROM atom_processor.mrt_current_hashes v
          WHERE v.section IN ('access', 'contract', 'solution')
-           AND EXISTS (SELECT 1 FROM sources s WHERE s.id = v.id AND s.version = v.version)) h)
+           AND EXISTS (SELECT 1 FROM sources s WHERE s.id = v.id AND s.version = v.version)) h),
+    owner_hashes := (SELECT list(h ORDER BY h.id, h.section) FROM (
+         SELECT v.id, v.version, v.section, v.hash FROM atom_processor.mrt_current_hashes v
+         WHERE v.section IN ('access', 'contract', 'solution')
+           AND EXISTS (SELECT 1 FROM owner_sources s WHERE s.id = v.id AND s.version = v.version)) h)
   ))::VARCHAR AS payload
 ), expected AS (SELECT ?::BOOLEAN AS guarded, ?::VARCHAR AS fingerprint)
 SELECT CASE WHEN NOT guarded THEN payload ELSE NULL END,
@@ -116,6 +130,32 @@ def declaration(source):
     for name in ("formal_access", "formal_contract", "formal_solution"):
         row[name] = lean_section(source[name])
     return row
+
+
+def check_owner_sources(inputs, compiler):
+    expected = {}
+    selected = []
+    for row in inputs["owner_sources"] or []:
+        sections = []
+        for section in ("access", "contract", "solution"):
+            raw = row[f"formal_{section}"]
+            if raw is None:
+                continue
+            code = lean_section(raw)
+            key = (row["id"], row["version"], section)
+            if code is None or key in expected:
+                raise ValueError("Invalid or duplicate C215 owner section")
+            expected[key] = digest(raw)
+            sections.append(code)
+        if sections:
+            selected.append((row["id"], sections))
+    rows = inputs["owner_hashes"] or []
+    observed = {(row["id"], row["version"], row["section"]): row["hash"] for row in rows}
+    if observed != expected or len(rows) != len(observed):
+        raise ValueError("C215 owner sections do not match the published hashes")
+    for atom_id, sections in selected:
+        compiler.check_owner_declaration(atom_id, sections)
+    return rows
 
 
 def structure(inputs, predecessor):
@@ -232,7 +272,12 @@ def publish_formal_spec(
         raise ValueError(
             f"C215 cannot publish incomplete Formal Specs: {warnings}"
         )
-    writes = statements(payload, predecessor, specs, inputs["hashes"] or [])
+    owner_hashes = check_owner_sources(inputs, compiler)
+    hashes = {
+        (row["id"], row["version"], row["section"]): row
+        for row in (*owner_hashes, *(inputs["hashes"] or []))
+    }
+    writes = statements(payload, predecessor, specs, hashes.values())
     transaction = f"{invocation}/formal-spec"
     reply = store.rw.write_sql(
         store.writer,

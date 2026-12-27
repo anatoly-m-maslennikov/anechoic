@@ -51,7 +51,7 @@ private def checked : Bool := Id.run do
     validate := fun _ => .ok [verdict]
     lower := fun _ _ _ => .ok program
     commit := commit_fixture }
-  let issued := staged.database_commit.connection
+  let issued := fixture_staging_database.writer
   let other_writer := { issued with connection_id := "not-issued" }
   let unsupported : Ports := { ports with scope_cases := fun _ => .error "unsupported rule" }
   let incomplete_ports : Ports := { ports with validate := fun _ => .ok [] }
@@ -59,11 +59,11 @@ private def checked : Bool := Id.run do
   let stale_source : Ports := { ports with read_snapshot := fun _ _ _ => .ok changed_snapshot }
   return source_index == 3 && basis_index == 4 &&
     source_index < verdict_index && basis_index < verdict_index && verdict_index < publish_index &&
-    (publish fixture_database issued fixture_reader ports "trace" ⟨fixture_projection, staged⟩).result.isOk &&
-    !(publish fixture_database other_writer fixture_reader ports "trace" ⟨fixture_projection, staged⟩).result.isOk &&
-    !(publish fixture_database issued fixture_reader unsupported "trace" ⟨fixture_projection, staged⟩).result.isOk &&
-    !(publish fixture_database issued fixture_reader incomplete_ports "trace" ⟨fixture_projection, staged⟩).result.isOk &&
-    !(publish fixture_database issued fixture_reader stale_source "trace" ⟨fixture_projection, staged⟩).result.isOk &&
+    (_root_.publish_atoms_and_relations fixture_database issued fixture_reader ports "trace" ⟨fixture_projection, staged⟩).result.isOk &&
+    !(_root_.publish_atoms_and_relations fixture_database other_writer fixture_reader ports "trace" ⟨fixture_projection, staged⟩).result.isOk &&
+    !(_root_.publish_atoms_and_relations fixture_database issued fixture_reader unsupported "trace" ⟨fixture_projection, staged⟩).result.isOk &&
+    !(_root_.publish_atoms_and_relations fixture_database issued fixture_reader incomplete_ports "trace" ⟨fixture_projection, staged⟩).result.isOk &&
+    !(_root_.publish_atoms_and_relations fixture_database issued fixture_reader stale_source "trace" ⟨fixture_projection, staged⟩).result.isOk &&
     complete snapshot [entry] [verdict] &&
     !complete snapshot [entry] [] && !complete snapshot [entry] [verdict, verdict] &&
     !complete snapshot [entry] [bad_basis] && !complete snapshot [entry] [bad_source] &&

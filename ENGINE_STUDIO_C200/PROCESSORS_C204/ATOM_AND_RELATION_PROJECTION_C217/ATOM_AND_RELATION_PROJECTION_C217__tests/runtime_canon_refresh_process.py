@@ -33,7 +33,7 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publis
     ImageBasis,
 )
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213 import (
-    regular_model,
+    model_build__shared,
 )
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_STRUCTURE_C214.regular_structure import (
     StructureStore,
@@ -44,7 +44,7 @@ def builder_stores(owner):
     scope, adapter = owner.admission.scope, owner._adapter
     return CanonStores(
         open_store(
-            scope, adapter, "C213", "build_model", regular_model.ModelStore
+            scope, adapter, "C213", "build_model", model_build__shared.ModelStore
         ),
         open_store(scope, adapter, "C214", "compileStructure", StructureStore),
         architecture_store(scope, adapter),

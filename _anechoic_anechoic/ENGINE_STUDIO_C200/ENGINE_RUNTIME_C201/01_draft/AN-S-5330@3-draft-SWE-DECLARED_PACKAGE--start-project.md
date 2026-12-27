@@ -49,14 +49,24 @@ binding for it and stop this release path without retry. Verify the production
 launcher and real MCP operations in the pre-build local functional gate. Do
 not count tool advertisement alone as successful lifecycle or query behavior.
 
-The Active startup request/reply remains unchanged. Its subsequent release
-binding gate is `ReleaseToolStartup.bindTools`: require the matching C217
-foreground receipt, the C214 settlement on that Model and publication,
-C218's verification of its own issued binding, and C221's independent scoped
-RO opening. `ReleaseToolStartupChecks.lean` checks these comparisons. The
-formal gate consumes owner observations; it does not grant the calls or
-implement loading, building, or issuing credentials. Review the owning
-Access declarations and exact entrypoints before implementation.
+### Atomic foreground readiness (review)
+
+Keep the startup request and reply unchanged. Correlate one confirmed C202
+commit to the issued invocation, writer and transaction, admitted Project,
+Runtime instance and database, selected staging generation, Model basis,
+and exact C217 SQL artifact. Require the issued projection result in its
+expected statement slot. It must confirm complete outcomes before `done`.
+A `done` readback or the same commit ID repeated as two receipts cannot
+substitute for that evidence. Refused or unknown settlement cannot expose Ready.
+
+Keep C214's matching Structure settlement, C218's verification of its own
+issued binding, and C221's independent scoped RO opening. These consumers
+must match the same confirmed publication. `DraftC201AtomicToolBinding.lean`
+feeds only the C201-held atomic publication into `ReleaseToolStartup.bindTools`
+and seals a Ready binding only when all owner checks succeed. Registration
+requires that binding for the admitted Project and database. Review the live
+adapter before adopting this revision. Owner observations do not grant calls
+or issue credentials.
 
 ## Formal Identity
 

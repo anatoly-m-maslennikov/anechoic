@@ -13,12 +13,20 @@ from pathlib import Path
 from typing import Never
 
 from .stage1_effect_cases import Stage1EffectCases
+from .startup_release_cases import generate as generate_native_cases
 
 _GIT_REVISION = re.compile(r"[0-9a-f]{40,64}")
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+_STATIC_NODE_LOCK = Path(
+    "LAYER_4_ENGINE_STUDIO_C14/FEATURE_PROGRAMMATIC/IWE_CONSOLE_C43/"
+    "APP_IWE_CONSOLE/FEATURE_IWE_CONSOLE_FRONTEND/package-lock.json"
+)
 _REQUIRED_BUILD_EXITS = (
     "static-resource-caps.exit",
+    "static-carrier-capture.exit",
+    "static-model.exit",
     "static.exit",
+    "static-formal-statements.exit",
     "release-spec.exit",
     "native-case-generation.exit",
     "case-source-bindings.exit",
@@ -37,6 +45,19 @@ class CanaryReceipts:
     source_revision: str
     image_id: str
     stage1_cases_sha256: str
+    pre_smoke_elapsed_ms: int
+    smoke_elapsed_ms: int
+
+    def suite_timing(self, canary_elapsed_ms: int) -> dict[str, int | bool]:
+        total = self.pre_smoke_elapsed_ms + self.smoke_elapsed_ms + canary_elapsed_ms
+        return {
+            "pre_smoke_elapsed_ms": self.pre_smoke_elapsed_ms,
+            "smoke_elapsed_ms": self.smoke_elapsed_ms,
+            "canary_elapsed_ms": canary_elapsed_ms,
+            "test_suite_elapsed_ms": total,
+            "target_ms": 900_000,
+            "within_target": total <= 900_000,
+        }
 
 
 def _fail(message) -> Never:
@@ -66,6 +87,13 @@ def _exact_text(path, label):
     if not value.endswith("\n") or value.count("\n") != 1:
         _fail(f"{label} is not one exact newline-terminated value")
     return value[:-1]
+
+
+def _elapsed_ms(path):
+    value = _exact_text(path, path.name)
+    if not re.fullmatch(r"0|[1-9][0-9]{0,14}", value):
+        _fail(f"{path.name} is not elapsed milliseconds")
+    return int(value)
 
 
 def _zero_exit(path, label):
@@ -111,8 +139,28 @@ def _git_revision(root, label):
     return value
 
 
-def _stage1_receipt(release_cases, verified_cases, label):
-    cases = Stage1EffectCases.load(release_cases)
+def _require_clean_checkout(root, label):
+    try:
+        changes = subprocess.check_output(
+            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=normal"],
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise CanaryReceiptError(f"Could not verify the {label} worktree") from error
+    if changes:
+        _fail(f"The {label} worktree differs from its frozen revision")
+
+
+def _stage1_cases(release_cases, frozen):
+    try:
+        cases = Stage1EffectCases.load(release_cases)
+        cases.verify_current_carriers(frozen / "_anechoic_anechoic/ENGINE_STUDIO_C200")
+        return cases
+    except (OSError, ValueError) as error:
+        raise CanaryReceiptError(f"Release plan does not match frozen Active carriers: {error}") from error
+
+
+def _stage1_receipt(cases, verified_cases, label):
     receipt = _json_object(verified_cases, label)
     expected = {
         "schema": "stage1-mcp-effect-cases/v1",
@@ -126,20 +174,34 @@ def _stage1_receipt(release_cases, verified_cases, label):
     return cases.plan_sha256
 
 
-def _native_plan_identity(native_plan):
+def _native_plan_identity(native_plan, frozen):
     try:
         raw = native_plan.read_bytes()
         plan = json.loads(raw)
-        case_ids = [case["case_id"] for case in plan["cases"]]
-    except (OSError, ValueError, TypeError, KeyError) as error:
+    except (OSError, ValueError) as error:
         raise CanaryReceiptError("Native generated case plan is unreadable") from error
+    if (
+        not isinstance(plan, dict)
+        or set(plan) != {"schema", "cases"}
+        or plan["schema"] != "native-startup-release-cases/v1"
+        or not isinstance(plan["cases"], list)
+    ):
+        _fail("Native generated case plan has the wrong schema")
+    case_ids = [case.get("case_id") if isinstance(case, dict) else None for case in plan["cases"]]
     if not case_ids or not all(isinstance(case_id, str) and case_id for case_id in case_ids):
         _fail("Native generated case inventory is invalid")
-    return case_ids, sha256(raw).hexdigest()
+    try:
+        expected = generate_native_cases(frozen)
+    except (OSError, ValueError) as error:
+        raise CanaryReceiptError(f"Could not derive native cases from frozen Active Spec: {error}") from error
+    generated = (json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    if raw != generated:
+        _fail("Native case plan differs from the frozen Active Spec export")
+    return plan["cases"], sha256(raw).hexdigest()
 
 
-def _functional_receipt(path, native_plan):
-    case_ids, digest = _native_plan_identity(native_plan)
+def _functional_receipt(path, native_plan, frozen):
+    cases, digest = _native_plan_identity(native_plan, frozen)
     receipt = _json_object(path, "functional-process receipt")
     commands, manifest = (
         receipt.get("commands"),
@@ -157,10 +219,40 @@ def _functional_receipt(path, native_plan):
         _fail(
             "functional-process receipt does not record passing registered cases"
         )
-    if len(manifest) != len(case_ids) or len(set(case_ids)) != len(case_ids):
+    if len(manifest) != len(cases):
         _fail("Native case receipt does not match the generated inventory")
-    for command, entry, case_id in zip(commands, manifest, case_ids, strict=True):
-        _verify_functional_case(command, entry, case_id, digest)
+    python, binary = _native_executables(receipt)
+    atoms = frozen / "_anechoic_anechoic/ENGINE_STUDIO_C200"
+    for command, entry, case in zip(commands, manifest, cases, strict=True):
+        _verify_functional_case(command, entry, case["case_id"], digest)
+        actual = frozen / case["command_path"]
+        try:
+            command_digest = sha256(actual.read_bytes()).hexdigest()
+        except OSError as error:
+            raise CanaryReceiptError("Frozen native command is not readable") from error
+        if (
+            entry.get("command_path") != case["command_path"]
+            or entry.get("command_module") != case["command_module"]
+            or entry.get("command_sha256") != command_digest
+        ):
+            _fail("Native case receipt does not bind the frozen command")
+        if command.get("command") != [
+            python, "-B", "-m", case["command_module"], binary, str(atoms), str(native_plan)
+        ]:
+            _fail("Native case receipt does not bind the executed command arguments")
+
+
+def _native_executables(receipt):
+    python, binary, binary_digest = (
+        receipt.get("python_executable"), receipt.get("c202_binary"), receipt.get("c202_binary_sha256")
+    )
+    if (
+        not all(isinstance(path, str) and Path(path).is_absolute() for path in (python, binary))
+        or not isinstance(binary_digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", binary_digest)
+    ):
+        _fail("Native case receipt does not identify the Python and C202 executables")
+    return python, binary
 
 
 def _verify_functional_case(command, entry, case_id, digest):
@@ -203,18 +295,20 @@ def verify_receipts(build_evidence, smoke_evidence, source_root):
 
     for name in _REQUIRED_BUILD_EXITS:
         _zero_exit(build / name, name)
+    if (frozen / _STATIC_NODE_LOCK).is_file():
+        _zero_exit(build / "static-node.exit", "static-node.exit")
     _zero_exit(build / "local-tools" / "launcher.exit", "host launcher.exit")
     _functional_receipt(
-        build / "functional-process.json", build / "stage1-native-startup-cases.json"
+        build / "functional-process.json", build / "stage1-native-startup-cases.json", frozen
     )
-    release_cases = build / "stage1-effect-cases.json"
+    cases = _stage1_cases(build / "stage1-effect-cases.json", frozen)
     plan_sha256 = _stage1_receipt(
-        release_cases,
+        cases,
         build / "local-tools" / "verified-effect-cases.json",
         "local verified-effect-cases receipt",
     )
     _stage1_receipt(
-        release_cases,
+        cases,
         smoke / "verified-effect-cases.json",
         "smoke verified-effect-cases receipt",
     )
@@ -236,4 +330,12 @@ def verify_receipts(build_evidence, smoke_evidence, source_root):
     _nonempty_file(smoke / "container.log", "smoke container.log")
     _nonempty_file(smoke / "container.removed", "smoke container.removed")
     _nonempty_file(smoke / "smoke.log", "smoke.log")
-    return CanaryReceipts(revision, image_id, plan_sha256)
+    _require_clean_checkout(source, "selected source checkout")
+    _require_clean_checkout(frozen, "frozen source")
+    return CanaryReceipts(
+        revision,
+        image_id,
+        plan_sha256,
+        _elapsed_ms(build / "pre-smoke-test-suite.elapsed-ms"),
+        _elapsed_ms(smoke / "smoke.elapsed-ms"),
+    )

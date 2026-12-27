@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from ARCHITECTURE_C215.formal_spec_engine__shared import compile_formal_specs
 from ARCHITECTURE_C215.local_lean_compiler import LocalLeanCompiler
-from IMPLEMENTATION_ANALYSIS_C216.local_conformance import check_spec_bind
+from IMPLEMENTATION_ANALYSIS_C216.local_conformance__shared import check_spec_bind
 from PROJECT_STRUCTURE_C214.structure_engine__shared import compile_structure
 
 
@@ -21,7 +21,10 @@ def _pin(text):
 
 
 def compile_local_canon(model_source, snapshot, compiler):
-    model = json.loads(model_source)
+    try:
+        model = json.loads(model_source)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Invalid C213 Model JSON: {error}") from error
     rows = snapshot["declarations"]
     project, components, endpoints, structure_warnings = compile_structure(
         model, rows
@@ -113,18 +116,21 @@ def main():
         repo
         / "_anechoic_anechoic/ENGINE_STUDIO_C200/_SPEC/FORMAL_LEAN/policy-library"
     )
-    with TemporaryDirectory() as directory:
-        compiler = LocalLeanCompiler(
-            args.lean.resolve(), Path(directory) / "architecture", policy
-        )
-        evidence = verify_local(
-            args.model.read_text(),
-            json.loads(args.snapshot.read_text()),
-            args.source_root,
-            compiler,
-        )
-    with args.receipt.open("x") as report:
-        report.write(json.dumps(evidence, indent=2) + "\n")
+    try:
+        with TemporaryDirectory() as directory:
+            compiler = LocalLeanCompiler(
+                args.lean.resolve(), Path(directory) / "architecture", policy
+            )
+            evidence = verify_local(
+                args.model.read_text(encoding="utf-8"),
+                json.loads(args.snapshot.read_text(encoding="utf-8")),
+                args.source_root,
+                compiler,
+            )
+        with args.receipt.open("x", encoding="utf-8") as report:
+            report.write(json.dumps(evidence, indent=2) + "\n")
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"Local verification failed: {error}\n")
     verdicts = {
         finding["status"] for finding in evidence["realization"]["findings"]
     }

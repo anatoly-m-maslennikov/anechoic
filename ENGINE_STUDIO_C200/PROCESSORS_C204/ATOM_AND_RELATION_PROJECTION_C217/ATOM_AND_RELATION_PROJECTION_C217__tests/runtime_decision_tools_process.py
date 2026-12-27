@@ -91,6 +91,7 @@ def author(owner, image):
         selected.project_declaration,
         "C00",
         "AN",
+        "0" * 64,
     )
     basis.verify()
     return ObservedDecisionFiles(selection, basis)

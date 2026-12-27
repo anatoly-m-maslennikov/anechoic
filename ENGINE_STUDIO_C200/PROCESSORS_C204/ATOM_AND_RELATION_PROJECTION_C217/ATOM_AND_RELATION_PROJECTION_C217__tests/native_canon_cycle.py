@@ -34,7 +34,7 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publis
     ProjectionJob,
     publish_atoms_and_relations,
 )
-from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.regular_model import (
+from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.model_build__shared import (
     ModelStore,
 )
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_STRUCTURE_C214.regular_structure import (

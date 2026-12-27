@@ -4,8 +4,8 @@ The owner starts the real watcher before foreground enumeration; this module
 never closes it or consumes events during the foreground load.
 """
 
-from .ANECHOIC_LOADER_C211.load_anechoic._file_capture import FileCapture
-from .ANECHOIC_LOADER_C211.load_anechoic._types import Change
+from .ANECHOIC_LOADER_C211._file_capture import FileCapture
+from .ANECHOIC_LOADER_C211._types import Change
 from ._watcher_changes import anechoic_changes
 
 

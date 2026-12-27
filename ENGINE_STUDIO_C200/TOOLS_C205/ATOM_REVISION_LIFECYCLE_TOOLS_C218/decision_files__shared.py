@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from threading import get_ident
 
-from ENGINE_STUDIO_C200.LIBRARIES._carrier_read import parse_carrier
+from ENGINE_STUDIO_C200.LIBRARIES.carrier_read__shared import parse_carrier
 
 from .ATOM_FILE_READER.atom_file_reader__shared import AtomFileReader, Carrier
 from .ATOM_FILE_READER.file_access import read_project_bytes

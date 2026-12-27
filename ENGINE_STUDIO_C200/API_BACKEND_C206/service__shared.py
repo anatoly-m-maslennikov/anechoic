@@ -2,13 +2,12 @@
 
 import json
 from hmac import compare_digest
+from posixpath import isabs
 
 import httpx
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
-
-from .mcp_query_delivery import QueryDeliveryError, deliver_mcp_result
 
 
 def health_authorized(request, token):
@@ -43,7 +42,8 @@ def create_app(launch_id, health_token, readiness_port=None):
 def project_readiness_endpoint(port):
     async def readiness(request):
         headers = {"Authorization": request.headers.get("authorization", "")}
-        async with httpx.AsyncClient(trust_env=False, timeout=None) as client:
+        # The local Runtime owns readiness settlement.
+        async with httpx.AsyncClient(trust_env=False, timeout=None) as client:  # noqa: S113
             try:
                 result = await client.get(
                     f"http://127.0.0.1:{port}/project-readiness",
@@ -59,6 +59,29 @@ def project_readiness_endpoint(port):
                 )
 
     return readiness
+
+
+def _query_reply(payload, status, exchange, selection):
+    receipt = payload.pop("_selected_project", None)
+    if status != 200:
+        return JSONResponse(payload, status_code=status)
+
+    target = dict(selection)
+    result = payload.get("result")
+    if (
+        len(selection.multi_items()) != 2
+        or target.keys() != {"root", "instance"}
+        or not isabs(target["root"])
+        or not target["instance"]
+        or receipt != target
+        or not isinstance(exchange, str)
+        or not exchange
+        or payload.get("exchange_id") != exchange
+        or not isinstance(result, dict)
+        or result.get("query_id") != exchange
+    ):
+        raise ValueError("uncorrelated query response")
+    return JSONResponse({"exchange_id": exchange, "result": result})
 
 
 def forward_tools(port):
@@ -77,7 +100,8 @@ def forward_tools(port):
             "Authorization": request.headers.get("authorization", ""),
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(trust_env=False, timeout=None) as client:
+        # The local Runtime settles the call; the relay adds no deadline.
+        async with httpx.AsyncClient(trust_env=False, timeout=None) as client:  # noqa: S113
             try:
                 reply = await client.request(
                     request.method,
@@ -105,25 +129,12 @@ def forward_tools(port):
             payload = reply.json()
             if invocation.get("name") != "query_run":
                 return JSONResponse(payload, status_code=reply.status_code)
-            if reply.status_code != 200:
-                payload.pop("_selected_project", None)
-                return JSONResponse(payload, status_code=reply.status_code)
-            if (
-                payload.get("exchange_id") != invocation.get("exchange_id")
-                or not isinstance(payload.get("result"), dict)
-            ):
-                raise QueryDeliveryError("uncorrelated query response")
-            result = deliver_mcp_result(
-                invocation["exchange_id"],
-                payload["result"],
-                payload.get("_selected_project"),
+            return _query_reply(
+                payload, reply.status_code, exchange, request.query_params
             )
-        except (AttributeError, KeyError, TypeError, ValueError, QueryDeliveryError):
+        except AttributeError, KeyError, TypeError, ValueError:
             return JSONResponse(
                 {"error": "delivery", "exchange_id": exchange}, status_code=422
             )
-        return JSONResponse(
-            {"exchange_id": invocation["exchange_id"], "result": result}
-        )
 
     return tools

@@ -39,25 +39,30 @@ independent source of scope.
 
 | Area | Stage 1 scope |
 | --- | --- |
-| Engine Runtime | Read global settings and Project Manifests through the File Adapter and Runtime-owned manifest parser. Start, stop, and register Project runtimes. |
-| Project Runtime | Use the C202/C209 interfaces to provision a fresh DB or open the selected existing DB as declared. Own the Project's watcher and work queue. Re-check the Project's build hashes every 100 ms and dispatch declared builder calls for newly eligible work. Record Ready only on the required settled results, and shut down explicitly. |
-| DB Server | C202 and the C209 adapter operations required for native Project open/provision, selected-project RO, trusted owner writes, and correlated settlement. |
-| ANECHOIC Loader and parser | C211 stages the admitted carriers and their exact revisions; the parser and C217 publication preserve Project data and provide the committed Atom/Relation inputs. |
+| Engine Runtime | One resident Runtime process per Studio instance, shared with Project Runtime. Read global settings and Project Manifests through the File Adapter and Runtime-owned manifest parser. Start, stop, and register the per-Project contexts in that process. |
+| Project Runtime | A context per admitted Project inside the Engine Runtime process; no separate Project Runtime processes. Use C202/C209 for the fixed `<Project root>/.anechoic_runtime/project.duckdb` database. Open and verify it if present; create it only if absent. No database-mode or path setting. Own the Project's build work queue, not its file watcher. Re-check the Project's build hashes every 100 ms and dispatch declared builder calls for newly eligible work. Record Ready only on the required settled results, and shut down explicitly. |
+| DB Server | One shared resident C202 server per Studio instance, with a distinct database and binding for each admitted Project. Preserve native Project open/provision, selected-Project RO, trusted owner writes, and correlated settlement through the declared C202/C209 interfaces. |
+| ANECHOIC Loader and parser | C211 is one standalone resident background process per Studio instance. It owns one shared file watcher that observes only the admitted Project roots. On a change, the watcher sends the change and its admitted Project binding to the loader inside the same C211 process. The loader stages the affected Project's sources through C209; downstream components read committed data through C209 instead of subscribing to file events. Reuse the existing internal C203 `start_loaders` and `stop_loaders` calls to register and remove one Project in C211; neither call starts or stops the shared watcher itself. C201 launches C211 once through its CLI entry point. It sends the admitted Project roster and receives the child's startup receipt through private inherited pipes that close after launch. C211 opens its issued C209 writers and listens on one dedicated local Unix-domain socket with JSON Lines for both calls; no socket per Project or endpoint. C203 does not import C211 code or types. C211's only imports from other Studio components are the File Adapter and DB Adapter. Other components call its interface; none import C211 implementation, helpers, or types, or re-export them through another package. The parser and C217 publication preserve Project data and provide the committed Atom/Relation inputs. |
 | Model builder | C213 builds the Model and the Templates used by the Active Model and Studio scopes. |
-| Structure builder | C214 builds Project, Component, and Endpoint Structure with exact ownership and explicit Order independent of Layer. |
+| Structure builder | C214 builds Project, Component, and Endpoint Structure with exact ownership and explicit Order independent of Layer. From Component Declarations, C214 consumes only their Formal Identity; their Formal Access, Contract, and Solution belong to C215. |
 | Policies | Check the applicable Active Policies against the verified Structure. |
 | Traits | Check the applicable Active Traits on the verified Structure and Policy basis. |
 | Architecture builder | C215 builds and publishes the Formal Spec on the verified Model, Structure, Policies, and Traits when called through its declared internal component API. It owns publication and its receipt. Do not expose `publishToBeGraph` as a public MCP tool. |
-| Atom lifecycle tools | C218 creates, revises, copies and changes Atom status through the two public lifecycle tools; preserve Draft authoring and exact predecessor effects. |
-| Backend | C206 serves requests from MCP and IWE Console and owns catalog, request routing, and answer delivery. It calls tool, loader, and builder owners through declared interfaces. C221 returns the complete read-only query matrix internally. C206 exposes separate methods for MCP (inline-or-CSV delivery via C210) and IWE Console (complete result, no delivery split). Project Runtime supplies the running Project binding and Ready evidence; it does not route Backend calls. Backend owns no Project background work. This does not add Console to Stage 1. |
+| Atom lifecycle tools | C218 creates, revises, copies and changes Atom status through the two public lifecycle tools. Each invocation runs as a short-lived task process; preserve Draft authoring and exact predecessor effects. |
+| Backend | C206 serves requests from MCP and IWE Console and owns catalog, request routing, and answer delivery. It calls tool, loader, and builder owners through declared interfaces. C221 returns the complete read-only query matrix internally. For Stage 1, C206 forwards the complete result inline through the existing MCP-facing method. Project Runtime supplies the running Project binding and Ready evidence; it does not route Backend calls. Backend owns no Project background work. This does not add Console to Stage 1. |
 | MCP | C207 is a thin protocol frontend for exactly the three Stage 1 tools. It bridges requests to C206 and relays the Backend's answer without choosing delivery, writing files, or executing queries. |
 | File and DB adapters | All filesystem work by consumers goes through the File Adapter (C210). All database work by consumers goes through the DB Adapter (C209), except starting or opening the database. |
 
 C200 assembles the Studio implementations. Engine Runtime and Project
-Runtime are ownership roles of the existing Runtime, not new public
-Components or tools. They coordinate the declared services without
+Runtime are roles within the same resident process, not new public
+Components or tools. Each builder runs on demand as a short-lived task
+process. Backend and MCP remain one resident process each. They coordinate the declared services without
 implementing the owner-specific Loader, builder, query, or lifecycle logic.
-Components expose their declared APIs and imports. Builder contracts do not
+Apply the Studio process-interface policy: launch each resident process
+through its CLI entry point; after startup, serve its declared IPC or HTTP
+endpoints. In-process Components and libraries expose declared imports;
+the host process serves any wire endpoint that delegates to their logic.
+Builder contracts do not
 add caller-identity allowlists; each builder works on calls, checks its
 declared input and Project basis, and owns its outputs and settlement.
 The Project Runtime's 100 ms check compares current published formal input
@@ -70,20 +75,12 @@ dispatch. This does not add public builder tools. Record each adopted schema obj
 Stage 1 path. Unresolved or conflicting adoption claims block sign-off; do not change
 Atom status based on an unreviewed list.
 
-C221 returns the complete matrix internally without a fixed result-size
-cap. C206 exposes two methods: the MCP-facing method applies the 4 KiB
-split, and the IWE-facing method returns the complete result without the
-split or any query-result file write. The MCP-facing method returns the
-matrix inline when its compact UTF-8 JSON representation is under 4,096
-bytes. At 4,096 bytes or more it delegates one complete CSV write under the
-selected Project's `.anechoic_tmp/query_results/` to C210 and returns its
-relative path including the filename only after the file effect is confirmed.
-C207 relays either MCP-facing Backend answer unchanged. Pin both MCP reply
-shapes and the selected-Project file effect in the Active contracts and
-verify both generated branches. The IWE-facing method does not add an IWE
-release or gate to Stage 1.
-This adds neither an export tool nor a retained Results API. The current
-C207-owned split and raw filesystem write do not satisfy this proposal.
+For Stage 1 C221 returns the complete read-only JSON matrix, with no
+fixed result-size cap. C206 forwards the complete matrix inline and C207
+relays it. Query execution writes no result file. The 4 KiB split and
+exact-path CSV artifact delivery are deferred to Stage 2, as are the
+CSV-specific Ready revisions and checks. IWE Console remains outside
+Stage 1; no new public tool, export, or retained Results API is added.
 
 ### Current release tasks
 
@@ -108,12 +105,38 @@ second release plan.
    supersede them. Admit only the Project Runtime's internal hash discovery
    and the declared builder calls required for Stage 1. Keep manual rebuild
    routes and Stage 2 graph work out of the Stage 1 public frontier.
-2. **Close configured Static.** Verify the frozen Model, Structure, exact
-   source paths and declared imports/exports. Keep import violations at error
+2. **Close configured Static before compiling Architecture.** Prepare the
+   exact selected authored and generated Lean sources without elaborating
+   them. Run all source-level Static checks, including the existing
+   25-statement limit, on that set before starting Architecture compilation.
+   Apply the same order in Ready reviews and the Active release candidate. A Static failure prevents compilation; a passing
+   compile is not a substitute for Static. Keep typed ownership, import
+   compatibility, and reply binding in compilation. Check the frozen Model,
+   Structure, exact source paths and declared imports/exports. Keep import violations at error
    severity; no dummy entries, broad grants, compatibility bypass, or new
-   public surface. Separate packaged startup coordination from concrete tool
-   assembly; keep the per-Project work queue out of Backend. Select fresh or
-   existing DB admission explicitly; neither path falls back to the other.
+   public surface. Use C201's defining CLI package entry for both the host
+   effect launcher and the packaged image. Separate packaged startup
+   coordination from concrete tool
+   assembly; keep the per-Project work queue out of Backend. Choose the
+   database branch once at the fixed Project-local path: present opens only,
+   absent creates then opens. A lookup, open, provisioning, or verification
+   failure never changes the chosen branch.
+   Review the shared-server declarations before changing startup. Move C202
+   launch, health, and shutdown from each Project context to Engine Runtime.
+   Admit all selected Project bindings before launch and use the existing
+   C202 configuration and C209 wire contracts. Verify one live C202 against
+   two distinct Project databases, each with its own settled Ready evidence.
+   That check does not substitute for packaged existing-database admission
+   or C211's watcher lifecycle checks. Require EP38 foreground settlement to
+   match the ordered admitted roots plus the exact admitted Project
+   Declaration file, when present; do not admit its parent or siblings.
+   Keep EP38's confirmed registration separate from its first-stage outcome.
+   If the first stage fails, keep the Project Not Ready and retain only a
+   matching confirmed registration for a later explicit EP39 call.
+   Before releasing a Project binding,
+   C201 must verify EP39's reply against its retained registration and the
+   new stop invocation. Stopping one Project leaves the shared C211 service
+   and other Project registrations running.
    Remove retired Studio runtime/build paths and Beta naming from current
    interfaces; Studio has no old Engine/Programmatic runtime dependency or
    fallback.
@@ -128,6 +151,10 @@ second release plan.
    test cases are not regenerated in Stage 1; their migration is deferred
    to Stage 2. Include generation in the 15-minute full-suite measurement;
    do not drop required checks to meet the target.
+
+   Stage 1 query coverage verifies the complete inline result, including
+   results above the deferred 4 KiB threshold. No CSV delivery case, write,
+   cleanup, or CSV-specific Ready revision participates in Stage 1 acceptance.
 4. **Build one frozen candidate.** Run configured Static, checked release
    Spec and generated-case provenance, and the real two-Project host MCP
    effect gate before Docker. Run remaining registered native cases beside
@@ -1123,6 +1150,29 @@ Bind the [C213 compiler](../../../../LAYER_4_ENGINE_STUDIO_C14/PROGRAMMATIC_BETA
 Exercise valid and rejected Project Manifests, empty input, all-skipped input, and failed publication in a disposable Project database. Check the Model, Templates, Last handled hashes, attempt record, diagnostics, and caller reply against the same build. Use that verified publication as the input to the Structure processor.
 
 Include a valid formal change that produces the same Model and Templates. Check that the triggered build follows the same publication path and that Runtime treats the input as handled after success.
+
+### Trigger-maintained Atom and Relation projection
+
+- [x] Upgrade the Studio C202 native source, linked library, and Engine Python pins together to DuckDB 2.0.1. Verified upstream version/source identity in Engine Python and in the actual OrbStack Linux ARM64 DB-kernel stage library, real native existing-file open on macOS, and documented trigger examples. No retired-runtime upgrade or candidate qualification.
+- [ ] Review fixed C211 staging and C217 intermediate DDL separately from C217's Model-generated MRT, hash view and trigger DDL. Generate validation and projection SQL from the checked Model and Templates and prove that it preserves the existing carrier decisions, issues, and terminal errors. Keep Lean execution in the Model, Structure, and Architecture builders and Code-to-Lean comparison against Formal Spec, not in staging, C202, or C217 projection.
+- [ ] Verify three paths on the pinned native DuckDB build: cold empty DB (install and first complete publication before Ready), incremental start (verify existing definitions and reconcile from retained state without reinstalling), and confirmed Model change (revalidate all retained carriers, replace the layout only if its definition changes, and switch the Model, validation and projection basis together for readers).
+- [ ] Verify ordinary settled create, edit, move, removal and status deltas, including affected Relations and dependent carriers, without per-edit DDL, Canon rebuild or a projection process wakeup. A failed trigger leaves no committed staging/projection half-update. Keep exact settlement and Project isolation checks.
+
+### C211 package ownership
+
+- [x] Remove the entry-less helper subpackage beneath C211; focused native registration, watcher, resource and Active EP23 binding checks passed. Keep the defining `load_anechoic__shared.py` at the C211 root; place the four private EP23 helpers and its exact Active binding beside it. Preserve the exact existing helper checks and resource policy path coverage. Update existing references only; this relocation is not authorization for any legacy cross-Component Python import.
+
+### Packaged owner DDL inputs
+
+- [x] Carry the existing Active regular C213 and C215 table declarations alongside the bootstrap inputs and C214 catalog in the named Linux context. Verify the exact owner rosters and EP15 bind on the shipped inputs. Packaging does not install those tables under the bootstrap writer or enable builder dispatch.
+
+### Linux Canon named build context
+
+- [x] Apply the existing Canon inventory exclusion for Finder metadata on the Docker named-context copy as well as the producer copy. A disposable ARM64 build using the exact `COPY` line verified root and nested `.DS_Store` exclusion with all declared files and checksums intact, including a similarly named regular file. No change to frozen-context qualification.
+
+### Live canary database isolation
+
+- [x] Enforce `AN-S-4737@4` Project-artifact preservation in the canary launcher; verified with disposable launcher controls, not a live canary receipt. Keep the complete selected Project mount, and give the fixed `.anechoic_runtime/project.duckdb` path its own disposable directory using the nested-bind pattern already used by packaged smoke. Refuse before Docker launch if the live mountpoint is missing or not the expected directory; Docker must not create it in the selected Project. Do not mount the production database in the canary, add a database-path setting, or modify the required effects and cleanup checks.
 
 ### Complete and review the Stage 1 formal Spec
 

@@ -31,7 +31,7 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publis
     publish_atoms_and_relations,
 )
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213 import (
-    regular_model,
+    model_build__shared,
 )
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_STRUCTURE_C214 import (
     regular_structure,
@@ -214,9 +214,9 @@ def check(binary, image, carriers, blueprint):
         stage_chain(root, scope, grants, adapter, carriers, image)
         basis = image.verify().basis
         model = open_store(
-            scope, adapter, "C213", "build_model", regular_model.ModelStore
+            scope, adapter, "C213", "build_model", model_build__shared.ModelStore
         )
-        rebuilt = regular_model.publish_model(
+        rebuilt = model_build__shared.publish_model(
             model, "first", basis, blueprint, image.lean
         )
         assert rebuilt.basis == basis and rebuilt.commit_id

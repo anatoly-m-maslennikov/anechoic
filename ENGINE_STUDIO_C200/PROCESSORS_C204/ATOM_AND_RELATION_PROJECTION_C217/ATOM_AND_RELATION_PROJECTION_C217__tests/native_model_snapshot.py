@@ -7,9 +7,9 @@ from unittest.mock import patch
 
 from native_canon_cycle import (
     assert_endpoint,
+    assert_refresh,
     publish_edit,
     rebuild,
-    refresh_after_canon,
     watcher,
 )
 from native_formal_spec_handoff import ENDPOINT_WITH_SPEC, all_grants
@@ -34,12 +34,12 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publis
     ImageBasis,
 )
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213 import (
-    regular_model,
+    model_build__shared,
 )
-from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._capture import (
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._capture import (
     _parse,
 )
-from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic._types import (
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     StagedAtom,
 )
 
@@ -141,7 +141,7 @@ def check(binary, image, carriers):
         ) as (owner, projection, boot, endpoint),
     ):
         store = open_store(
-            scope, adapter, "C213", "build_model", regular_model.ModelStore
+            scope, adapter, "C213", "build_model", model_build__shared.ModelStore
         )
         basis = boot.job.model_basis
         initial = state(store)
@@ -166,10 +166,10 @@ def check(binary, image, carriers):
             return artifact
 
         with patch.object(
-            regular_model, "compiled_publication", side_effect=intervening_edit
+            model_build__shared, "compiled_publication", side_effect=intervening_edit
         ):
             try:
-                regular_model.publish_model(
+                model_build__shared.publish_model(
                     store, "stale", basis, root, image.lean
                 )
             except DatabaseCallError as error:
@@ -186,13 +186,13 @@ def check(binary, image, carriers):
             "PASS C213 rejected an intervening C217 commit without changing Model or Templates"
         )
         with patch.object(
-            regular_model, "compiled_publication", return_value=artifact
+            model_build__shared, "compiled_publication", return_value=artifact
         ):
             canon = rebuild(
                 scope, adapter, root, projection, intervening[0], image, root
             )
         assert canon.model.basis == basis and state(store) == initial
-        refreshed = refresh_after_canon(projection, canon, image)
+        refreshed = assert_refresh(canon)
         assert_endpoint(projection, 2, "Edited while C213 compiled")
         print(
             "PASS C217 refreshed the retained g2 after Canon without another stage commit",

@@ -156,10 +156,7 @@ def _validate_case(case, preceding_ids):
         "carrier_provenance",
         "input_shape",
     }
-    csv_fields = fields | {"csv_fixture"}
-    if not isinstance(case, dict) or (
-        set(case) != fields and set(case) != csv_fields
-    ):
+    if not isinstance(case, dict) or set(case) != fields:
         _fail("case shape is not exact")
     for name in ("case_id", "action", "input_variant", "authoring_mode"):
         if not isinstance(case[name], str) or not case[name]:
@@ -170,6 +167,10 @@ def _validate_case(case, preceding_ids):
     if any(predecessor not in preceding_ids for predecessor in predecessors):
         _fail(f"{case_id} has a missing or forward prior receipt")
     _validate_binding(case["endpoint_binding"], case_id)
+    if case["endpoint_binding"]["public_tool"] == "query_run" and (
+        case["input_variant"] != "query.inline_read_only"
+    ):
+        _fail(f"{case_id} is not a Stage 1 inline query case")
     _validate_provenance(case["carrier_provenance"], case["endpoint_binding"], case_id)
     shape = case["input_shape"]
     if not isinstance(shape, dict) or set(shape) != {"required", "optional"}:
@@ -180,50 +181,6 @@ def _validate_case(case, preceding_ids):
         _fail(f"{case_id} repeats an input field")
     if not set(arguments) <= set(required) | set(optional):
         _fail(f"{case_id} argument fields are not accepted inputs")
-    fixture = case.get("csv_fixture")
-    if case["input_variant"] == "query.complete_csv":
-        # The generated row must bind C207's delivery path and C221's query
-        # route independently; neither a local fixture nor a C221 writer is
-        # accepted as provenance for the external CSV reply.
-        binding = case["endpoint_binding"]
-        provenance = case["carrier_provenance"]
-        if (
-            binding["mcp_component"] != "C207"
-            or binding["provider_component"] != "C221"
-            or binding["public_tool"] != "query_run"
-            or provenance["mcp"]["component"] != "C207"
-            or provenance["provider"]["component"] != "C221"
-        ):
-            _fail(f"{case_id} CSV delivery/query provenance is incomplete")
-        if set(arguments) != {"sql", "result_format"}:
-            _fail(f"{case_id} CSV arguments are not exact")
-        if not isinstance(fixture, dict) or set(fixture) != {
-            "sql",
-            "columns",
-            "rows",
-        }:
-            _fail(f"{case_id} CSV fixture shape is not exact")
-        assert isinstance(fixture, dict)
-        sql, columns, rows = (
-            fixture["sql"],
-            fixture["columns"],
-            fixture["rows"],
-        )
-        if not isinstance(sql, str) or not sql.strip() or "\x00" in sql:
-            _fail(f"{case_id} CSV SQL is invalid")
-        if not isinstance(columns, list) or not all(
-            isinstance(column, str) for column in columns
-        ):
-            _fail(f"{case_id} CSV columns are not a string list")
-        if not isinstance(rows, list) or any(
-            not isinstance(row, list)
-            or len(row) != len(columns)
-            or not all(isinstance(value, str) for value in row)
-            for row in rows
-        ):
-            _fail(f"{case_id} CSV rows are not a rectangular string matrix")
-    elif fixture is not None:
-        _fail(f"{case_id} has a CSV fixture for a non-CSV variant")
     return case_id
 
 

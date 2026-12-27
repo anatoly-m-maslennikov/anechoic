@@ -9,15 +9,16 @@ write, replays a run, stops production, or deletes through a public tool.
 import argparse
 import json
 import re
+import shutil
 import subprocess
 from functools import partial
 from ipaddress import IPv4Address
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from time import monotonic, sleep
+from tempfile import TemporaryDirectory, mkdtemp
+from time import monotonic, monotonic_ns, sleep
 from uuid import uuid4
 
-from .live_canary_cleanup import CanaryFiles, ConfirmedQueryFileCleanup, Evidence
+from .live_canary_cleanup import CanaryFiles, Evidence
 from .live_canary_receipts import verify_receipts
 from .local_mcp_atom_effects import check_atom_effects
 from .orbstack_mcp_smoke import check_session, rpc_result
@@ -90,7 +91,14 @@ def _inspect_candidate(image_id):
         )
 
 
-def _launch_command(container, image_id, project, settings, state, port):
+def _database_mountpoint(project):
+    path = project / ".anechoic_runtime"
+    if path.is_symlink() or not path.is_dir():
+        raise CanaryDriverError(f"Expected an existing Project database mountpoint: {path}")
+    return path
+
+
+def _launch_command(container, image_id, project, settings, state, database_home, port):
     return (
         "run",
         "-d",
@@ -100,6 +108,8 @@ def _launch_command(container, image_id, project, settings, state, port):
         f"127.0.0.1:{port}:8000",
         "--mount",
         f"type=bind,source={project},target=/project",
+        "--mount",
+        f"type=bind,source={database_home},target=/project/.anechoic_runtime",
         "--mount",
         f"type=bind,source={settings},target=/etc/anechoic/settings.toml,readonly",
         "--mount",
@@ -301,11 +311,13 @@ def run(
     production_port,
 ):
     """Perform one canary attempt; any error leaves uncertain writes untouched."""
+    started_ns = monotonic_ns()
     receipts = verify_receipts(build_evidence, smoke_evidence, source_root)
     image_id = _exact_iid(receipts.image_id)
     project, control, component_directory = _validate_scope(
         project, control, component_directory
     )
+    _database_mountpoint(project)
     if not re.fullmatch(r"C[0-9]+", component_id):
         raise CanaryDriverError("Admitted Component must be an explicit Component ID")
     candidate_port = _port(candidate_port, "candidate port")
@@ -328,15 +340,15 @@ def run(
         scratch = Path(scratch).resolve(strict=True)
         settings, state = scratch / "settings.toml", scratch / "state"
         state.mkdir(mode=0o700)
-        # /project is the complete selected Project mount, not a reduced
-        # fixture. container_start/project_runtime_supervision performs the actual
-        # inventory, admission, foreground publication, and readiness checks.
         settings.write_text('enabled_projects = ["/project"]\n', encoding="utf-8")
+        _database_mountpoint(project)
+        database_home = Path(mkdtemp(prefix="studio-live-canary-db-")).resolve(strict=True)
         teardown_attempted = False
         try:
             child = _docker(
                 *_launch_command(
-                    container, image_id, project, settings, state, candidate_port
+                    container, image_id, project, settings, state, database_home,
+                    candidate_port,
                 ),
                 capture=True,
             )
@@ -347,7 +359,6 @@ def run(
                 Path(source_root).resolve(strict=True), uuid4().hex
             ) as evidence:
                 files = CanaryFiles(project, control, component_directory, evidence)
-                csv_cleanup = ConfirmedQueryFileCleanup(project, evidence)
                 check_session(
                     binding,
                     f"http://127.0.0.1:{candidate_port}",
@@ -363,19 +374,34 @@ def run(
                     ),
                     stage1_cases=cases,
                     project_host_path=project,
-                    csv_cleanup_file=csv_cleanup.cleanup,
                 )
                 # check_atom_effects calls CanaryFiles.finish, which verifies
                 # query-published absence before this success is returned.
                 cases.complete()
                 teardown_attempted = True
                 _teardown_candidate(container, required=True)
+                shutil.rmtree(database_home)
+                if database_home.exists():
+                    raise CanaryDriverError("Disposable canary database cleanup was not verified")
                 evidence.record(
                     "canary_complete",
                     source_revision=receipts.source_revision,
                     image_id=image_id,
                     stage1_cases_sha256=cases.plan_sha256,
+                    project_root=str(project),
+                    project_instance=binding["instance"],
+                    model_basis=binding["model_basis"],
+                    component_id=component_id,
+                    container_id=child,
+                    candidate_port=candidate_port,
+                    **receipts.suite_timing((monotonic_ns() - started_ns) // 1_000_000),
                 )
+        except Exception as error:
+            if database_home.exists():
+                raise CanaryDriverError(
+                    f"{error}; disposable canary database retained at {database_home}"
+                ) from error
+            raise
         finally:
             # Dispose once on earlier failures; never repeat strict teardown.
             if not teardown_attempted:

@@ -1,4 +1,4 @@
-"""Issue the fixed C202 authorities for one fresh C201 Project startup."""
+"""Plan the fixed C202 authorities for C201 Project startup."""
 
 import json
 import os
@@ -18,6 +18,7 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
 from ..SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
     Scope,
 )
+from ._project_database_intake import ProjectDatabaseIntake
 from ._staging_binding import canonical_directory, identifier
 
 
@@ -45,6 +46,85 @@ class StartupGrants:
     query: OwnerGrants | None = None
 
 
+@dataclass(frozen=True)
+class _FreshProjectBinding:
+    database: Path
+    scope: Scope
+    lifecycle: bool = False
+
+
+@dataclass(frozen=True)
+class _RetainedProjectBinding:
+    intake: ProjectDatabaseIntake
+    scope: Scope
+
+
+@dataclass(frozen=True)
+class _RetainedResidentGrants:
+    loader_write: OwnerGrants
+    projection_write: OwnerGrants
+
+
+@dataclass(frozen=True)
+class _RetainedProjectGrants:
+    adapter_bearer: str = field(repr=False)
+    loader: OwnerGrants
+    projection: OwnerGrants
+    model: OwnerGrants
+    resident: _RetainedResidentGrants | None
+
+    @property
+    def storage_id(self) -> str:
+        return self.loader.opening.storage_id
+
+
+@dataclass(frozen=True)
+class _ProjectGrants:
+    adapter_bearer: str = field(repr=False)
+    create: AdmissionContext
+    loader: OwnerGrants
+    model: OwnerGrants
+    projection_write: OwnerGrants
+    projection_read: OwnerGrants
+    lifecycle: tuple[OwnerGrants, OwnerGrants, OwnerGrants] | None
+    query: OwnerGrants | None
+
+    @property
+    def storage_id(self) -> str:
+        return self.create.storage_id
+
+
+def _new_config():
+    return {
+        "server_instance": str(uuid4()),
+        "create_database": [],
+        "open_database": [],
+        "execute_query": [],
+    }
+
+
+def _plan_shared_startup_grants(
+    bindings: tuple[_FreshProjectBinding | _RetainedProjectBinding, ...],
+    *,
+    resident_staging: bool = False,
+) -> tuple[dict, tuple[_ProjectGrants | _RetainedProjectGrants, ...]]:
+    """Build one config for distinct Projects with already-selected branches."""
+    config = _new_config()
+    # C202 indexes grants by reference, not by (Project, reference).
+    grants = []
+    for index, binding in enumerate(bindings):
+        prefix = f"{index}/"
+        if isinstance(binding, _RetainedProjectBinding):
+            issuer = _Issuer.for_existing(
+                binding.intake, binding.scope, config, ref_prefix=prefix
+            )
+            grants.append(issuer.plan_retained(resident_staging=resident_staging))
+        else:
+            issuer = _Issuer(binding.database, binding.scope, config, ref_prefix=prefix)
+            grants.append(issuer.plan(lifecycle=binding.lifecycle))
+    return config, tuple(grants)
+
+
 def issue_startup_grants(
     private: Path, database: Path, scope: Scope, *, lifecycle=False
 ) -> StartupGrants:
@@ -63,25 +143,45 @@ def issue_startup_grants(
         raise ValueError(
             "Grant issuance requires a private runtime directory and a fresh Project DB"
         )
-    return _Issuer(private, database, scope).issue(lifecycle=lifecycle)
+    config = _new_config()
+    grants = _Issuer(database, scope, config).plan(lifecycle=lifecycle)
+    path = private / "c202-grants.json"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(config, stream)
+    return StartupGrants(
+        path, config["server_instance"], token_urlsafe(32), **vars(grants)
+    )
 
 
 class _Issuer:
-    def __init__(self, private, database, scope):
-        self.path = private / "c202-grants.json"
+    def __init__(self, database, scope, config, *, ref_prefix=""):
         self.database = database
         self.scope = scope
+        self.config = config
+        self.ref_prefix = ref_prefix
         self.bearer = token_urlsafe(32)
         self.storage = str(uuid4())
-        self.config = {
-            "server_instance": str(uuid4()),
-            "create_database": [],
-            "open_database": [],
-            "execute_query": [],
+        self._expected_file_identity: dict[str, int] | None = None
+
+    @classmethod
+    def for_existing(
+        cls, intake: ProjectDatabaseIntake, scope, config, *, ref_prefix=""
+    ):
+        """Issue open/execute grants for the retained file, not for provisioning."""
+        expected = intake.expected_file_identity
+        if expected is None:
+            raise ValueError("Expected a retained Project database identity")
+        issuer = cls(intake.target, scope, config, ref_prefix=ref_prefix)
+        issuer._expected_file_identity = {
+            "device": expected.device,
+            "inode": expected.inode,
         }
+        return issuer
 
     def context(self, component, operation, *, batch=False):
         kind = BatchAdmissionContext if batch else AdmissionContext
+        ref = f"{component}/{operation}/{'batch' if batch else 'single'}"
         return kind(
             self.scope.project,
             self.scope.runtime,
@@ -90,7 +190,7 @@ class _Issuer:
             self.storage,
             "project-db",
             operation,
-            f"{component}/{operation}/{'batch' if batch else 'single'}",
+            self.ref_prefix + ref,
             original_component=component,
         )
 
@@ -98,12 +198,11 @@ class _Issuer:
         return {**vars(context), "caller": "C209", "bearer": self.bearer}
 
     def owner(self, component, mode, operations):
-        opening = self.context(
-            component, "open_write" if mode == "RW" else "open_read"
-        )
-        self.config["open_database"].append(
-            {**self.row(opening), "mode": mode, "path": str(self.database)}
-        )
+        opening = self.context(component, "open_write" if mode == "RW" else "open_read")
+        row = {**self.row(opening), "mode": mode, "path": str(self.database)}
+        if self._expected_file_identity is not None:
+            row["expected_file_identity"] = dict(self._expected_file_identity)
+        self.config["open_database"].append(row)
         statements = tuple(
             self.context(component, operation, batch=batch)
             for operation, batch in operations
@@ -123,7 +222,28 @@ class _Issuer:
         )
         return OwnerGrants(opening, statements)
 
-    def issue(self, *, lifecycle):
+    def plan_retained(self, *, resident_staging: bool) -> _RetainedProjectGrants:
+        if self._expected_file_identity is None:
+            raise ValueError("Retained preflight requires an identity-pinned database")
+        resident = None
+        if resident_staging:
+            resident = _RetainedResidentGrants(
+                self.owner(
+                    "C211", "RW", (("load_anechoic", False), ("load_anechoic", True))
+                ),
+                self.owner("C217", "RW", (("publish_atoms_and_relations", True),)),
+            )
+        return _RetainedProjectGrants(
+            self.bearer,
+            self.owner("C211", "RO", (("read_sql", False),)),
+            self.owner("C217", "RO", (("read_sql", False),)),
+            self.owner("C213", "RO", (("read_sql", False),)),
+            resident,
+        )
+
+    def plan(self, *, lifecycle) -> _ProjectGrants:
+        if self._expected_file_identity is not None:
+            raise ValueError("Cannot provision an existing Project database")
         create = self.context("C201", "provision_database")
         self.config["create_database"].append(
             {**self.row(create), "path": str(self.database)}
@@ -158,13 +278,7 @@ class _Issuer:
                 self.owner("C218", "RO", (("read_sql", False),)),
             )
             query = self.owner("C221", "RO", (("read_sql", False),))
-        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(self.config, stream)
-        return StartupGrants(
-            self.path,
-            self.config["server_instance"],
-            token_urlsafe(32),
+        return _ProjectGrants(
             self.bearer,
             create,
             loader,

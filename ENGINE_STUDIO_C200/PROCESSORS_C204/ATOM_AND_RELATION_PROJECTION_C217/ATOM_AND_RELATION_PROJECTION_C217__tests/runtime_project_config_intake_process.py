@@ -2,11 +2,13 @@
 
 import argparse
 import asyncio
+import json
 import secrets
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 from native_formal_spec_handoff import ENDPOINT_WITH_SPEC, verify_rows
@@ -18,6 +20,9 @@ from runtime_effective_projection_process import CARRIER
 from runtime_readiness_process import setup
 from runtime_shared_routing_process import enter_client, selector
 
+from ENGINE_STUDIO_C200.API_BACKEND_C206.IWE_CONSOLE_SERVICES_C221.query_run__shared import (
+    QueryPort,
+)
 from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.canon_rebuild import (
     ProjectConfigBuild,
 )
@@ -28,6 +33,10 @@ from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.formal_work import (
 from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.service_children import (
     start_services,
 )
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.tool_dispatch_http import ProjectToolPorts
+from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.read_only.read_only__shared import (
+    BoundReadAdapter,
+)
 from ENGINE_STUDIO_C200.PROCESSORS_C204.ARCHITECTURE_C215.local_lean_compiler import (
     LocalLeanCompiler,
 )
@@ -37,6 +46,7 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.ATOM_A
 from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relations__shared import (
     ImageBasis,
 )
+from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213 import regular_project_model
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.check_project_model_package import (
     DECLARATION,
 )
@@ -71,8 +81,25 @@ def formal_work_grants(scope):
     )
 
 
+def query_grants(scope):
+    opening, mode, (read,) = c218_grants(scope)
+    return (
+        replace(opening, original_component="C221", authority_ref="C221/open_read"),
+        mode,
+        (replace(read, original_component="C221", authority_ref="C221/read_sql"),),
+    )
+
+
 def project_grants(scope):
-    return (*tool_grants(scope), formal_work_grants(scope))
+    return (*tool_grants(scope), formal_work_grants(scope), query_grants(scope))
+
+
+def bind_tool_ports(owner, lifecycle):
+    opening, _, (read,) = query_grants(owner.admission.scope)
+    adapter = owner._adapter(opening)
+    handle = adapter.open_read("c221-reader")
+    query = QueryPort(owner, BoundReadAdapter(adapter, handle, read).read)
+    return ProjectToolPorts(lifecycle, query)
 
 
 async def project_tool_trace(mcp, owner, credential):
@@ -88,6 +115,38 @@ async def project_tool_trace(mcp, owner, credential):
             body="## Project Axiom Text\n\nChecked under the effective Model.\n",
             first_generation=3,
         )
+
+
+def observe_build(owner, stores, blueprint, lean, compiler, admitted):
+    store = stores.model
+    compile_project = regular_project_model.compile_prepared_project_declarations
+    pending = []
+
+    def attempt(event):
+        return store.reader_adapter.read_sql(
+            store.reader, event,
+            "SELECT status,input_basis::VARCHAR FROM canon.ops_model_attempts "
+            "WHERE instance_id=? AND attempt_id=?",
+            [owner.admission.scope.instance_id, "config-build"], context=store.read,
+        )["data"]["rows"]
+
+    def compile_with_observation(prepared, destination):
+        [(status, raw)] = attempt("before-lean-compiler")
+        basis = json.loads(raw)
+        assert status == "pending" and basis["compiler_request_sha256"] == prepared.request_sha256
+        assert basis["selected_modules"][0]["source"]["atom_ref"] == "AN-PC-1000@1"
+        pending.append(raw)
+        return compile_project(prepared, destination)
+
+    with patch.object(regular_project_model, "compile_prepared_project_declarations", compile_with_observation):
+        result = owner.rebuild_ready_canon(
+            stores, "config-build", blueprint, lean, compiler,
+            project_config=admitted,
+        )
+    assert len(pending) == 1
+    assert attempt("after-model-commit") == [["committed", pending[0]]]
+    print("PASS C213 exact pending attempt visible before Lean; the same inputs settled with Model publication")
+    return result
 
 
 def check(binary, image, root_carrier, studio, blueprint):
@@ -174,14 +233,7 @@ def check(binary, image, root_carrier, studio, blueprint):
                 {declaration.source: "ProjectAxiomDeclaration"},
                 root / "effective",
             )
-            result, reply = owner.rebuild_ready_canon(
-                stores,
-                "config-build",
-                blueprint,
-                image.lean,
-                compiler,
-                project_config=admitted,
-            )
+            result, reply = observe_build(owner, stores, blueprint, image.lean, compiler, admitted)
             commit = result.model
             assert (
                 commit.basis != commit.previous_basis
@@ -232,6 +284,14 @@ def check(binary, image, root_carrier, studio, blueprint):
                 and "Content.Project Axiom Text"
                 in reply.result.layout.table_sql
             )
+            try:
+                artifact = json.loads((root / "effective/projection-layout.json").read_bytes())
+            except (OSError, ValueError) as error:
+                raise ValueError("Missing effective C213 projection layout") from error
+            assert artifact["basis"]["model_sha256"] == commit.basis
+            assert artifact["basis"]["model_build_receipt_sha256"] == commit.package_receipt
+            assert artifact["layout"]["definition"] == reply.result.layout.definition
+            print("PASS effective Model's paired SQL artifact matches the installed table definition")
             added = (
                 owner.admission.control_root
                 / "AN-S-9102@1-draft-SWE-PROJECT_AXIOM--a-project-axiom.md"
@@ -257,7 +317,7 @@ def check(binary, image, root_carrier, studio, blueprint):
             with start_services(
                 owner,
                 project_bindings=((owner, credential),),
-                tools={owner.admission.scope.instance_id: tools},
+                tools={owner.admission.scope.instance_id: bind_tool_ports(owner, tools)},
             ) as (_, mcp):
                 try:
                     saved = asyncio.run(
