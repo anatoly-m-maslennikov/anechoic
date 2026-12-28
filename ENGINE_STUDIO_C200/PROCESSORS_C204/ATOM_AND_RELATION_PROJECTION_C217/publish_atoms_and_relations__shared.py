@@ -36,6 +36,9 @@ from ._compiler import (
     compile_publication,
     lower_projection_layout,
 )
+from ._generated_layout import (
+    prepare_packaged_atomic_projection as prepare_packaged_atomic_projection,
+)
 from ._snapshot import (
     Snapshot,
     read_snapshot,
@@ -75,6 +78,10 @@ class ProjectionCommit:
     layout: PublishedLayout | None = None
 
     @property
+    def model_basis(self) -> str:
+        return self.job.model_basis
+
+    @property
     def staging_commit(self) -> CommitReceipt:
         return self.staged.database_commit
 
@@ -83,7 +90,11 @@ class ProjectionCommit:
         request = self.staged.request
         scope = request.scope
         return StagingSelection(
-            scope.project, scope.runtime, scope.instance_id, request.attempt_id, request.generation
+            scope.project,
+            scope.runtime,
+            scope.instance_id,
+            request.attempt_id,
+            request.generation,
         )
 
 
@@ -289,6 +300,10 @@ class WireProjectionCommit:
     generation: str
     database_commit: ProjectionReceipt
     layout: PublishedLayout
+
+    @property
+    def model_basis(self) -> str:
+        return self.job.model_basis
 
 
 @dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
@@ -519,8 +534,10 @@ def _plan_publication(binding, job, staged, image):
 
 
 def _guarded_publication_statements(plan, layout: PublishedLayout | None):
-    # The write guard needs the layout, not a receipt. Admission to a write
-    # mode is decided separately, before lowering or entering this batch.
+    """Guard the write using the layout, not a receipt.
+
+    Decide write-mode admission before lowering or entering the batch.
+    """
     return [
         layout_guard(layout),
         *((item["sql"], item["parameters"]) for item in plan["statements"]),
@@ -575,14 +592,14 @@ def publish_atoms_and_relations_from_evidence(
 
     The selector and writer pin come from C201's independent admission; C201
     supplies the commit and effects only after matching registration, scope,
-    coverage and foreground generation. An optional retained layout must be
+    coverage and foreground generation. The staging receipt comes from this
+    observed evidence, not from SQL. An optional retained layout must be
     verified by C217's layout check before the call. It permits same-definition
     reconciliation, not a predecessor receipt, basis transition or retry.
     """
     try:
         _verify_job(job)
         binding.verify(selection, issued_writer)
-        # Copy observed data into a C217 value; SQL alone cannot produce this.
         staging_commit = ProjectionReceipt(
             **verify_staging_evidence(
                 selection.attempt_id,

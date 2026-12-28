@@ -25,7 +25,9 @@ from ..startup_grants import _Issuer, _new_config
 
 def seed(path, marker):
     with duckdb.connect(str(path)) as db:
-        db.execute("CREATE TABLE reopen_marker AS SELECT ? AS marker", [marker])
+        db.execute(
+            "CREATE TABLE reopen_marker AS SELECT ? AS marker", [marker]
+        )
 
 
 class NativeExistingFileIdentity(TestCase):
@@ -92,13 +94,16 @@ class NativeExistingFileIdentity(TestCase):
                             refused.exception.code, "database_unavailable"
                         )
                         self.assertEqual(
-                            refused.exception.invocation_id, "first-open-replaced"
+                            refused.exception.invocation_id,
+                            "first-open-replaced",
                         )
                 else:
                     opened = reader.open_read("first-open-ro")
                     self.assertEqual(opened.invocation_id, "first-open-ro")
                     writable = writer.open_write("first-open-rw")
-                    self.assertNotEqual(opened.connection_id, writable.connection_id)
+                    self.assertNotEqual(
+                        opened.connection_id, writable.connection_id
+                    )
                     reply = reader.read_sql(
                         opened,
                         "read-marker",
@@ -124,7 +129,9 @@ def main():
     parser.add_argument("binary", type=Path)
     binary = parser.parse_args().binary.resolve(strict=True)
     NativeExistingFileIdentity(binary).debug()
-    print("PASS native open of the preselected file; replacement refused without mutation")
+    print(
+        "PASS native open of the preselected file; replacement refused without mutation"
+    )
 
 
 if __name__ == "__main__":

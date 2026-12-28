@@ -4,15 +4,17 @@
 | --- | --- | --- |
 | EP23 `load_anechoic`, AN-S-5352@3 | `load_anechoic__shared.py::load_anechoic` | `AnechoicLoadSolution.lean`, `AnechoicStageSql.lean`, and the Active Atom's Formal Solution |
 
-The adjacent sidecar pins the exact revision. The Runtime supplies the admitted
-watcher batch, the already-issued Project RW handle, and separate C209 grants
-for the single write and the named atomic stage transaction, both bound to
-original component `C211` and its writer. Both branches call C209's bound
-`write_sql`; only the atomic branch supplies the separate batch context. The default
-capture port uses the bounded C210 File Adapter; a foreground load independently
-inventories the admitted roots, matches the proposed paths, and rechecks them
-after capture. C211 does not open files or databases directly. The existing
-runtime and canary still supply admitted batches through the existing path.
+The adjacent sidecar pins the exact Active revision. In packaged Stage 1,
+Engine Runtime starts one resident ANECHOIC Loader and passes the admitted
+Project inputs and existing C209 grants through its startup pipe. The loader
+opens its issued writer. Runtime calls `start_loaders` and `stop_loaders`
+over the existing Unix JSON Lines socket; the endpoint ownership transfer
+in the Spec remains pending. `_registration.py` owns foreground and later
+watcher batches and calls `load_anechoic` locally. The packaged load uses the
+paired Projection SQL in the same C209 batch as the versioned staging writes.
+A foreground load independently inventories the admitted roots, matches the
+proposed paths, and rechecks them after capture via the bounded C210 File
+Adapter. The direct staging path remains only in legacy diagnostics.
 
 The Stage 1 owner-local slice in `_watcher.py` owns a single C210 observer and
 uses `WatcherAdmission` for its registrations. It schedules recursive root
@@ -21,8 +23,8 @@ filtering that latter watch to the Declaration itself. Draining yields folded
 `Change` batches tied to individual live registrations, not staging receipts.
 Complete moves within one Project can retain both paths; moves between Projects
 emit separate removed/created effects. Routing does not infer missing native
-notifications or enumerate descendants from directory-only events. This slice
-is not yet wired to EP38/39 or packaged startup.
+notifications or enumerate descendants from directory-only events. The
+resident registration uses this watcher for EP38/39 and subsequent edits.
 
 ## What was copied, removed, changed, and added
 
@@ -95,9 +97,8 @@ is not yet wired to EP38/39 or packaged startup.
   `--model-cases /absolute/path/cases.json` to `c211_process.py` to replay all
   three Model vectors as real carriers through the parser and database.
 
-These are bounded behavioral and structural checks, not a universal Python
-proof. The canary supplies watcher ownership and admission; C201/C203 product
-startup, exposing this read port through the Studio C210 endpoints, and a joined
-C211-to-C217 publication run remain separate gates. In particular, the mapping
-from authored header keys to C217's formal projection fields must be checked at
-that handoff; preserving source JSON does not prove projection.
+These checks do not qualify the release. The packaged Runtime owns startup
+and shutdown; the Loader owns watcher registration and executes the checked
+Projection program alongside staging. The native Runtime diagnostics exercise
+resident startup and edits, but do not replace configured Static, the full
+checked Spec adoption, or exact-image smoke and canary.

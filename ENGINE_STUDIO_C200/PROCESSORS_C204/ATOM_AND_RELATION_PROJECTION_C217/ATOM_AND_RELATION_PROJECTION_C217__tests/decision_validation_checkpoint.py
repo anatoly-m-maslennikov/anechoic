@@ -7,19 +7,20 @@ import argparse
 import json
 import os
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
+from uuid import uuid4
 
 import duckdb
 
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.project_staging_runtime import (
-    ProjectStagingBinding,
-    ProjectStagingRuntime,
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._loader_launch import launch_loader
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._loader_replies import (
+    start_loaders,
+    stop_loaders,
 )
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.native_fixture import (
-    native_project,
-)
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.runtime_staging_process import (
-    reader,
+from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.ATOM_AND_RELATION_PROJECTION_C217__tests.native_projection_fixture import (
+    install_owner,
+    native_projection_project,
 )
 
 
@@ -45,39 +46,89 @@ def carriers(atoms):
 
 
 def capture(binary, populate=carriers):
-    with native_project(binary) as (root, scope, _, grants, adapter):
-        project = root / "project"
-        atoms = project / "_anechoic"
+    with native_projection_project(binary, None) as (
+        root,
+        scope,
+        c202_socket,
+        grants,
+        adapter,
+    ):
+        writer, _ = install_owner(adapter, grants.writer, grants.loader_setup)
+        atoms = root / "project" / "_anechoic"
         atoms.mkdir(parents=True)
         populate(atoms)
-        rw = adapter(grants.writer)
-        binding = ProjectStagingBinding(
-            project,
-            atoms,
-            scope,
-            rw,
-            rw.open_write("capture"),
-            grants.statement,
-            grants.batch,
-        )
-        owner = ProjectStagingRuntime(binding)
-        try:
-            reply = owner.start("test-decision", "decision-generation")
-            assert reply.result, reply
-            result = reader(adapter, grants)(
-                "SELECT filepath, filename, header::VARCHAR, content::VARCHAR FROM anechoic_loader.stg_atoms ORDER BY filepath"
+        folder = str(atoms)
+        manifest = "fixture-manifest"
+        watcher = "decision-watcher"
+        server_instance = writer._server_instance
+        roster = {
+            "launch_id": "decision-launch",
+            "watcher_id": watcher,
+            "c202_socket": str(c202_socket),
+            "server_instance": server_instance,
+            "projects": [
+                {
+                    "folder": folder,
+                    "manifest": manifest,
+                    "roots": [folder],
+                    "project_declaration": None,
+                    "opening": asdict(grants.writer),
+                    "statement": asdict(grants.statement),
+                    "batch": asdict(grants.batch),
+                    "credential": {
+                        "token": writer._credential.token,
+                        "operations": [
+                            "open_database",
+                            "execute_query",
+                            "execute_query_batch",
+                        ],
+                    },
+                },
+            ],
+        }
+        binding = {
+            "scope": asdict(scope),
+            "anechoic_folder": folder,
+            "manifest": manifest,
+            "database": grants.writer.database,
+            "storage_id": grants.writer.storage_id,
+            "server_instance": server_instance,
+            "watcher_id": watcher,
+            "anechoic_roots": [folder],
+            "project_declaration": None,
+        }
+        address = root / "loader.sock"
+        attempt = "test-decision"
+        with launch_loader(address, roster) as child:
+            (writer_id,) = child.writer_ids
+            start = start_loaders(
+                address, binding, attempt, "decision-generation", writer_id
             )
-            return [
-                dict(
-                    path=path,
-                    filename=filename,
-                    header=header,
-                    content=content,
-                )
-                for path, filename, header, content in result
-            ]
-        finally:
-            owner.stop()
+            try:
+                assert start.stage is not None, start.error
+                read_adapter = adapter(grants.reader)
+                handle = read_adapter.open_read("inspect-open")
+                result = read_adapter.read_sql(
+                    handle,
+                    f"read-{uuid4().hex}",
+                    "SELECT filepath, filename, header::VARCHAR, content::VARCHAR FROM anechoic_loader.stg_atoms ORDER BY filepath",
+                    context=grants.read,
+                )["data"]["rows"]
+                return [
+                    {
+                        "path": path,
+                        "filename": filename,
+                        "header": header,
+                        "content": content,
+                    }
+                    for path, filename, header, content in result
+                ]
+            finally:
+                if start.registration is not None:
+                    stop = stop_loaders(
+                        address, binding, attempt, "decision-stop"
+                    )
+                    assert stop.removal is not None, stop.error
 
 
 def check_source_guard(db, rows, report):

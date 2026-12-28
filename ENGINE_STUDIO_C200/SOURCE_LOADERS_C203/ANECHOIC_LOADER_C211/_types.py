@@ -128,6 +128,27 @@ class StagingCommit:
     confirmed_effects: _PortTuple[CommitReceipt]
 
 
+@dataclass(frozen=True, config=_RECORD_CONFIG)
+class ProjectionBasis:
+    scope: Scope
+    database: str
+    storage_id: str
+    server_instance: str
+    attempt: str
+    generation: str
+    model: str
+    artifact: str
+
+
+@dataclass(frozen=True, config=_RECORD_CONFIG)
+class AtomicLoadReceipt:
+    request: LoadRequest
+    basis: ProjectionBasis
+    database_commit: CommitReceipt
+    format_issues: _PortTuple[str]
+    confirmed_effects: _PortTuple[CommitReceipt]
+
+
 class LoadError(Exception):
     def __init__(
         self,
@@ -161,7 +182,7 @@ class PipelineReply:
     staging/capture error. Warnings are empty until the C209 port exposes them.
     """
 
-    result: StagingCommit | None = None
+    result: StagingCommit | AtomicLoadReceipt | None = None
     error: InstanceOf[LoadError] | None = None
     warnings: _PortTuple[object] = ()
     confirmed_effects: _PortTuple[CommitReceipt] = ()

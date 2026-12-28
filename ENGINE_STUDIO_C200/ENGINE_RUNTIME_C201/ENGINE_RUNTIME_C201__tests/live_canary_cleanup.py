@@ -11,9 +11,10 @@ import os
 import re
 import stat
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
+
+from pydantic import BaseModel
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -57,12 +58,12 @@ class Evidence:
     """Append-only per-run evidence beneath the repository's ignored scratch."""
 
     def __init__(self, repository, run_id):
+        """Open evidence only under the repository\'s canonical scratch path."""
         if not re.fullmatch(r"[a-f0-9]{32}", run_id):
             raise ValueError("Expected a unique lowercase hex run ID")
         repository = Path(repository)
         _canonical_directory(repository)
         base = repository / ".anechoic_tmp/live-project-canary"
-        # The ignored scratch path must not be redirected to another tree.
         for directory in (base.parent, base):
             directory.mkdir(mode=0o700, exist_ok=True)
             _canonical_directory(directory)
@@ -82,7 +83,7 @@ class Evidence:
         self.run_id = run_id
 
     def record(self, event, **fields):
-        # Callers supply only selected, non-secret fields, never MCP replies.
+        """Record selected non-secret fields, not raw MCP replies."""
         self._stream.write(
             json.dumps({"event": event, **fields}, sort_keys=True) + "\n"
         )
@@ -96,8 +97,7 @@ class Evidence:
         self._stream.close()
 
 
-@dataclass(frozen=True)
-class _Pin:
+class _Pin(BaseModel, strict=True, extra="forbid", frozen=True):
     path: str
     atom_id: str
     parent: tuple[int, int]
@@ -133,11 +133,11 @@ def _snapshot(parent, path, atom_id):
     if _file_id(info) != identity:
         raise CanaryUnsettled(f"Carrier path changed during read: {path}")
     return raw, _Pin(
-        str(path),
-        atom_id,
-        _directory_id(parent),
-        identity,
-        sha256(raw).hexdigest(),
+        path=str(path),
+        atom_id=atom_id,
+        parent=_directory_id(parent),
+        file=identity,
+        digest=sha256(raw).hexdigest(),
     )
 
 
@@ -158,12 +158,16 @@ class ConfirmedQueryFileCleanup:
         try:
             relative = path.relative_to(self.root)
         except ValueError as error:
-            raise CanaryUnsettled("CSV result is outside the selected Project") from error
+            raise CanaryUnsettled(
+                "CSV result is outside the selected Project"
+            ) from error
         if (
             relative.parent != Path(".anechoic_tmp/query_results")
             or relative.suffix != ".csv"
         ):
-            raise CanaryUnsettled("CSV result path is not an exact query result file")
+            raise CanaryUnsettled(
+                "CSV result path is not an exact query result file"
+            )
         self._check_root()
         with _directory(self.root, relative.parent) as parent:
             raw, pin = _snapshot(parent, relative, "query-result")
@@ -181,13 +185,17 @@ class ConfirmedQueryFileCleanup:
             except FileNotFoundError:
                 pass
             else:
-                raise CanaryUnsettled("Confirmed CSV result remains after unlink")
+                raise CanaryUnsettled(
+                    "Confirmed CSV result remains after unlink"
+                )
         self.evidence.record("query_csv_cleanup_verified", path=str(relative))
 
     def _check_root(self):
         with _directory(self.root) as fd:
             if _directory_id(fd) != self._root_id:
-                raise CanaryUnsettled("Project root changed before CSV cleanup")
+                raise CanaryUnsettled(
+                    "Project root changed before CSV cleanup"
+                )
 
 
 class CanaryFiles:
@@ -312,7 +320,7 @@ class CanaryFiles:
         if operation == "status":
             self._absent(Path(self._pins["create"].path))
         self.evidence.record(
-            "effect_confirmed", operation=operation, **asdict(pin)
+            "effect_confirmed", operation=operation, **pin.model_dump()
         )
         self._pins[operation] = pin
 

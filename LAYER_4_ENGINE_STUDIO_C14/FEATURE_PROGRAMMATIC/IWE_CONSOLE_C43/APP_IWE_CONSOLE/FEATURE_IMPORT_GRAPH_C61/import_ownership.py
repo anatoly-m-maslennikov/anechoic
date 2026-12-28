@@ -1,10 +1,13 @@
 """Check named import ownership using resolved Realization Graph sites."""
 
-from argparse import ArgumentParser
+import sys
+from argparse import SUPPRESS, ArgumentParser
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
-import sys
 
+from FEATURE_PROGRAMMATIC.realization_contracts.realization_sources__shared import (
+    _file_language,
+)
 from FEATURE_PROGRAMMATIC.runtime_contracts.runtime_contracts__shared import (
     check_realization_access,
 )
@@ -206,21 +209,54 @@ def _dependency_scope(sources, sites, roots):
     )
 
 
+_STUDIO_ROOT = "ENGINE_STUDIO_C200"
+_STUDIO_GROUPS = (_STUDIO_ROOT, f"{_STUDIO_ROOT}/TOOLS_C205")
+
+
+def _empty_studio_groups(root):
+    """Find the two eligible groups without interpreting diagnostic text."""
+    for folder in _STUDIO_GROUPS:
+        directory = root / folder
+        if directory.is_dir() and not any(
+            file.is_file()
+            and not file.name.endswith((".d.ts", ".d.cts", ".d.mts"))
+            and _file_language(file) is not None
+            for file in directory.iterdir()
+        ):
+            yield folder
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("project_root", type=Path)
     parser.add_argument("--source-root", action="append", default=[])
     parser.add_argument("--python-root", action="append", default=[])
+    parser.add_argument(
+        "--_studio-stage-one-grouping", action="store_true", help=SUPPRESS
+    )
     args = parser.parse_args()
     try:
+        if args._studio_stage_one_grouping and args.source_root != [
+            _STUDIO_ROOT
+        ]:
+            raise ValueError(
+                "Studio grouping requires the exact Studio source root"
+            )
         root = args.project_root.resolve(strict=True)
         sources = capture(root, None)
         _, sites = code_access_occurrences(
             root, sources, tuple(args.python_root) or None
         )
         if args.source_root:
-            sources, sites = _dependency_scope(sources, sites, args.source_root)
-        entry_problems = check_realization_access(None, sources)
+            sources, sites = _dependency_scope(
+                sources, sites, args.source_root
+            )
+        groups = (
+            tuple(_empty_studio_groups(root)) if args._studio_stage_one_grouping else ()
+        )
+        entry_problems = check_realization_access(
+            None, sources, empty_studio_groups=groups
+        )
     except (OSError, ValueError, RuntimeError) as error:
         print(f"import ownership: {error}", file=sys.stderr)
         return 2

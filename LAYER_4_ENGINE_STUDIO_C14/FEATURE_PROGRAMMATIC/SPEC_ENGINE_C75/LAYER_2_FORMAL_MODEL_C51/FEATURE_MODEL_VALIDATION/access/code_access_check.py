@@ -11,7 +11,6 @@ from .....FEATURE_TOOLS.ADAPTERS_C30.structure.code_access_rules__pub import (
     module_visibility,
     parse_code_access,
 )
-
 from .code_access import allows_import
 
 
@@ -29,7 +28,11 @@ def _is_entry(path):
     return path.stem.endswith(("__shared", "__public"))
 
 
-def _package_entry_problems(sources):
+STAGE1_STUDIO_GROUPS = ("ENGINE_STUDIO_C200", "ENGINE_STUDIO_C200/TOOLS_C205")
+
+
+def _package_entry_problems(sources, empty_studio_groups=()):
+    groups = {PurePosixPath(path) for path in empty_studio_groups}
     folders = defaultdict(list)
     parents = {}
     for name in sorted(sources):
@@ -45,6 +48,8 @@ def _package_entry_problems(sources):
     problems = []
     for folder in sorted(folders.keys() | parents.keys()):
         files = folders.get(folder, ())
+        if not files and folder in groups:
+            continue
         count = sum(_is_entry(file) for file in files)
         if count != 1:
             anchor = files[0] if files else parents[folder]
@@ -98,6 +103,7 @@ def _ordered_layers(ownership, caller, provider):
     for source, target in zip(
         _component_lineage(ownership, caller),
         _component_lineage(ownership, provider),
+        strict=False,
     ):
         if source["id"] != target["id"]:
             return source, target
@@ -203,11 +209,17 @@ def _in_test_package(directory):
 
 
 def check_code_access(
-    ownership, sources, occurrences, *, include_entry_bypasses=False
+    ownership,
+    sources,
+    occurrences,
+    *,
+    include_entry_bypasses=False,
+    empty_studio_groups=(),
 ):  # noqa: C901
     """Check import access and enforce entry rules when requested."""
     problems = (
-        _package_entry_problems(sources) + _asset_content_problems(sources)
+        _package_entry_problems(sources, empty_studio_groups)
+        + _asset_content_problems(sources)
         if include_entry_bypasses
         else []
     )

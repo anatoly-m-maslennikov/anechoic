@@ -4,6 +4,7 @@ import argparse
 import csv
 import io
 import json
+import re
 import subprocess
 from functools import partial
 from pathlib import Path
@@ -42,14 +43,21 @@ def check_tool_catalog(request):
 
 def _checked_csv_file(project_root, payload, columns, rows):
     if not isinstance(project_root, Path):
-        raise RuntimeError("CSV verification requires the explicit host Project root")
+        raise RuntimeError(
+            "CSV verification requires the explicit host Project root"
+        )
     root = project_root.resolve(strict=True)
     if not root.is_dir():
         raise RuntimeError("CSV verification Project root is not a directory")
     if not isinstance(payload, dict) or set(payload) != {"result_file"}:
-        raise RuntimeError("query_run CSV reply included inline or extra result data")
+        raise RuntimeError(
+            "query_run CSV reply included inline or extra result data"
+        )
     result_file = payload["result_file"]
-    if not isinstance(result_file, dict) or set(result_file) != {"path", "format"}:
+    if not isinstance(result_file, dict) or set(result_file) != {
+        "path",
+        "format",
+    }:
         raise RuntimeError("query_run CSV result-file reply is malformed")
     relative, result_format = result_file["path"], result_file["format"]
     if (
@@ -59,26 +67,36 @@ def _checked_csv_file(project_root, payload, columns, rows):
         or relative.startswith("/")
         or "\\" in relative
     ):
-        raise RuntimeError("query_run CSV result-file path or format is invalid")
+        raise RuntimeError(
+            "query_run CSV result-file path or format is invalid"
+        )
     path = root / relative
     try:
         resolved = path.resolve(strict=True)
         resolved.relative_to(root)
     except (OSError, ValueError) as error:
-        raise RuntimeError("query_run CSV file is outside the selected Project") from error
+        raise RuntimeError(
+            "query_run CSV file is outside the selected Project"
+        ) from error
     if (
         resolved != path
         or path.parent != root / ".anechoic_tmp" / "query_results"
         or path.suffix != ".csv"
     ):
-        raise RuntimeError("query_run CSV result-file path is not an exact Project file")
+        raise RuntimeError(
+            "query_run CSV result-file path is not an exact Project file"
+        )
     try:
         raw = path.read_bytes()
         actual = list(csv.reader(io.StringIO(raw.decode("utf-8"), newline="")))
     except (OSError, UnicodeError, csv.Error) as error:
-        raise RuntimeError("query_run CSV result file is not readable UTF-8 CSV") from error
+        raise RuntimeError(
+            "query_run CSV result file is not readable UTF-8 CSV"
+        ) from error
     if actual != [columns, *rows]:
-        raise RuntimeError("query_run CSV result file differs from the generated fixture")
+        raise RuntimeError(
+            "query_run CSV result file differs from the generated fixture"
+        )
     return path, raw
 
 
@@ -100,7 +118,9 @@ def check_project_query(request, basis, *, stage1_cases=None):
     if stage1_cases is not None:
         case = stage1_cases.next_case()
         if case is None or case["input_variant"] != "query.inline_read_only":
-            raise RuntimeError("Generated trace did not select the query oracle")
+            raise RuntimeError(
+                "Generated trace did not select the query oracle"
+            )
         tool = stage1_cases.dispatch(case, arguments)
     else:
         tool = "query_run"
@@ -137,11 +157,15 @@ def check_project_query(request, basis, *, stage1_cases=None):
 
 def _verify_inline_query(request, basis, stage1_cases, project_root):
     if project_root is None:
-        raise RuntimeError("Generated inline query check requires the mounted Project root")
+        raise RuntimeError(
+            "Generated inline query check requires the mounted Project root"
+        )
     before = _query_artifact_entries(project_root)
     check_project_query(request, basis, stage1_cases=stage1_cases)
     if _query_artifact_entries(project_root) != before:
-        raise RuntimeError("Stage 1 inline query changed the Project query artifact inventory")
+        raise RuntimeError(
+            "Stage 1 inline query changed the Project query artifact inventory"
+        )
     stage1_cases.verified_effect()
 
 
@@ -262,12 +286,43 @@ def _publication_read_options(method, params, budget):
     return {"timeout": budget}
 
 
-def _require_foreground_receipts(project):
-    fields = ("staging_commit", "projection_commit", "model_basis")
-    if any(not isinstance(project.get(field), str) or not project[field] for field in fields):
-        raise RuntimeError("Project readiness is missing its Model or commit evidence")
-    if project["staging_commit"] == project["projection_commit"]:
-        raise RuntimeError("Project readiness requires distinct staging and projection commits")
+def require_atomic_foreground(project):
+    receipt = project.get("atomic_foreground")
+    if (
+        not isinstance(receipt, dict)
+        or set(receipt)
+        != {"selection", "model_basis", "artifact", "database_commit"}
+        or {"staging_commit", "projection_commit"} & project.keys()
+    ):
+        raise RuntimeError(
+            "Project readiness requires one atomic foreground receipt"
+        )
+    instance = project.get("instance")
+    attempt = f"start-{instance}"
+    commit = receipt["database_commit"]
+    if (
+        not isinstance(instance, str)
+        or not instance
+        or receipt["selection"]
+        != {"attempt_id": attempt, "generation": f"generation-{instance}"}
+        or not isinstance(commit, dict)
+        or set(commit) != {"connection_id", "transaction_id", "commit_id"}
+        or commit["transaction_id"] != f"{attempt}/stage"
+        or any(
+            not isinstance(commit[key], str) or not commit[key]
+            for key in ("connection_id", "commit_id")
+        )
+        or receipt["model_basis"] != project.get("model_basis")
+        or any(
+            not isinstance(receipt[key], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", receipt[key])
+            for key in ("model_basis", "artifact")
+        )
+    ):
+        raise RuntimeError(
+            "Atomic foreground receipt does not match the Project and Model"
+        )
+    return receipt
 
 
 def check_session(
@@ -279,14 +334,67 @@ def check_session(
     stage1_cases=None,
     project_host_path=None,
 ):
-    _require_foreground_receipts(project)
+    foreground = require_atomic_foreground(project)
+    observed = _check_ready_session(
+        project,
+        url,
+        require_tools=require_tools,
+        check_local_effects=check_local_effects,
+        stage1_cases=stage1_cases,
+        project_host_path=project_host_path,
+    )
+    print(f"model_basis: {foreground['model_basis']}")
+    print(
+        f"atomic_foreground_commit: {foreground['database_commit']['commit_id']}"
+    )
+    return observed
+
+
+def _check_session_effects(
+    request, project, stage1_cases, check_local_effects, project_host_path
+):
+    if stage1_cases is None:
+        return (
+            None
+            if check_local_effects is None
+            else check_local_effects(request)
+        )
+    observed = None
+    while (case := stage1_cases.next_case()) is not None:
+        if case["input_variant"] == "query.inline_read_only":
+            _verify_inline_query(
+                request,
+                project["model_basis"],
+                stage1_cases,
+                project_host_path,
+            )
+        elif check_local_effects is not None:
+            observed = check_local_effects(request)
+        else:
+            raise RuntimeError(
+                "Generated Stage 1 trace has no lifecycle oracle"
+            )
+    return observed
+
+
+def _check_ready_session(
+    project,
+    url,
+    *,
+    require_tools,
+    check_local_effects,
+    stage1_cases,
+    project_host_path,
+):
+    """Check a Ready session with normal connection, write, and pool timeouts.
+
+    An in-flight effect read can wait for committed publication without a
+    timeout: replaying the write after a timeout would be unsafe.
+    """
     headers = {
         "Authorization": f"Bearer {project['token']}",
         "Accept": "application/json, text/event-stream",
     }
-    # Effect replies may wait for committed publication. Keep the normal
-    # connection/write/pool failure handling, but never time out an in-flight
-    # effect read: replaying a write after that timeout would be unsafe.
     with httpx.Client(
         base_url=url, trust_env=False, timeout=EFFECT_TRANSPORT_TIMEOUT
     ) as client:
@@ -334,30 +442,20 @@ def check_session(
         ).json()
         (resource_content,) = resource["result"]["contents"]
         assert json.loads(resource_content["text"]) == {"ready": True}
-        observed = None
         if require_tools or check_local_effects is not None:
             check_tool_catalog(request)
-        if stage1_cases is not None:
-            while (case := stage1_cases.next_case()) is not None:
-                if case["input_variant"] == "query.inline_read_only":
-                    _verify_inline_query(
-                        request, project["model_basis"], stage1_cases, project_host_path
-                    )
-                elif check_local_effects is not None:
-                    observed = check_local_effects(request)
-                else:
-                    raise RuntimeError(
-                        "Generated Stage 1 trace has no lifecycle oracle"
-                    )
-        elif check_local_effects is not None:
-            observed = check_local_effects(request)
+        observed = _check_session_effects(
+            request,
+            project,
+            stage1_cases,
+            check_local_effects,
+            project_host_path,
+        )
     if stage1_cases is not None:
         stage1_cases.complete()
     print(
         "PASS Studio MCP initialize, notifications/initialized, ping, and Project readiness"
     )
-    for field in ("model_basis", "staging_commit", "projection_commit"):
-        print(f"{field}: {project[field]}")
     return observed
 
 

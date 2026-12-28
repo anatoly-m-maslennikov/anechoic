@@ -68,7 +68,7 @@ def _analyze(
         ):
             raise ValueError(
                 "Studio Static requires --import-component C200, an admitted Model and "
-                "its SHA-256, the frozen carrier digest map, and Static declarations"
+                "its SHA-256, the frozen carrier digest map, and generated realization"
             )
         inputs = _prepare_studio(root, studio_inputs)
         print(
@@ -209,9 +209,9 @@ def main():
         help="Pinned Active checkout-relative carrier SHA-256 map",
     )
     parser.add_argument(
-        "--studio-boundary-declarations",
+        "--studio-boundary-realization",
         type=Path,
-        help="Authored Studio Static-only JSON declarations inside the checkout",
+        help="Generated Component and Endpoint realization evidence",
     )
     parser.add_argument("--require-state", action="store_true")
     parser.add_argument(
@@ -242,7 +242,7 @@ def _studio_input_args(args):
             "model",
             "model_sha256",
             "carriers",
-            "declarations",
+            "realization",
         )
     )
     if args.import_component == "C200" or any(

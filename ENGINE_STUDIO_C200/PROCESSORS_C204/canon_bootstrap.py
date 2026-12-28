@@ -16,7 +16,9 @@ from verify_local import compile_local_canon
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-MODEL_BUILD = "ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.verify"
+MODEL_BUILD = (
+    "ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.verify"
+)
 POLICY = (
     REPO
     / "_anechoic_anechoic/ENGINE_STUDIO_C200/_SPEC/FORMAL_LEAN/policy-library"

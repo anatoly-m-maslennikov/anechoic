@@ -1,6 +1,7 @@
 """C211 owner handlers for the existing C203 loader registration calls."""
 
-from dataclasses import dataclass
+from pydantic import ConfigDict
+from pydantic.dataclasses import dataclass
 
 from ._registration import (
     AdmittedProject,
@@ -10,8 +11,10 @@ from ._registration import (
 )
 from ._types import Scope
 
+_RECORD_CONFIG = ConfigDict(strict=True, extra="forbid")
 
-@dataclass(frozen=True, slots=True)
+
+@dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
 class ProjectBinding:
     scope: Scope
     anechoic_folder: str
@@ -24,14 +27,19 @@ class ProjectBinding:
     project_declaration: str | None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
 class StartExpectation:
     project: ProjectBinding
     attempt_id: str
     foreground_generation: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
+class AtomicStartExpectation(StartExpectation):
+    projection: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
 class RemovalEvidence:
     project: ProjectBinding
     registered_by: str
@@ -58,24 +66,43 @@ class LoaderEndpoints:
     """C211 keeps its admission roster independently of the IPC requests."""
 
     def __init__(
-        self, admitted: tuple[AdmittedProject, ...], registrations: ProjectRegistrations
+        self,
+        admitted: tuple[AdmittedProject, ...],
+        registrations: ProjectRegistrations,
     ) -> None:
         self._projects = {project.folder: project for project in admitted}
-        if (
-            len(self._projects) != len(admitted)
-            or len({project.admission.scope for project in admitted}) != len(admitted)
-        ):
+        if len(self._projects) != len(admitted) or len(
+            {project.admission.scope for project in admitted}
+        ) != len(admitted):
             raise ValueError("Duplicate Project in the admitted C211 roster")
         self._registrations = registrations
 
-    def _project(self, folder: str, binding: ProjectBinding) -> AdmittedProject:
+    def _project(
+        self, folder: str, binding: ProjectBinding
+    ) -> AdmittedProject:
         project = self._projects.get(folder)
         if project is None or project_binding(project) != binding:
-            raise ValueError("Loader call does not match the admitted Project binding")
+            raise ValueError(
+                "Loader call does not match the admitted Project binding"
+            )
         return project
 
-    def start_loaders(self, folder: str, expected: StartExpectation) -> ForegroundStart:
+    def start_loaders(
+        self, folder: str, expected: StartExpectation
+    ) -> ForegroundStart:
         project = self._project(folder, expected.project)
+        admitted_projection = (
+            None if project.projection is None else project.projection.identity
+        )
+        projection = (
+            expected.projection
+            if isinstance(expected, AtomicStartExpectation)
+            else None
+        )
+        if projection != admitted_projection:
+            raise ValueError(
+                "Loader start does not match the admitted C217 program"
+            )
         return self._registrations.start(
             project, expected.attempt_id, expected.foreground_generation
         )
@@ -99,5 +126,7 @@ class LoaderEndpoints:
             or retained.project is not project
             or retained.attempt_id != request.registered_by
         ):
-            raise ValueError("Loader stop does not match the retained registration")
+            raise ValueError(
+                "Loader stop does not match the retained registration"
+            )
         return self._registrations.remove(retained, request.invocation_id)

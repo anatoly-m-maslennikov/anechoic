@@ -44,7 +44,11 @@ def builder_stores(owner):
     scope, adapter = owner.admission.scope, owner._adapter
     return CanonStores(
         open_store(
-            scope, adapter, "C213", "build_model", model_build__shared.ModelStore
+            scope,
+            adapter,
+            "C213",
+            "build_model",
+            model_build__shared.ModelStore,
         ),
         open_store(scope, adapter, "C214", "compileStructure", StructureStore),
         architecture_store(scope, adapter),

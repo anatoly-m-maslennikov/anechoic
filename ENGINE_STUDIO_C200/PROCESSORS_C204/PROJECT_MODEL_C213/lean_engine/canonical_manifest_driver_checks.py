@@ -34,36 +34,39 @@ def require_failure(expected_phase, compile_manifest):
         )
 
 
+def _compile_isolated(name, command, scratch, sources, env):
+    path = Path(f"{name}.lean")
+    destination = scratch / "isolated" / path.with_suffix(".olean")
+    receipt = destination.with_suffix(".outcome.json")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        [
+            *command,
+            "--run",
+            sources / "run_canonical_manifest.lean",
+            name,
+            sources / path,
+            destination,
+            receipt,
+        ],
+        cwd=sources,
+        env=env,
+        check=True,
+    )
+    assert result.returncode == 0
+    try:
+        return json.loads(receipt.read_text())["status"]
+    except (OSError, ValueError, KeyError) as error:
+        raise AssertionError(
+            "isolated compiler omitted its outcome"
+        ) from error
+
+
 def check_driver(command, scratch):
     sources = scratch / "sources"
     sources.mkdir(parents=True)
     env = dict(os.environ, LEAN_PATH=str(scratch))
     runner = _prepare_manifest_driver(command, scratch, sources, env)
-
-    def compile_isolated(name):
-        path = Path(f"{name}.lean")
-        destination = scratch / "isolated" / path.with_suffix(".olean")
-        receipt = destination.with_suffix(".outcome.json")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run(
-            [
-                *command,
-                "--run",
-                sources / "run_canonical_manifest.lean",
-                name,
-                sources / path,
-                destination,
-                receipt,
-            ],
-            cwd=sources,
-            env=env,
-            check=True,
-        )
-        assert result.returncode == 0
-        try:
-            return json.loads(receipt.read_text())["status"]
-        except (OSError, ValueError, KeyError) as error:
-            raise AssertionError("isolated compiler omitted its outcome") from error
 
     def debug_entries():
         try:
@@ -71,14 +74,18 @@ def check_driver(command, scratch):
                 (scratch / "manifest-batch.result.json").read_text()
             )["debug"]
         except (OSError, ValueError, KeyError) as error:
-            raise AssertionError("batch compiler omitted debug evidence") from error
+            raise AssertionError(
+                "batch compiler omitted debug evidence"
+            ) from error
 
     def child_receipt(debug):
         try:
             path = Path(debug[0]["diagnostic_receipt"])
             receipt = json.loads(path.read_text())
         except (OSError, ValueError, KeyError) as error:
-            raise AssertionError("batch compiler omitted its child receipt") from error
+            raise AssertionError(
+                "batch compiler omitted its child receipt"
+            ) from error
         assert path.is_relative_to(scratch)
         return receipt
 
@@ -112,17 +119,27 @@ def check_driver(command, scratch):
     assert "Type mismatch" in diagnostic(
         "BadType", 'def bad : Nat := "invalid"\n'
     )
-    assert compile_isolated("Good") == "compiled"
-    assert compile_isolated("BadType") == "declaration_rejected"
+    assert (
+        _compile_isolated("Good", command, scratch, sources, env) == "compiled"
+    )
+    assert (
+        _compile_isolated("BadType", command, scratch, sources, env)
+        == "declaration_rejected"
+    )
     bad_type_debug = debug_entries()
     assert len(bad_type_debug) == 1
-    assert bad_type_debug[0] | {"original_diagnostic": None, "diagnostic_receipt": None} == {
+    assert bad_type_debug[0] | {
+        "original_diagnostic": None,
+        "diagnostic_receipt": None,
+    } == {
         "source": "BadType.lean",
         "module": "BadType",
         "phase": "manifest_rejected",
         "original_diagnostic": None,
         "diagnostic_receipt": None,
-        "dependencies": _manifest_dependencies("BadType", Path("BadType.lean"), []),
+        "dependencies": _manifest_dependencies(
+            "BadType", Path("BadType.lean"), []
+        ),
     }
     assert "Type mismatch" in bad_type_debug[0]["original_diagnostic"]
     marker = sources / "elaboration-marker"
@@ -131,20 +148,16 @@ def check_driver(command, scratch):
         "import Lean\n"
         "run_cmd do\n"
         f'  let path : System.FilePath := "{marker.as_posix()}"\n'
-        "  let prior ← if ← path.pathExists then IO.FS.readFile path else pure \"\"\n"
-        "  IO.FS.writeFile path (prior ++ \"x\")\n"
+        '  let prior ← if ← path.pathExists then IO.FS.readFile path else pure ""\n'
+        '  IO.FS.writeFile path (prior ++ "x")\n'
         'def marker_bad : Nat := "invalid"\n',
     )
     assert marker.read_text() == "x"
     marker_debug = debug_entries()
     assert marker_debug[0]["phase"] == "manifest_rejected"
     assert child_receipt(marker_debug)["status"] == "declaration_rejected"
-    assert "unexpected end of input" in diagnostic(
-        "BadHeader", "import\n"
-    )
-    assert "unused" in diagnostic(
-        "BadLint", "def bad (unused : Nat) := 1\n"
-    )
+    assert "unexpected end of input" in diagnostic("BadHeader", "import\n")
+    assert "unused" in diagnostic("BadLint", "def bad (unused : Nat) := 1\n")
     require_failure("read_source", lambda: compile_manifest("Missing", None))
     missing_debug = debug_entries()
     assert missing_debug[0]["phase"] == "read_source"
@@ -168,13 +181,21 @@ def check_driver(command, scratch):
     child.write_text("def main : IO UInt32 := pure 1\n")
     require_failure("run_compiler", lambda: compile_manifest("Exit", None))
     child.write_text("def main : IO Unit := pure ()\n")
-    require_failure("read_outcome", lambda: compile_manifest("NoOutcome", None))
+    require_failure(
+        "read_outcome", lambda: compile_manifest("NoOutcome", None)
+    )
     assert not list((scratch / "fast-failure-diagnostics").rglob("*.olean"))
-    foundation = _manifest_dependencies("MissingFoundation", Path("Foundation.lean"), [])
+    foundation = _manifest_dependencies(
+        "MissingFoundation", Path("Foundation.lean"), []
+    )
     accepted, skipped, stopped = _compile_manifest_batch(
         command, runner, scratch, sources, env, [foundation], []
     )
-    assert not accepted and not skipped and stopped["phase"] == "load_effective_model"
+    assert (
+        not accepted
+        and not skipped
+        and stopped["phase"] == "load_effective_model"
+    )
     foundation_debug = debug_entries()
     assert foundation_debug == [
         {
@@ -281,10 +302,17 @@ def check_schedule(command, scratch, missing_source):
                     (scratch / "manifest-batch.result.json").read_text()
                 )["debug"]
             except (OSError, ValueError, KeyError) as error:
-                raise AssertionError("batch compiler omitted admission debug evidence") from error
-            collision = next(item for item in debug if item["module"] == conflict)
+                raise AssertionError(
+                    "batch compiler omitted admission debug evidence"
+                ) from error
+            collision = next(
+                item for item in debug if item["module"] == conflict
+            )
             assert collision["phase"] == "manifest_rejected"
-            assert "environment already contains 'independent'" in collision["original_diagnostic"]
+            assert (
+                "environment already contains 'independent'"
+                in collision["original_diagnostic"]
+            )
     assert "Type mismatch" in warnings.getvalue()
 
 
@@ -378,8 +406,12 @@ def check_complete_export_roster():
         except ValueError as error:
             assert diagnostic in str(error), error
         else:
-            raise AssertionError(f"Expected incomplete roster to fail: {diagnostic}")
-    print("PASS Canonical Model publication requires the complete Active roster")
+            raise AssertionError(
+                f"Expected incomplete roster to fail: {diagnostic}"
+            )
+    print(
+        "PASS Canonical Model publication requires the complete Active roster"
+    )
 
 
 def main():

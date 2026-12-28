@@ -2,11 +2,12 @@
 
 import json
 import os
-from dataclasses import dataclass as record
 from dataclasses import field
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 from threading import RLock
+from typing import Never
 from uuid import uuid4
 
 from pydantic import ConfigDict, InstanceOf
@@ -34,11 +35,14 @@ from ..PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relat
     ImageBasis,
     ProjectionJob,
     PublishedLayout,
+    prepare_packaged_atomic_projection,
     verify_retained_projection_layout,
 )
 from ..PROCESSORS_C204.PROJECT_STRUCTURE_C214.regular_structure import (
+    StructureCommit,
     StructureStore,
     publish_structure,
+    settle_retained_structure,
 )
 from ..SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
     Scope,
@@ -56,14 +60,13 @@ from ._project_database_intake import (
     admit_project_database,
     prepare_fresh_database_directory,
 )
+from ._project_startup_basis import (
+    ProjectDatabaseSetup,
+    ProjectionStartup,
+    StartupUncertain,
+)
 from ._retained_database_basis import RetainedOwner, verify_retained_basis
 from ._staging_binding import canonical_directory, verify_project_declaration
-from .foreground_projection import (
-    ForegroundStart,
-    ProjectionStartup,
-    _ProjectingContext,
-)
-from .live_project_owner import StartupUncertain
 from .project_discovery import ProjectSelection
 from .startup_grants import (
     OwnerGrants,
@@ -85,11 +88,15 @@ def _admit_database_intakes(selections, run_dir):
         verify_project_declaration(
             selected.root, selected.control, selected.declaration
         )
-    intakes = tuple(admit_project_database(selected.root) for selected in selections)
-    pins = [i.expected_file_identity for i in intakes if i.branch == "existing"]
-    if len({i.target for i in intakes}) != len(selections) or len(set(pins)) != len(
-        pins
-    ):
+    intakes = tuple(
+        admit_project_database(selected.root) for selected in selections
+    )
+    pins = [
+        i.expected_file_identity for i in intakes if i.branch == "existing"
+    ]
+    if len({i.target for i in intakes}) != len(selections) or len(
+        set(pins)
+    ) != len(pins):
         raise ValueError("Enabled Projects require distinct database files")
     if any(run_dir.is_relative_to(i.target.parent) for i in intakes):
         raise ValueError(
@@ -129,20 +136,71 @@ def open_schema(adapter_for, issued: OwnerGrants, catalog, invocation):
     return adapter, writer
 
 
-class PackagedProject(_ProjectingContext[BoundProjectAdmission]):
+def _prepare_atomic_loader_row(owner, catalog, invocation, *, fresh):
+    config = owner._projection
+    adapter = owner._adapter(config.read_open)
+    reader = adapter.open_read(f"{invocation}/open-ro")
+    install = None
+    if fresh:
+        writer_adapter = owner._adapter(config.write_open)
+        writer = writer_adapter.open_write(f"{invocation}/open-rw")
+        install = (writer_adapter, writer, config.publish)
+    projection = prepare_packaged_atomic_projection(
+        config.image,
+        catalog,
+        adapter=adapter,
+        reader=reader,
+        context=config.read,
+        invocation=invocation,
+        declaration=str(owner._selection.declaration),
+        install_layout=install,
+    )
+    return project_launch_row(
+        owner._selection, owner.admission, projection=projection
+    )
+
+
+def _bind_project_ports(owner, ready_owner, author, query, invocation):
+    native = owner._adapter(author.opening)
+    author_handle = native.open_read(f"{invocation}/C218")
+    basis = DecisionBasis(
+        ready_owner,
+        native,
+        author_handle,
+        author.statements[0],
+        ready_owner.committed_model_image,
+    )
+    basis.verify()
+    lifecycle = DecisionFiles(owner._selection, basis)
+    if query is None:
+        raise RuntimeError("Expected the packaged query reader grant")
+    query_adapter = owner._adapter(query.opening)
+    query_handle = query_adapter.open_read(f"{invocation}/C221")
+    (read_query,) = query.statements
+    query_reader = BoundReadAdapter(query_adapter, query_handle, read_query)
+    return ProjectToolPorts(
+        lifecycle, QueryPort(ready_owner, query_reader.read)
+    )
+
+
+class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
     def __init__(
         self,
         admission,
         projection,
         selected,
         structure,
+        projector,
         grants,
         query,
         require_database,
     ):
-        super().__init__(admission, projection)
+        projection.verify(admission)
+        super().__init__(admission)
+        self._projection = projection
         self._selection = selected
         self._structure = structure
+        self._projector = projector
         self._tool_grants = grants
         self._query_grants = query
         self._require_database = require_database
@@ -150,35 +208,61 @@ class PackagedProject(_ProjectingContext[BoundProjectAdmission]):
     def _alive(self):
         self._require_database()
 
-    def _start_database(self):
-        self._alive()
+    @property
+    def readiness(self) -> None:
+        """Only the resident owner can report Ready after staging settles."""
+        return None
+
+    def stop(self) -> None:
+        with self._lifecycle:
+            self._stopped = True
 
     def prepare_resident_loader(self) -> tuple[dict[str, object], None]:
         """Settle fresh schema and Model before the external loader opens a writer."""
         with self._lifecycle:
-            if self._started or self._stopped:
-                raise RuntimeError("This admitted Project already attempted startup")
-            self._started = True
-            self.admission.verify()
+            self._prepare_resident_database()
+            return project_launch_row(self._selection, self.admission), None
+
+    def _prepare_resident_database(self):
+        if self._started or self._stopped:
+            raise RuntimeError(
+                "This admitted Project already attempted startup"
+            )
+        self._started = True
+        self.admission.verify()
+        try:
+            self._alive()
+            self._prepare_database_for_loader("fresh")
+        except DatabaseOutcomeUnknown as error:
+            self.uncertain = True
+            raise StartupUncertain(
+                "C202 startup outcome unknown; no replay"
+            ) from error
+
+    def prepare_atomic_loader(self):
+        with self._lifecycle:
+            self._prepare_resident_database()
             try:
-                self._start_database()
-                self._prepare_database_for_loader("fresh")
+                return _prepare_atomic_loader_row(
+                    self,
+                    self._projector,
+                    f"cold-{self.admission.scope.instance_id}",
+                    fresh=True,
+                )
             except DatabaseOutcomeUnknown as error:
                 self.uncertain = True
                 raise StartupUncertain(
-                    "C202 startup outcome unknown; no replay"
+                    "C217 layout outcome unknown; no replay"
                 ) from error
-            return project_launch_row(self._selection, self.admission), None
 
-    def start_selected(self) -> ForegroundStart:
-        return self.start_with_projection("fresh", "startup", "g1")
-
-    def bind_lifecycle(self):
-        return self._bind_fresh_tools(self)
+    def bind_atomic_tools(self, ready_owner):
+        return self._bind_fresh_tools(ready_owner)
 
     def _bind_fresh_tools(self, ready_owner):
         if ready_owner.admission is not self.admission:
-            raise ValueError("Tool binding does not match the admitted Project")
+            raise ValueError(
+                "Tool binding does not match the admitted Project"
+            )
         if self._structure is None or self._tool_grants is None:
             return None
         with ready_owner._lifecycle:
@@ -202,11 +286,13 @@ class PackagedProject(_ProjectingContext[BoundProjectAdmission]):
                 writer,
                 require_batch(write.statements[1]),
             )
-            receipt = publish_structure(store, invocation, publication.job.model_basis)
+            receipt = publish_structure(
+                store, invocation, publication.model_basis
+            )
             if (
                 receipt.writer != writer
                 or receipt.server_instance != self.admission.server_instance
-                or receipt.model_basis != publication.job.model_basis
+                or receipt.model_basis != publication.model_basis
                 or not receipt.structure_basis
                 or receipt.transaction != f"{invocation}/structure"
                 or not receipt.commit_id
@@ -215,45 +301,34 @@ class PackagedProject(_ProjectingContext[BoundProjectAdmission]):
                 raise RuntimeError(
                     "Expected a C214 commit for the held foreground publication"
                 )
-            native = self._adapter(author.opening)
-            author_handle = native.open_read(f"{invocation}/C218")
-            basis = DecisionBasis(
-                ready_owner,
-                native,
-                author_handle,
-                author.statements[0],
-                ready_owner.committed_model_image,
+            return _bind_project_ports(
+                self, ready_owner, author, self._query_grants, invocation
             )
-            basis.verify()
-            lifecycle = DecisionFiles(self._selection, basis)
-            query = self._query_grants
-            if query is None:
-                raise RuntimeError("Expected the packaged query reader grant")
-            query_adapter = self._adapter(query.opening)
-            query_handle = query_adapter.open_read(f"{invocation}/C221")
-            (read_query,) = query.statements
-            query_reader = BoundReadAdapter(query_adapter, query_handle, read_query)
-
-            return ProjectToolPorts(lifecycle, QueryPort(ready_owner, query_reader.read))
 
 
-@record(frozen=True, slots=True)
+@dataclass(
+    frozen=True, slots=True, config=ConfigDict(strict=True, extra="forbid")
+)
 class _RetainedAdmission:
     project_root: Path
     control_root: Path
     project_declaration: Path
     database_path: Path
-    scope: Scope
+    scope: InstanceOf[Scope]
     socket_path: Path
     server_instance: str
 
 
-@record(frozen=True, slots=True)
+@dataclass(
+    frozen=True,
+    slots=True,
+    config=ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True),
+)
 class _ResidentRetainedAdmission(_RetainedAdmission):
     c209_bearer: str = field(repr=False)
-    writer: AdmissionContext
-    statement: AdmissionContext
-    batch: BatchAdmissionContext
+    writer: InstanceOf[AdmissionContext]
+    statement: InstanceOf[AdmissionContext]
+    batch: InstanceOf[BatchAdmissionContext]
 
 
 class RetainedStartupUnavailable(RuntimeError):
@@ -274,7 +349,7 @@ class _RetainedProject:
     def readiness(self):
         return None
 
-    def start_selected(self) -> ForegroundStart:
+    def start_selected(self) -> Never:
         with self._lifecycle:
             self._verify_once()
             raise RetainedStartupUnavailable(
@@ -302,8 +377,12 @@ class _ResidentRetainedProject(_RetainedProject):
         self,
         admission: _ResidentRetainedAdmission,
         verify,
+        verify_fixed,
         selected,
         projection,
+        projector,
+        lifecycle,
+        query,
         adapter_for,
         alive,
     ):
@@ -311,10 +390,16 @@ class _ResidentRetainedProject(_RetainedProject):
         projection.verify(admission)
         self._selection = selected
         self._projection = projection
+        self._projector = projector
+        self._verify_fixed = verify_fixed
+        self._tool_grants = lifecycle
+        self._query_grants = query
         self._adapter = adapter_for
         self._alive = alive
 
-    def prepare_resident_loader(self) -> tuple[dict[str, object], PublishedLayout]:
+    def prepare_resident_loader(
+        self,
+    ) -> tuple[dict[str, object], PublishedLayout]:
         with self._lifecycle:
             layout = self._verify_once()
             if not isinstance(layout, PublishedLayout):
@@ -322,6 +407,85 @@ class _ResidentRetainedProject(_RetainedProject):
                     "Resident retained startup needs a verified C217 layout"
                 )
             return project_launch_row(self._selection, self.admission), layout
+
+    def prepare_atomic_loader(self):
+        with self._lifecycle:
+            if self._started or self._stopped:
+                raise RuntimeError("Retained Project preflight is single-use")
+            self._started = True
+            self._verify_fixed(include_structure=True)
+            return _prepare_atomic_loader_row(
+                self,
+                self._projector,
+                f"retained-{self.admission.scope.instance_id}",
+                fresh=False,
+            )
+
+    def bind_atomic_tools(self, ready_owner):
+        if (
+            ready_owner.admission is not self.admission
+            or self._tool_grants is None
+        ):
+            raise ValueError(
+                "Retained tool binding requires the admitted Project and C214/C218 grants"
+            )
+        with ready_owner._lifecycle:
+            publication = ready_owner.readiness
+            if publication is None:
+                raise RuntimeError(
+                    "Retained tools require the confirmed foreground publication"
+                )
+            invocation = f"{uuid4().hex}/retained-C214"
+            write, read, author = self._tool_grants
+            adapter = self._adapter(read.opening)
+            reader = adapter.open_read(f"{invocation}/read")
+            (read_context,) = read.statements
+            store = None
+
+            def open_writer():
+                nonlocal store
+                writer_adapter = self._adapter(write.opening)
+                writer = writer_adapter.open_write(f"{invocation}/write")
+                (publish,) = write.statements
+                store = StructureStore(
+                    reader_adapter=adapter,
+                    reader=reader,
+                    read=read_context,
+                    writer_adapter=writer_adapter,
+                    writer=writer,
+                    publish=require_batch(publish),
+                )
+                return store
+
+            bound = settle_retained_structure(
+                adapter,
+                reader,
+                read_context,
+                invocation,
+                publication.model_basis,
+                open_writer,
+            )
+            if (
+                bound.model_basis != publication.model_basis
+                or not bound.structure_basis
+                or ready_owner.readiness != publication
+            ):
+                raise RuntimeError(
+                    "C214 retained Structure does not match the held publication"
+                )
+            if isinstance(bound, StructureCommit) and (
+                store is None
+                or bound.writer != store.writer
+                or bound.server_instance != self.admission.server_instance
+                or bound.transaction != f"{invocation}/structure"
+                or not bound.commit_id
+            ):
+                raise RuntimeError(
+                    "Expected one confirmed C214 commit for changed retained Structure"
+                )
+            return _bind_project_ports(
+                self, ready_owner, author, self._query_grants, invocation
+            )
 
 
 @dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
@@ -333,11 +497,20 @@ class InstalledStartup:
     model: InstanceOf[OwnerCatalog]
     structure: InstanceOf[OwnerCatalog] | None = None
 
-    def bootstrap(self, adapter_for, issued: OwnerGrants, invocation, verified):
+    def bootstrap(
+        self, adapter_for, issued: OwnerGrants, invocation, verified
+    ):
         verified.recheck(self.image)
+        model = self.image.model.read_bytes()
+        if sha256(model).hexdigest() != verified.basis:
+            raise ValueError("Installed Model bytes changed before bootstrap")
         templates = verified.document["templates"]
-        if not templates or len({row["id"] for row in templates}) != len(templates):
-            raise ValueError("Expected a nonempty, unique installed Template catalog")
+        if not templates or len({row["id"] for row in templates}) != len(
+            templates
+        ):
+            raise ValueError(
+                "Expected a nonempty, unique installed Template catalog"
+            )
         adapter, writer = open_schema(
             adapter_for, issued, self.model, f"{invocation}/C213"
         )
@@ -346,7 +519,7 @@ class InstalledStartup:
                 "INSERT INTO canon.mrt_model (basis, model) VALUES (?, ?::JSON)",
                 [
                     verified.basis,
-                    json.dumps(verified.document, ensure_ascii=False),
+                    model.decode("utf-8"),
                 ],
             )
         ]
@@ -386,12 +559,14 @@ class InstalledStartup:
     ):
         """Admit fixed paths; only the isolated resident caller requests retained RW."""
         if not selections:
-            raise ValueError("Packaged Studio requires at least one enabled Project")
+            raise ValueError(
+                "Packaged Studio requires at least one enabled Project"
+            )
         if not self.binary.is_absolute() or not self.binary.is_file():
             raise ValueError("Expected an installed C202 binary")
-        if len({(s.root, s.control, s.declaration) for s in selections}) != len(
-            selections
-        ):
+        if len(
+            {(s.root, s.control, s.declaration) for s in selections}
+        ) != len(selections):
             raise ValueError(
                 "Enabled Projects require distinct exact Project selections"
             )
@@ -404,12 +579,18 @@ class InstalledStartup:
         for selected, intake in zip(selections, intakes, strict=True):
             scope = Scope(selected.prefix, "studio", str(uuid4()))
             if intake.branch == "existing":
-                bindings.append(_RetainedProjectBinding(intake, scope))
+                bindings.append(
+                    _RetainedProjectBinding(
+                        intake, scope, lifecycle=self.structure is not None
+                    )
+                )
             else:
                 prepare_fresh_database_directory(intake)
                 bindings.append(
                     _FreshProjectBinding(
-                        intake.target, scope, lifecycle=self.structure is not None
+                        intake.target,
+                        scope,
+                        lifecycle=self.structure is not None,
                     )
                 )
         config, grants = _plan_shared_startup_grants(
@@ -418,9 +599,9 @@ class InstalledStartup:
         grant_file = run_dir / "c202-grants.json"
         instance = config["server_instance"]
         database = SharedC202(self.binary, socket, grant_file, instance)
-        if len({b.scope.instance_id for b in bindings}) != len(selections) or len(
-            {g.storage_id for g in grants}
-        ) != len(selections):
+        if len({b.scope.instance_id for b in bindings}) != len(
+            selections
+        ) or len({g.storage_id for g in grants}) != len(selections):
             raise ValueError(
                 "Enabled Projects require distinct exact database and instance bindings"
             )
@@ -444,7 +625,14 @@ class InstalledStartup:
         return owners, database.running()
 
     def _bind(
-        self, selected, binding, issued, config, socket, verified, require_database
+        self,
+        selected,
+        binding,
+        issued,
+        config,
+        socket,
+        verified,
+        require_database,
     ):
         if isinstance(binding, _RetainedProjectBinding) and isinstance(
             issued, _RetainedProjectGrants
@@ -461,7 +649,9 @@ class InstalledStartup:
         if not isinstance(binding, _FreshProjectBinding) or not isinstance(
             issued, _ProjectGrants
         ):
-            raise TypeError("Project startup grants do not match the admitted branch")
+            raise TypeError(
+                "Project startup grants do not match the admitted branch"
+            )
         setup = require_batch(issued.loader.statements[0])
         statement = issued.loader.statements[1]
         batch = require_batch(issued.loader.statements[2])
@@ -518,6 +708,7 @@ class InstalledStartup:
             projection,
             selected,
             self.structure,
+            self.projector,
             issued.lifecycle,
             issued.query,
             require_database,
@@ -561,27 +752,52 @@ class InstalledStartup:
 
         read_adapter_for = adapters()
 
-        def preflight():
+        def verify_fixed(*, include_structure=False):
             require_database()
             verified.recheck(self.image)
             invocation = f"retained-{uuid4().hex}"
+            checked_structure = None
+            if include_structure:
+                if (
+                    self.structure is None
+                    or issued.resident is None
+                    or issued.resident.lifecycle is None
+                ):
+                    raise ValueError(
+                        "Retained atomic tools require the installed C214 catalog and reader"
+                    )
+                checked_structure = RetainedOwner(
+                    self.structure,
+                    self.structure.basis,
+                    issued.resident.lifecycle[1],
+                )
             read = verify_retained_basis(
                 read_adapter_for,
                 invocation,
                 verified,
-                loader=RetainedOwner(self.loader, self.loader.basis, issued.loader),
+                loader=RetainedOwner(
+                    self.loader, self.loader.basis, issued.loader
+                ),
                 projection=RetainedOwner(
                     self.projector, self.projector.basis, issued.projection
                 ),
-                model=RetainedOwner(self.model, self.model.basis, issued.model),
+                model=RetainedOwner(
+                    self.model, self.model.basis, issued.model
+                ),
+                structure=checked_structure,
             )
+            return read, invocation
+
+        def preflight():
+            """Verify retained layout with the required Project Declaration."""
+            read, invocation = verify_fixed()
             layout = verify_retained_projection_layout(
                 read,
                 invocation,
                 self.image,
                 self.projector,
                 self.projector.basis,
-                project_config=True,  # Packaged admission requires a Project Declaration.
+                project_config=True,
             )
             verified.recheck(self.image)
             require_database()
@@ -589,7 +805,9 @@ class InstalledStartup:
 
         resident = issued.resident
         if resident is None:
-            return _RetainedProject(_RetainedAdmission(*admission_fields), preflight)
+            return _RetainedProject(
+                _RetainedAdmission(*admission_fields), preflight
+            )
         statement, batch = resident.loader_write.statements
         (publish,) = resident.projection_write.statements
         admission = _ResidentRetainedAdmission(
@@ -601,7 +819,10 @@ class InstalledStartup:
         )
         projection = ProjectionStartup(
             ProjectionJob(
-                "foreground", "declared-project", "packaged-studio", verified.basis
+                "foreground",
+                "declared-project",
+                "packaged-studio",
+                verified.basis,
             ),
             self.image,
             issued.projection.opening,
@@ -613,8 +834,12 @@ class InstalledStartup:
         return _ResidentRetainedProject(
             admission,
             preflight,
+            verify_fixed,
             selected,
             projection,
+            self.projector,
+            resident.lifecycle,
+            resident.query,
             adapters("execute_query_batch"),
             require_database,
         )

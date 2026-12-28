@@ -5,8 +5,10 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock
 
-from .ATOM_FILE_WRITER.project_mount_grant import ProjectWriteDenied
-from .ATOM_FILE_WRITER.transaction import TRANSACTION
+from .ATOM_FILE_WRITER.atom_file_writer__shared import (
+    TRANSACTION,
+    ProjectWriteDenied,
+)
 from .decision_files__shared import Writer, WriteScope
 from .write_preflight import ExactCreate, WritePreflight
 

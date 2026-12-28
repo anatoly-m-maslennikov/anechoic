@@ -8,9 +8,12 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
+
+from pydantic import ConfigDict
+from pydantic.dataclasses import dataclass
 
 from .project_discovery import ProjectSelection
 
@@ -35,16 +38,43 @@ class LoaderStartupError(RuntimeError):
     """The single C211 launch has not returned matching startup evidence."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(
+    frozen=True,
+    slots=True,
+    config=ConfigDict(
+        strict=True, extra="forbid", arbitrary_types_allowed=True
+    ),
+)
 class LoaderChild:
     address: Path
     process: subprocess.Popen[bytes]
     writer_ids: tuple[str, ...]
 
 
+class _ProjectionGrant(Protocol):
+    @property
+    def project(self) -> str: ...
+    @property
+    def runtime(self) -> str: ...
+    @property
+    def instance_id(self) -> str: ...
+    @property
+    def database(self) -> str: ...
+    @property
+    def storage_id(self) -> str: ...
+    @property
+    def server_instance(self) -> str: ...
+    @property
+    def declaration(self) -> str: ...
+
+    def loader_grant(self) -> dict[str, object]: ...
+
+
 def project_launch_row(
     selection: ProjectSelection,
     admission: BoundProjectAdmission | _ResidentRetainedAdmission,
+    *,
+    projection: _ProjectionGrant | None = None,
 ) -> dict[str, object]:
     """Serialize already-issued startup inputs, not a Project or grant selector."""
     if (selection.root, selection.control, selection.declaration) != (
@@ -52,8 +82,10 @@ def project_launch_row(
         admission.control_root,
         admission.project_declaration,
     ):
-        raise ValueError("Loader launch Project differs from startup admission")
-    return {
+        raise ValueError(
+            "Loader launch Project differs from startup admission"
+        )
+    row: dict[str, object] = {
         "folder": str(selection.control),
         "manifest": selection.manifest_sha256,
         "roots": [str(selection.control)],
@@ -63,9 +95,37 @@ def project_launch_row(
         "batch": asdict(admission.batch),
         "credential": {
             "token": admission.c209_bearer,
-            "operations": ["open_database", "execute_query", "execute_query_batch"],
+            "operations": [
+                "open_database",
+                "execute_query",
+                "execute_query_batch",
+            ],
         },
     }
+    if projection is not None:
+        scope = admission.scope
+        if (
+            projection.project,
+            projection.runtime,
+            projection.instance_id,
+            projection.database,
+            projection.storage_id,
+            projection.server_instance,
+            projection.declaration,
+        ) != (
+            scope.project,
+            scope.runtime,
+            scope.instance_id,
+            admission.writer.database,
+            admission.writer.storage_id,
+            admission.server_instance,
+            str(selection.declaration),
+        ):
+            raise ValueError(
+                "C217 projection differs from the admitted C211 launch Project"
+            )
+        row["projection"] = projection.loader_grant()
+    return row
 
 
 def _writer_id(writer, opening, invocation) -> str:
@@ -109,10 +169,16 @@ def verify_startup_receipt(roster, receipt) -> tuple[str, ...]:
     writers = receipt["writers"]
     projects = roster["projects"]
     if not isinstance(writers, list) or len(writers) != len(projects):
-        raise LoaderStartupError("C211 writer startup roster does not match admission")
+        raise LoaderStartupError(
+            "C211 writer startup roster does not match admission"
+        )
     ids = tuple(
-        _writer_id(writer, project["opening"], f"{roster['launch_id']}/writer/{index}")
-        for index, (writer, project) in enumerate(zip(writers, projects, strict=True))
+        _writer_id(
+            writer, project["opening"], f"{roster['launch_id']}/writer/{index}"
+        )
+        for index, (writer, project) in enumerate(
+            zip(writers, projects, strict=True)
+        )
     )
     if len(ids) != len(set(ids)):
         raise LoaderStartupError(
@@ -133,11 +199,15 @@ def _startup_exchange(child: subprocess.Popen[bytes], payload: bytes):
             "C211 did not complete its private startup exchange"
         ) from error
     if not line.endswith(b"\n"):
-        raise LoaderStartupError("C211 did not return a complete startup receipt")
+        raise LoaderStartupError(
+            "C211 did not return a complete startup receipt"
+        )
     try:
         return json.loads(line.decode("utf-8"))
     except (ValueError, UnicodeError) as error:
-        raise LoaderStartupError("C211 returned a malformed startup receipt") from error
+        raise LoaderStartupError(
+            "C211 returned a malformed startup receipt"
+        ) from error
 
 
 @contextmanager

@@ -25,7 +25,9 @@ class ResidentLoader:
     arguments for admission, issue grants, or reconstruct a C209 connection.
     """
 
-    def __init__(self, watcher_id: str, admitted: tuple[AdmittedProject, ...]) -> None:
+    def __init__(
+        self, watcher_id: str, admitted: tuple[AdmittedProject, ...]
+    ) -> None:
         self._watcher_id = watcher_id
         self._admitted = admitted
         self._shutdown = Event()
@@ -45,24 +47,15 @@ class ResidentLoader:
         """Confirm the validated owner and listener before dispatching any call.
 
         Run registration calls and watcher drains in the same owner loop.
+        The idle accept timeout wakes the loop for watcher work; it is not a
+        call deadline.
         Shutdown is separate from EP39 and does not imply Project settlement.
         """
         with self._launch_lock:
             if self._started:
                 raise RuntimeError("C211 process startup is single-use")
             self._started = True
-        if environ is None:
-            environ = os.environ
-        raw_address = environ.get("ANECHOIC_C211_SOCKET", "")
-        if not _absolute(os.fsencode(raw_address)):
-            raise ValueError("ANECHOIC_C211_SOCKET must be an absolute socket path")
-        if not self._watcher_id.strip():
-            raise ValueError("Missing watcher identity")
-        for project in self._admitted:
-            project.verify()
-            _watch_paths(project.admission, self._watcher_id)
-        if len({project.server_instance for project in self._admitted}) > 1:
-            raise ValueError("C211 roster must belong to the same C202 server")
+        raw_address = self._validate_startup(environ)
         if self._shutdown.is_set():
             return
 
@@ -75,7 +68,6 @@ class ResidentLoader:
                 partial(dispatch, endpoints),
                 accepting=lambda: not self._shutdown.is_set(),
             ) as server:
-                # Idle accept wakes the owner loop for watcher work; it is not a call deadline.
                 server.timeout = 0.1
                 if self._shutdown.is_set():
                     return
@@ -85,7 +77,29 @@ class ResidentLoader:
                     if not self._shutdown.is_set():
                         for stage in registrations.drain():
                             outcome = stage.outcome
-                            if not isinstance(outcome, PipelineReply) or outcome.error is not None:
-                                _LOG.warning("C211 continuous staging did not confirm a commit")
+                            if (
+                                not isinstance(outcome, PipelineReply)
+                                or outcome.error is not None
+                            ):
+                                _LOG.warning(
+                                    "C211 continuous staging did not confirm a commit"
+                                )
         finally:
             watcher.close()
+
+    def _validate_startup(self, environ: Mapping[str, str] | None) -> str:
+        if environ is None:
+            environ = os.environ
+        raw_address = environ.get("ANECHOIC_C211_SOCKET", "")
+        if not _absolute(os.fsencode(raw_address)):
+            raise ValueError(
+                "ANECHOIC_C211_SOCKET must be an absolute socket path"
+            )
+        if not self._watcher_id.strip():
+            raise ValueError("Missing watcher identity")
+        for project in self._admitted:
+            project.verify()
+            _watch_paths(project.admission, self._watcher_id)
+        if len({project.server_instance for project in self._admitted}) > 1:
+            raise ValueError("C211 roster must belong to the same C202 server")
+        return raw_address

@@ -5,11 +5,20 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from native_projection_process import projection_binding
+from native_projection_process import projection_binding, wire_binding
 
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.project_staging_runtime import (
-    ProjectStagingBinding,
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._loader_replies import (
+    start_loaders,
+    stop_loaders,
+)
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.test_support.native_loader.native_loader__shared import (
+    resident_loader,
+)
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.test_support.project_staging_runtime__shared import (
     ProjectStagingRuntime,
+)
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.test_support.staging_binding.staging_binding__shared import (
+    ProjectStagingBinding,
 )
 from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     BatchAdmissionContext,
@@ -27,14 +36,20 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.ATOM_A
 )
 from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relations__shared import (
     ImageBasis,
+    IssuedStageWriter,
     ProjectionJob,
+    StagingSelection,
     publish_atoms_and_relations,
+    publish_atoms_and_relations_from_evidence,
 )
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213 import (
     model_build__shared,
 )
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_STRUCTURE_C214 import (
     regular_structure,
+)
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
+    StagingCommit,
 )
 
 ENDPOINT = """---
@@ -114,6 +129,19 @@ def extra_grants(scope):
     )
 
 
+def _place_chain_carriers(root, carriers, endpoint):
+    project = root / "project"
+    control = project / "atoms"
+    control.mkdir(parents=True)
+    declaration, studio = carriers
+    exact = project / declaration.name
+    exact.write_bytes(declaration.read_bytes())
+    (control / studio.name).write_bytes(studio.read_bytes())
+    endpoint_path = control / "AN-S-9001-SWE-DECLARED_PACKAGE--inspect.md"
+    endpoint_path.write_text(endpoint, encoding="utf-8")
+    return project, control, exact, endpoint_path
+
+
 @contextmanager
 def live_chain(
     root,
@@ -125,15 +153,9 @@ def live_chain(
     endpoint=ENDPOINT,
     watcher_factory=None,
 ):
-    project = root / "project"
-    control = project / "atoms"
-    control.mkdir(parents=True)
-    declaration, studio = carriers
-    exact = project / declaration.name
-    exact.write_bytes(declaration.read_bytes())
-    (control / studio.name).write_bytes(studio.read_bytes())
-    endpoint_path = control / "AN-S-9001-SWE-DECLARED_PACKAGE--inspect.md"
-    endpoint_path.write_text(endpoint, encoding="utf-8")
+    project, control, exact, endpoint_path = _place_chain_carriers(
+        root, carriers, endpoint
+    )
     loader = adapter(grants.writer)
     binding = ProjectStagingBinding(
         project,
@@ -145,15 +167,16 @@ def live_chain(
         grants.batch,
         project_declaration=exact,
     )
-    options = (
-        {}
+    owner = (
+        ProjectStagingRuntime(binding)
         if watcher_factory is None
-        else {"_watcher_factory": watcher_factory}
+        else ProjectStagingRuntime(binding, _watcher_factory=watcher_factory)
     )
-    owner = ProjectStagingRuntime(binding, **options)
     try:
         staged = owner.start("first", "g1").result
-        assert staged and not staged.format_issues, staged
+        assert (
+            isinstance(staged, StagingCommit) and not staged.format_issues
+        ), staged
         projection = projection_binding(
             root / "project.duckdb", (binding, staged), grants, adapter
         )
@@ -171,8 +194,48 @@ def live_chain(
 def stage_chain(
     root, scope, grants, adapter, carriers, image, endpoint=ENDPOINT
 ):
-    with live_chain(root, scope, grants, adapter, carriers, image, endpoint):
-        pass
+    _, control, exact, _ = _place_chain_carriers(root, carriers, endpoint)
+    database = root / "project.duckdb"
+    with resident_loader(
+        adapter, grants, control, declaration=exact, manifest="admitted"
+    ) as (child, binding):
+        (writer_id,) = child.writer_ids
+        first = start_loaders(child.address, binding, "first", "g1", writer_id)
+        assert first.registration is not None and first.stage is not None, (
+            first
+        )
+        committed, batch = first.stage["committed"], first.stage["batch"]
+        assert isinstance(committed, dict) and committed["format_issues"] == []
+        assert isinstance(batch, dict) and batch["covered_paths"] == [
+            str(control),
+            str(exact),
+        ]
+        projection = replace(
+            wire_binding(database, grants, adapter),
+            project_declaration=str(exact),
+        )
+        result = publish_atoms_and_relations_from_evidence(
+            projection,
+            ProjectionJob(
+                "first", "admitted", "image-1", image.verify().basis
+            ),
+            StagingSelection(
+                scope.project, scope.runtime, scope.instance_id, "first", "g1"
+            ),
+            image,
+            issued_writer=IssuedStageWriter(
+                writer_id,
+                database,
+                binding["storage_id"],
+                binding["server_instance"],
+            ),
+            database_commit=first.stage["database_commit"],
+            confirmed_effects=first.confirmed_effects,
+        )
+        assert result.result is not None, result
+        stopped = stop_loaders(child.address, binding, "first", "stop-first")
+        assert stopped.error is None and stopped.removal is not None, stopped
+    assert child.process.returncode == 0 and not child.address.exists()
 
 
 def open_store(scope, adapter, owner, operation, store_type):
@@ -214,7 +277,11 @@ def check(binary, image, carriers, blueprint):
         stage_chain(root, scope, grants, adapter, carriers, image)
         basis = image.verify().basis
         model = open_store(
-            scope, adapter, "C213", "build_model", model_build__shared.ModelStore
+            scope,
+            adapter,
+            "C213",
+            "build_model",
+            model_build__shared.ModelStore,
         )
         rebuilt = model_build__shared.publish_model(
             model, "first", basis, blueprint, image.lean

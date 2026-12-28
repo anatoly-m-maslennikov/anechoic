@@ -57,10 +57,10 @@ C209 on the shared C202 server. There is no database path or mode setting.
 Select one branch from the admitted lookup; a lookup error is not absence,
 and a failed open, create, or verification never selects the other branch.
 For an existing database, verify the retained schema and installed Model
-basis before that Project can reach Ready. The currently
-packaged grant-issuer, catalog closure, `ProjectingRuntime.start_with_projection`,
-and caller path remain fresh-only; this Draft requires no claim that packaged
-reopen support already exists.
+basis before that Project can reach Ready. The current packaged startup uses
+this retained branch; it does not depend on the historical direct staging
+and separate-publication diagnostic. Local native evidence is not a released
+OrbStack image qualification.
 
 Each admitted Project Runtime, not the Engine plan, owns its singular
 provision/open branch, retained-basis verification, build queue and Ready
@@ -93,8 +93,10 @@ Backend and one shared resident MCP, not one of either per Project. C209 and
 C210 remain import-only libraries, not launched services.
 
 Only the fresh Project Runtime branch coordinates fixed catalog installation
-through the shared Beta Schema Setup library, one declared owner per
-invocation, then installs the shipped Model/Templates. The existing branch
+through the shared Schema Setup library, one declared owner per invocation,
+then installs the shipped Model and Templates through Project Model's
+bootstrap port. Correlate its bootstrap with the separately settled C213
+schema receipt on the issued C213 writer, not a combined catalog receipt. The existing branch
 performs neither fresh setup nor Model initialization: it verifies its
 retained installed schema and Model basis before watcher startup. The owner
 supplies its issued writer and exact pinned Table DDL or View DDL declarations;
@@ -109,15 +111,17 @@ objects are not part of fixed Schema Setup.
 
 One standalone resident background C211 process per Studio owns one shared
 watcher over admitted roots only. There are no per-Project watchers or C211
-processes. Once its basis is settled, C201 uses C203 EP38 `start_loaders`
-with that Project's admitted ANECHOIC folder. The C211 watcher registers
-it and triggers initial load inside C211. C201 accepts only
-EP38's correlated registration and foreground commit, and only EP39
-`stop_loaders` settlement for the exact registration and stop invocation.
-Neither call controls the shared watcher or process. A shared watcher
-identity never authorizes another Project's roots, observations, batches,
-receipts or Ready. C201 retains registration evidence for correlation only;
-it imports the C203-owned formal wire declaration, not C211 code or types.
+processes. Once its basis is settled, Engine Runtime calls the ANECHOIC
+Loader's `start_loaders` (EP38) with that Project's admitted ANECHOIC
+folder. The ANECHOIC Loader registers the folder and its watcher triggers
+initial load. Engine Runtime accepts only the correlated registration and
+foreground commit, and only the ANECHOIC Loader's `stop_loaders` (EP39)
+settlement for the exact registration and stop invocation. Neither call
+controls the shared watcher or process. A shared watcher identity never
+authorizes another Project's roots, observations, batches, receipts or
+Ready. Engine Runtime retains registration evidence for correlation only.
+Its formal checks use the ANECHOIC Loader's wire contract; the caller does
+not import the Loader's runtime implementation or types.
 C201 launches C211 through its CLI. The inherited input pipe carries the
 admitted roster and C209 grants; after opening its writers and binding its
 single listener, C211 confirms the exact launch, server and writer roster on
@@ -129,11 +133,10 @@ be retained for explicit removal even when the first stage fails; it cannot
 make the Project Ready. Capture and subsequent watcher-to-loader events
 stay inside C211; EP23 is not a cross-component call. Other components read
 committed staging through C209, with no event subscription or new delivery
-transport. The current Runtime stop helper expects
-`StopLoadersRequest → Reply Unit` and does not check an EP39 removal receipt;
-it is not an adapter for this Draft. C217's current C211-typed staging input
-still needs reconciliation with C209 committed readback without weakening
-the exact staging evidence used for Ready.
+transport. The Active formal Runtime stop helper still expects
+`StopLoadersRequest → Reply Unit`; it is not the packaged EP39 wire
+correlator. Replace that formal contract with exact registration and removal
+settlement before adoption.
 EP39 coordination alone is not proof of watcher stop or C211 process exit.
 
 Before first load, bind the exact checked C217 projection SQL to the
@@ -145,9 +148,10 @@ native commit as specified by `start_project`. A refusal or unknown reply
 leaves Runtime not Ready; do not replay or infer readiness from table reads.
 The Draft C201 foreground consumer reuses the exact commit carried by EP38.
 The Structure and tool binding checks still run before the public binding is
-exposed. C201 registers a Project only from `DraftC201AtomicToolBinding`'s
-verified result on the admitted Project and exact database. Verify the real
-adapter before adopting the atomic contract.
+exposed. The binding becomes usable only after those checks return the exact
+Project and database basis. Internal Project admission and watcher
+registration are separate and cannot publish Ready. Verify the real binding
+and exact receipt consumption before adopting the atomic contract.
 
 ## Formal Identity
 

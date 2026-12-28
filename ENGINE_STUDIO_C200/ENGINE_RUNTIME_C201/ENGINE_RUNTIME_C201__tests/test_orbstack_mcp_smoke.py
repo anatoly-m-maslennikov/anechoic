@@ -83,7 +83,9 @@ class OrbStackMcpSmokeTransportTests(TestCase):
             path = root / relative
             path.parent.mkdir(parents=True)
             with path.open("w", encoding="utf-8", newline="") as stream:
-                csv.writer(stream, lineterminator="\r\n").writerows([columns, *rows])
+                csv.writer(stream, lineterminator="\r\n").writerows(
+                    [columns, *rows]
+                )
             checked, raw = smoke._checked_csv_file(
                 root,
                 {"result_file": {"path": relative, "format": "csv"}},
@@ -104,21 +106,25 @@ class OrbStackMcpSmokeTransportTests(TestCase):
                 )
 
     def test_tool_effects_require_a_generated_plan_before_docker_access(self):
-        with self.assertRaisesRegex(ValueError, "validated generated Stage 1 plan"):
+        with self.assertRaisesRegex(
+            ValueError, "validated generated Stage 1 plan"
+        ):
             smoke.check(
                 "must-not-be-inspected",
                 "http://studio.test",
                 require_tools=True,
             )
 
-    def test_one_commit_cannot_satisfy_both_current_foreground_receipts(self):
+    def test_duplicated_old_commits_do_not_prove_atomic_foreground(self):
         project = {
             "staging_commit": "same-commit",
             "projection_commit": "same-commit",
             "model_basis": "basis",
         }
         with patch.object(smoke.httpx, "Client") as client:
-            with self.assertRaisesRegex(RuntimeError, "distinct staging and projection commits"):
+            with self.assertRaisesRegex(
+                RuntimeError, "one atomic foreground receipt"
+            ):
                 smoke.check_session(project, "http://studio.test")
             client.assert_not_called()
 
@@ -128,9 +134,20 @@ class OrbStackMcpSmokeTransportTests(TestCase):
             "root": "/project",
             "instance": "instance",
             "token": "token",
-            "staging_commit": "staged",
-            "projection_commit": "projected",
-            "model_basis": "basis",
+            "model_basis": "a" * 64,
+            "atomic_foreground": {
+                "model_basis": "a" * 64,
+                "artifact": "b" * 64,
+                "selection": {
+                    "attempt_id": "start-instance",
+                    "generation": "generation-instance",
+                },
+                "database_commit": {
+                    "connection_id": "writer",
+                    "transaction_id": "start-instance/stage",
+                    "commit_id": "commit",
+                },
+            },
         }
 
         def effect(request):

@@ -5,17 +5,18 @@ import json
 import logging
 import os
 import signal
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from threading import Event
-from uuid import uuid4
 
 from ..LIBRARIES.schema_setup.declarations import owner_catalog
 from ..PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relations__shared import (
     ImageBasis,
 )
+from ._atomic_resident import AtomicPublication, atomic_resident_projects
 from ._staging_binding import canonical_directory
-from .packaged_admission import InstalledStartup, PackagedProject
+from .packaged_admission import InstalledStartup
 from .project_runtime_supervision import supervise_enabled_projects
 from .service_children import start_services
 from .startup_diagnostics import LOGGER as startup_logger
@@ -51,7 +52,7 @@ def write_session(path, bindings, port):
     records = []
     for owner, token in bindings:
         publication = owner.readiness
-        if publication is None:
+        if not isinstance(publication, AtomicPublication):
             raise RuntimeError(
                 "Project readiness changed before the launcher published its session"
             )
@@ -60,9 +61,8 @@ def write_session(path, bindings, port):
                 "root": str(owner.admission.project_root),
                 "instance": owner.admission.scope.instance_id,
                 "token": token,
-                "model_basis": publication.job.model_basis,
-                "staging_commit": publication.staging_commit.commit_id,
-                "projection_commit": publication.database_commit.commit_id,
+                "model_basis": publication.model_basis,
+                "atomic_foreground": asdict(publication),
             }
         )
     pending = path.with_suffix(".pending")
@@ -73,44 +73,6 @@ def write_session(path, bindings, port):
         os.link(pending, path)
     finally:
         pending.unlink()
-
-
-def start_project_foreground(owner):
-    """Use only the branch admitted for this packaged Project."""
-    return owner.start_selected()
-
-
-def bind_packaged_lifecycle(owner):
-    """Bind lifecycle tools only for the admitted packaged Project subtype."""
-    if not isinstance(owner, PackagedProject):
-        raise TypeError("Packaged launcher received a foreign Project Runtime")
-    return owner.bind_lifecycle()
-
-
-def advance_watches(owners):
-    for ordinal, owner in enumerate(owners, 1):
-        invocation = uuid4().hex
-        scope = {
-            "component": "C201",
-            "project_ordinal": ordinal,
-            "operation": "advance_watch",
-            "correlation_id": invocation,
-        }
-        try:
-            step = owner.advance_ready_watch(invocation, invocation)
-        except Exception:  # noqa: BLE001 - one failed Project must not stop the shared gateway.
-            logging.getLogger(__name__).error(
-                "Studio Project watch stopped without replay", extra=scope
-            )
-        else:
-            if step is not None and (
-                step.projection_reply is None
-                or step.projection_reply.result is None
-            ):
-                logging.getLogger(__name__).error(
-                    "Studio Project watch did not settle; no replay",
-                    extra=scope,
-                )
 
 
 def run(settings, state, package, host, port):
@@ -133,14 +95,17 @@ def run(settings, state, package, host, port):
     signal.signal(signal.SIGINT, request_stop)
     with supervise_enabled_projects(
         settings,
-        prepare_projects=partial(startup.prepare_projects, run_dir=state),
-        start_project=start_project_foreground,
+        prepare_projects=partial(
+            startup.prepare_projects, run_dir=state, resident_staging=True
+        ),
+        launch_residents=partial(
+            atomic_resident_projects, address=state / "c211.sock"
+        ),
         launch_services=start_services,
         mcp_host=host,
         mcp_port=port,
-        bind_tools=bind_packaged_lifecycle,
     ) as (owners, bindings, children, database):
-        if children is None or database is None:
+        if not owners or children is None or database is None:
             raise ValueError(
                 "Packaged Studio requires at least one enabled Project"
             )
@@ -153,7 +118,7 @@ def run(settings, state, package, host, port):
                     raise RuntimeError(
                         "A Studio service exited; startup does not restart it"
                     )
-                advance_watches(owners)
+                owners[0].staging.require_alive()
         finally:
             session.unlink()
 

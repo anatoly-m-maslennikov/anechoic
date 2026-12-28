@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[7]
 MODULE = "FEATURE_PROGRAMMATIC.IWE_CONSOLE_C43.APP_IWE_CONSOLE.FEATURE_IMPORT_GRAPH_C61.import_ownership"
 
 
-def _lint(files):
+def _lint(files, *args):
     with TemporaryDirectory() as directory:
         root = Path(directory)
         for relative, code in files.items():
@@ -20,7 +20,7 @@ def _lint(files):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(code, encoding="utf-8")
         return subprocess.run(
-            [sys.executable, "-B", "-m", MODULE, str(root)],
+            [sys.executable, "-B", "-m", MODULE, str(root), *args],
             cwd=ROOT / "LAYER_4_ENGINE_STUDIO_C14",
             capture_output=True,
             text=True,
@@ -230,6 +230,45 @@ class PackageEntryTest(unittest.TestCase):
             "assets",
         ):
             self.assertNotIn(f"entry in {folder},", diagnostics)
+
+    def test_studio_grouping_defers_only_two_empty_entry_findings(self):
+        studio = "ENGINE_STUDIO_C200"
+        tools = f"{studio}/TOOLS_C205"
+        child = f"{tools}/ATOM_REVISION_LIFECYCLE_TOOLS_C218"
+        loader = f"{studio}/SOURCE_LOADERS_C203"
+        files = {
+            f"{studio}/ENGINE_RUNTIME_C201/start__shared.py": "import shared.private\n",
+            f"{child}/tool__public.py": "pass\n",
+            f"{loader}/watch.py": "pass\n",
+            "shared/private.py": "pass\n",
+        }
+        scope = ("--source-root", studio)
+        profile = "--_studio-stage-one-grouping"
+        before = _lint(files, *scope)
+        after = _lint(files, *scope, profile)
+        self.assertEqual((1, 1), (before.returncode, after.returncode))
+        expected = "Expected one __shared or __public entry in {}, found 0"
+        self.assertCountEqual(
+            before.stderr.splitlines(),
+            [
+                expected.format(path)
+                for path in (studio, tools, loader, "shared")
+            ],
+        )
+        self.assertCountEqual(
+            after.stderr.splitlines(),
+            [expected.format(path) for path in (loader, "shared")],
+        )
+        self.assertEqual(2, _lint(files, profile).returncode)
+
+        for folder in (studio, tools, child):
+            with self.subTest(folder=folder):
+                extra = dict(files)
+                extra.pop(f"{folder}/tool__public.py", None)
+                extra[f"{folder}/direct.py"] = "pass\n"
+                result = _lint(extra, *scope, profile)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(expected.format(folder), result.stderr)
 
     def test_static_gate_accepts_a_single_direct_entry(self):
         result = _lint(

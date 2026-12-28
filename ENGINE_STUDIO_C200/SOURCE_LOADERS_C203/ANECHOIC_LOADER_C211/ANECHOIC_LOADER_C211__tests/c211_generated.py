@@ -16,6 +16,7 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     DatabaseCallError,
     DatabaseOutcomeUnknown,
 )
+
 c211 = import_module(
     "ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared"
 )
@@ -53,16 +54,19 @@ def check_source(active):
     ]
     assert public == ["load_anechoic"]
     db_calls = [
-        node.func.attr
-        for node in ast.walk(entry)
+        (getattr(declaration, "name", None), node.func.attr)
+        for declaration in entry.body
+        for node in ast.walk(declaration)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and isinstance(node.func.value, ast.Name)
         and node.func.value.id == "adapter"
     ]
-    assert db_calls == ["write_sql", "write_sql"], (
-        "C211 DB writes bypass the bound C209 write_sql endpoint"
-    )
+    assert db_calls == [
+        ("_attempt_write", "write_sql"),
+        ("_load_anechoic_atomic", "write_sql"),
+        ("_load_anechoic", "write_sql"),
+    ], "C211 DB writes bypass the bound C209 write_sql endpoint"
     for name in (
         "load_anechoic__shared.py",
         "_capture.py",

@@ -4,12 +4,12 @@ Studio (`ENGINE_STUDIO_C200`) is the only packaged runtime in the Dockerfile. Th
 
 ## Build a candidate
 
-Use a clean, committed source checkout. Prepare an equivalent host-native Lean/C202 package and a Canon bundle built with the pinned Linux ARM64 Lean toolchain from that source. See [the Studio runtime instructions](../ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/README.md).
+Use a clean, committed source checkout. Prepare an equivalent host-native Lean/C202 package and supply the verified, extracted Linux ARM64 Lean toolchain. The builder prepares the Canon context after passing Static, not as a separate release invocation. See [the Studio runtime instructions](../ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/README.md).
 
 ```sh
 STUDIO_RUNTIME=ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201
 sh "$STUDIO_RUNTIME/build_studio_candidate.sh" \
-  "$HOST_PACKAGE" "$LINUX_CANON_CONTEXT" "$CANDIDATE_TAG" "$CANDIDATE_EVIDENCE"
+  "$HOST_PACKAGE" "$LINUX_LEAN" "$CANDIDATE_TAG" "$CANDIDATE_EVIDENCE"
 ```
 
 Use the locked Engine Python environment. `ENGINE_PYTHON` overrides the default Studio environment. If the native macOS C202 binary needs a dynamic library path, set `STUDIO_HOST_DYLD_LIBRARY_PATH`.

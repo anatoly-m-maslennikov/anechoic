@@ -74,7 +74,7 @@ class DecisionBasis:
     def verify(self):
         image = self.owner.committed_model_image.verify()
         ready = self.owner.readiness
-        if ready is None or ready.job.model_basis != image.basis:
+        if ready is None or ready.model_basis != image.basis:
             raise ValueError(
                 "Project is not Ready on the supported Model basis"
             )
@@ -95,7 +95,7 @@ class DecisionBasis:
           FROM canon.mrt_components c JOIN canon.mrt_project p ON c.basis = p.basis
           WHERE c.id = ? AND p.model_basis = ?""",
             component,
-            ready.job.model_basis,
+            ready.model_basis,
         )
         if len(rows) != 1 or not rows[0][0]:
             raise ValueError("Expected one committed Component placement")
@@ -227,8 +227,13 @@ class DecisionBasis:
         try:
             header, content = carrier_json_parts(raw, path)
         except CarrierError as error:
-            raise ValueError("Carrier differs from the exact retained publication") from error
-        if len(rows) != 1 or [decode(value) for value in rows[0]] != [header, content]:
+            raise ValueError(
+                "Carrier differs from the exact retained publication"
+            ) from error
+        if len(rows) != 1 or [decode(value) for value in rows[0]] != [
+            header,
+            content,
+        ]:
             raise ValueError(
                 "Carrier differs from the exact retained publication"
             )
@@ -250,7 +255,9 @@ class DecisionBasis:
         self.component_directory(owner)
         path = Path("candidate.md")
         try:
-            authored_header, authored_content = carrier_json_parts(AtomFileWriter.encode(header, body), path)
+            authored_header, authored_content = carrier_json_parts(
+                AtomFileWriter.encode(header, body), path
+            )
         except CarrierError as error:
             raise TypeError("Invalid authored carrier") from error
         carrier = {

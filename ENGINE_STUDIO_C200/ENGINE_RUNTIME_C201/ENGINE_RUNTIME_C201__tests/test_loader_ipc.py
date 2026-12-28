@@ -15,10 +15,13 @@ from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._loader_ipc import (
     exchange,
 )
 from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._loader_launch import LoaderChild
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._resident_staging import ResidentStaging
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._resident_staging import (
+    ResidentStaging,
+)
 
 
 def _serve(listener, response):
+    """Verify each connection carries exactly one loader request."""
     connection, _ = listener.accept()
     with connection:
         connection.settimeout(3)
@@ -27,7 +30,7 @@ def _serve(listener, response):
             assert line.endswith(b"\n")
             connection.sendall(response)
             connection.shutdown(socket.SHUT_WR)
-            assert source.read(1) == b""  # No second request on this connection.
+            assert source.read(1) == b""
             return json.loads(line)
 
 
@@ -40,7 +43,7 @@ def _serve(listener, response):
             None,
         ),
         (b'{"registration":null}', None, "complete reply record"),
-        (b'{broken}\n', None, "invalid JSON"),
+        (b"{broken}\n", None, "invalid JSON"),
     ),
 )
 def test_one_terminal_loader_exchange(response, expected, error):
@@ -66,44 +69,87 @@ def test_one_terminal_loader_exchange(response, expected, error):
             listener.accept()
 
 
-def test_connect_refusal_proves_no_registration_and_needs_no_removal(tmp_path, monkeypatch):
+def test_connect_refusal_proves_no_registration_and_needs_no_removal(
+    tmp_path, monkeypatch
+):
     child = Mock(spec=LoaderChild, address=tmp_path / "missing.sock")
-    staging = ResidentStaging(child, {"anechoic_folder": "/selected/.anechoic"}, "issued")
+    staging = ResidentStaging(
+        child, {"anechoic_folder": "/selected/.anechoic"}, "issued"
+    )
     started = staging.start("start-1", "g1")
-    assert started.registration_settlement == "not_started" and started.registration is None
-    assert started.error is not None and started.error["code"] == "start_not_dispatched"
-    monkeypatch.setattr(_loader_replies, "stop_loaders", lambda *_: pytest.fail("Unexpected EP39"))
+    assert (
+        started.registration_settlement == "not_started"
+        and started.registration is None
+    )
+    assert (
+        started.error is not None
+        and started.error["code"] == "start_not_dispatched"
+    )
+    monkeypatch.setattr(
+        _loader_replies,
+        "stop_loaders",
+        lambda *_: pytest.fail("Unexpected EP39"),
+    )
     assert staging.stop("stop-1") is None
 
 
 @pytest.mark.parametrize("matched", (True, False))
-def test_failed_first_stage_retains_only_exact_registration_and_effect(monkeypatch, matched):
+def test_failed_first_stage_retains_only_exact_registration_and_effect(
+    monkeypatch, matched
+):
     binding = {"anechoic_folder": "/project/.anechoic", "manifest": "admitted"}
     expected = {"project": binding, "attempt_id": "start-1"}
     observed = expected if matched else {**expected, "attempt_id": "start-0"}
-    marker = {"connection_id": "issued", "transaction_id": "start-1/start", "commit_id": "confirmed"}
-    failure = {"code": "read_source", "trace": "trace-1", "additional_errors": []}
+    marker = {
+        "connection_id": "issued",
+        "transaction_id": "start-1/start",
+        "commit_id": "confirmed",
+    }
+    failure = {
+        "code": "read_source",
+        "trace": "trace-1",
+        "additional_errors": [],
+    }
     calls = []
 
     def exchange_once(_address, request):
         calls.append(request)
-        return {"registration": observed, "staging": {
-            "error": failure, "warnings": [], "confirmed_effects": [marker],
-        }}
+        return {
+            "registration": observed,
+            "staging": {
+                "error": failure,
+                "warnings": [],
+                "confirmed_effects": [marker],
+            },
+        }
 
     monkeypatch.setattr(_loader_replies, "exchange", exchange_once)
-    outcome = _loader_replies.start_loaders(Path("/unused"), binding, "start-1", "g1", "issued")
+    outcome = _loader_replies.start_loaders(
+        Path("/unused"), binding, "start-1", "g1", "issued"
+    )
     assert outcome.registration == (expected if matched else None)
-    assert outcome.registration_settlement == ("confirmed" if matched else "unknown")
+    assert outcome.registration_settlement == (
+        "confirmed" if matched else "unknown"
+    )
     assert outcome.error == failure and outcome.stage is None
     assert outcome.confirmed_effects == ((marker,) if matched else ())
     assert len(calls) == 1
 
 
-def test_stop_does_not_accept_registration_from_another_invocation(monkeypatch):
+def test_stop_does_not_accept_registration_from_another_invocation(
+    monkeypatch,
+):
     binding = {"anechoic_folder": "/project/.anechoic"}
-    monkeypatch.setattr(_loader_replies, "exchange", lambda _address, request: {
-        "removal": {**request["context"], "invocation_id": "different"}
-    })
-    stopped = _loader_replies.stop_loaders(Path("/unused"), binding, "start-1", "stop-1")
-    assert stopped.removal is None and stopped.error == {"code": "stop_outcome_unknown"}
+    monkeypatch.setattr(
+        _loader_replies,
+        "exchange",
+        lambda _address, request: {
+            "removal": {**request["context"], "invocation_id": "different"}
+        },
+    )
+    stopped = _loader_replies.stop_loaders(
+        Path("/unused"), binding, "start-1", "stop-1"
+    )
+    assert stopped.removal is None and stopped.error == {
+        "code": "stop_outcome_unknown"
+    }

@@ -2,8 +2,11 @@
 
 import os
 import posixpath
-from dataclasses import dataclass, field
+from dataclasses import field
 from queue import Empty, SimpleQueue
+
+from pydantic import ConfigDict
+from pydantic.dataclasses import dataclass
 
 from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210.file_adapter__shared import (
     FileObserver,
@@ -11,6 +14,8 @@ from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210.file_adapter__shared import 
 )
 
 from ._types import Change, Scope, WatcherAdmission
+
+_RECORD_CONFIG = ConfigDict(strict=True, extra="forbid")
 
 
 def _absolute(path: bytes) -> bool:
@@ -26,7 +31,7 @@ def _within(root: bytes, path: bytes) -> bool:
     return path == root or path.startswith(root.rstrip(b"/") + b"/")
 
 
-@dataclass(frozen=True, eq=False, slots=True)
+@dataclass(frozen=True, eq=False, slots=True, config=_RECORD_CONFIG)
 class Registration:
     """Identity of one successful owner-local registration, not a wire receipt."""
 
@@ -40,16 +45,19 @@ class Registration:
         )
 
     def carrier(self, path: bytes) -> bool:
-        return path == self.declaration or posixpath.splitext(path)[1].lower() == b".md"
+        return (
+            path == self.declaration
+            or posixpath.splitext(path)[1].lower() == b".md"
+        )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
 class ObservedBatch:
     registration: Registration
     changes: tuple[Change, ...]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
 class _Watch:
     registration: Registration
     directory: bytes
@@ -67,9 +75,35 @@ def _unique_owner(
     registrations: tuple[Registration, ...], path: bytes
 ) -> Registration | None:
     matches = [
-        registration for registration in registrations if registration.covers(path)
+        registration
+        for registration in registrations
+        if registration.covers(path)
     ]
     return matches[0] if len(matches) == 1 else None
+
+
+def _move_effects(
+    source: bytes,
+    destination: bytes,
+    before: Registration | None,
+    after: Registration | None,
+) -> tuple[tuple[Registration, Change], ...]:
+    """Split cross-Project moves so neither batch contains a foreign path."""
+    if before is not None and before is after:
+        return (
+            (
+                before,
+                Change(
+                    "renamed", os.fsdecode(source), os.fsdecode(destination)
+                ),
+            ),
+        )
+    sides = []
+    if before is not None:
+        sides.append((before, Change("removed", os.fsdecode(source))))
+    if after is not None:
+        sides.append((after, Change("created", os.fsdecode(destination))))
+    return tuple(sides)
 
 
 def _retained(changes: list[Change]) -> tuple[Change, ...]:
@@ -103,7 +137,10 @@ def _watch_paths(
     if admission.watcher_id != watcher_id:
         raise ValueError("Admission belongs to another watcher")
     scope = admission.scope
-    if any(not item.strip() for item in (scope.project, scope.runtime, scope.instance_id)):
+    if any(
+        not item.strip()
+        for item in (scope.project, scope.runtime, scope.instance_id)
+    ):
         raise ValueError("Missing Project/Runtime/instance identity")
     roots = tuple(os.fsencode(root) for root in admission.roots)
     exact = (
@@ -140,6 +177,11 @@ class ProjectWatcher:
         self._closed = False
 
     def register(self, admission: WatcherAdmission) -> Registration:
+        """Activate the registration only after all watches are scheduled.
+
+        A scheduling failure propagates without undoing confirmed watches or
+        activating a partial registration. Close owns observer teardown.
+        """
         self._require_open()
         roots, exact = _watch_paths(admission, self._watcher_id)
         if admission.scope in self._handles:
@@ -150,13 +192,13 @@ class ProjectWatcher:
         registration = Registration(admission, roots, exact)
         handles: list[object] = []
         self._handles[admission.scope] = handles
-        # A failed schedule is explicit. Do not undo confirmed watch operations
-        # or activate a partial registration; close owns eventual observer teardown.
         for root in dict.fromkeys(roots):
             handles.append(self._schedule(_Watch(registration, root)))
         if exact is not None:
             handles.append(
-                self._schedule(_Watch(registration, posixpath.dirname(exact), exact))
+                self._schedule(
+                    _Watch(registration, posixpath.dirname(exact), exact)
+                )
             )
         self._active = (*self._active, registration)
         return registration
@@ -172,11 +214,13 @@ class ProjectWatcher:
         )
 
     def remove(self, registration: Registration) -> None:
+        """Fence queued and racing callbacks before detaching any watch."""
         self._require_open()
         if registration not in self._active:
             raise KeyError("Not an active registration of this watcher")
-        # Fence off queued and racing callbacks before detaching any watch.
-        self._active = tuple(item for item in self._active if item is not registration)
+        self._active = tuple(
+            item for item in self._active if item is not registration
+        )
         scope = registration.admission.scope
         handles = self._handles[scope]
         while handles:
@@ -201,7 +245,10 @@ class ProjectWatcher:
         )
 
     def _route(
-        self, watch: _Watch, intake: tuple[Registration, ...], event: RawFileEvent
+        self,
+        watch: _Watch,
+        intake: tuple[Registration, ...],
+        event: RawFileEvent,
     ) -> tuple[tuple[Registration, Change], ...]:
         source, destination = event.src_path, event.dest_path
         if event.is_directory or event.event_type not in (
@@ -235,22 +282,7 @@ class ProjectWatcher:
         before = owner(source, source_valid)
         if moved:
             after = owner(destination, destination_valid)
-            # A cross-Project move is two effects, never one foreign path in a batch.
-            if before is not None and before is after:
-                return (
-                    (
-                        before,
-                        Change(
-                            "renamed", os.fsdecode(source), os.fsdecode(destination)
-                        ),
-                    ),
-                )
-            sides = []
-            if before is not None:
-                sides.append((before, Change("removed", os.fsdecode(source))))
-            if after is not None:
-                sides.append((after, Change("created", os.fsdecode(destination))))
-            return tuple(sides)
+            return _move_effects(source, destination, before, after)
         if before is None:
             return ()
         path = os.fsdecode(source)

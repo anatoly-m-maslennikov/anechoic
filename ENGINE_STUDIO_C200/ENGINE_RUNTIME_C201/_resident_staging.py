@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from threading import RLock
 from typing import TYPE_CHECKING
 from uuid import uuid4
+
+from pydantic import ConfigDict, InstanceOf
+from pydantic.dataclasses import dataclass
 
 from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     DatabaseCallError,
@@ -34,45 +37,66 @@ if TYPE_CHECKING:
     from .packaged_admission import PackagedProject, _ResidentRetainedProject
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(
+    frozen=True, slots=True, config=ConfigDict(strict=True, extra="forbid")
+)
 class ResidentForegroundStart:
-    staging_reply: _loader_replies.LoaderStart
-    projection_reply: WireProjectionReply | None
+    staging_reply: InstanceOf[_loader_replies.LoaderStart]
+    projection_reply: InstanceOf[WireProjectionReply] | None
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, config=ConfigDict(strict=True, extra="forbid"))
 class ResidentStaging:
-    child: LoaderChild
-    binding: dict
+    child: InstanceOf[LoaderChild]
+    binding: InstanceOf[dict[str, object]]
     writer_id: str
     attempt: str | None = None
-    started: _loader_replies.LoaderStart | None = None
+    started: InstanceOf[_loader_replies.LoaderStart] | None = None
     removal_attempted: bool = False
 
     def require_alive(self) -> None:
         if self.child.process.poll() is not None:
             raise ServerUnavailable("Owned C211 child exited; no restart")
 
-    def start(self, attempt: str, generation: str) -> _loader_replies.LoaderStart:
+    def start(
+        self,
+        attempt: str,
+        generation: str,
+        *,
+        projection: dict[str, str] | None = None,
+    ) -> _loader_replies.LoaderStart:
         if self.attempt is not None:
             raise RuntimeError("Project loader registration is single-use")
         self.attempt = attempt
+        options = {} if projection is None else {"projection": projection}
         self.started = _loader_replies.start_loaders(
-            self.child.address, self.binding, attempt, generation, self.writer_id
+            self.child.address,
+            self.binding,
+            attempt,
+            generation,
+            self.writer_id,
+            **options,
         )
         return self.started
 
     def stop(self, invocation: str) -> _loader_replies.LoaderStop | None:
+        """Attempt removal at most once and skip it if start never dispatched."""
         if self.attempt is None:
-            return None  # The loader call was never dispatched.
+            return None
         if self.removal_attempted:
-            raise RuntimeError("Project loader removal has already been attempted")
+            raise RuntimeError(
+                "Project loader removal has already been attempted"
+            )
         self.removal_attempted = True
-        settlement = self.started.registration_settlement if self.started else "unknown"
+        settlement = (
+            self.started.registration_settlement if self.started else "unknown"
+        )
         if settlement == "not_started":
             return None
         if settlement == "unknown":
-            return _loader_replies.LoaderStop(None, {"code": "stop_outcome_unknown"})
+            return _loader_replies.LoaderStop(
+                None, {"code": "stop_outcome_unknown"}
+            )
         return _loader_replies.stop_loaders(
             self.child.address, self.binding, self.attempt, invocation
         )
@@ -141,13 +165,15 @@ class ResidentProject:
             return self._ready
 
     def start(self) -> ResidentForegroundStart:
-        """Settle only the initial publication on the isolated packaged-host path."""
+        """Settle only the initial publication on the isolated packaged host.
+
+        Use the fresh admission instance even on reopen: C211 attempt and
+        generation keys persist in the database across runs.
+        """
         with self._lifecycle:
             if self._stop_requested:
                 raise RuntimeError("No active resident C211 binding")
             self._alive()
-            # The instance is newly minted at admission, including on reopen.
-            # C211 attempt and generation keys live in the file across runs.
             instance = self._owner.admission.scope.instance_id
             attempt, generation = f"start-{instance}", f"generation-{instance}"
             started = self.staging.start(attempt, generation)
@@ -162,12 +188,18 @@ class ResidentProject:
             )
             return ResidentForegroundStart(started, reply)
 
-    def _publish_resident_foreground(self, attempt, generation, commit, effects):
+    def _publish_resident_foreground(
+        self, attempt, generation, commit, effects
+    ):
         self._alive()
         config, admission = self._owner._projection, self._owner.admission
         scope = admission.scope
         selection = StagingSelection(
-            scope.project, scope.runtime, scope.instance_id, attempt, generation
+            scope.project,
+            scope.runtime,
+            scope.instance_id,
+            attempt,
+            generation,
         )
         issued_writer = IssuedStageWriter(
             self.staging.writer_id,
@@ -259,7 +291,9 @@ class ResidentProject:
                 self._owner.stop()
             except Exception:
                 self.uncertain = True
-                self._removal = _loader_replies.LoaderStop(None, {"code": "stop_outcome_unknown"})
+                self._removal = _loader_replies.LoaderStop(
+                    None, {"code": "stop_outcome_unknown"}
+                )
                 raise
             self._removal = removal
             self._stopped = True
@@ -267,7 +301,9 @@ class ResidentProject:
 
 
 def _binding(
-    owner: PackagedProject | _ResidentRetainedProject, row: dict, watcher_id: str
+    owner: PackagedProject | _ResidentRetainedProject,
+    row: dict,
+    watcher_id: str,
 ) -> dict:
     issued = owner.admission.writer
     return {
@@ -289,7 +325,8 @@ def _binding(
 
 @contextmanager
 def start_resident_staging(
-    owners: tuple[PackagedProject | _ResidentRetainedProject, ...], address: Path
+    owners: tuple[PackagedProject | _ResidentRetainedProject, ...],
+    address: Path,
 ) -> Iterator[tuple[ResidentProject, ...]]:
     """Settle each admitted basis before launching the single shared C211.
 
@@ -303,7 +340,9 @@ def start_resident_staging(
         for owner in owners
     }
     if len(database_bindings) != 1:
-        raise ValueError("Resident staging requires the same admitted C202 server")
+        raise ValueError(
+            "Resident staging requires the same admitted C202 server"
+        )
     ((socket, server),) = database_bindings
     prepared = [owner.prepare_resident_loader() for owner in owners]
     rows = [row for row, _ in prepared]

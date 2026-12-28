@@ -42,31 +42,25 @@ definition and exact EP23 binding sit at the owning package entry. Capture,
 file capture, staging SQL and internal types are private modules in that same
 package, not a second package with a separate entry or access declaration.
 
-C201 retains Project admission, startup coordination and Ready. C203's
-existing EP38 `start_loaders` and EP39 `stop_loaders` take the admitted
-ANECHOIC Project folder and coordinate adding or removing its registration.
-Only C211 owns those effects. Neither call starts or stops the watcher or
-process. After the admitted basis settles, EP38 registers the Project and
-triggers the first load through the watcher; success requires the confirmed
-staging transaction on the issued C211 writer. Keep
-the foreground evidence pinned to the exact Project/Runtime instance,
-watcher, attempt, batch and generation. For continuous intake, distinguish the raw watcher
-observation from the correlated, committed staging result; only the latter
-can feed publication. A missing or uncorrelated reply is not settlement.
-Preserve EP23's confirmed effects and uncertainty without inferring success,
-retrying or rolling back. The first publication and Ready checks continue to
-use that settled evidence.
+Engine Runtime retains Project admission, startup coordination and Ready.
+ANECHOIC Loader owns `start_loaders` and `stop_loaders` and serves both on
+its existing Unix socket. Source Loaders groups child Components and owns
+neither endpoint. These calls register or remove one admitted Project;
+neither starts or stops the shared watcher or process.
 
-C203 owns the formal EP38/39 wire declaration, not C211's
-staging implementation. Checking against that declaration adds no C203
-runtime import or adapter access for C211. First capture and file-event
-routing stay inside C211 and require no separate interface. The existing
-EP38/39 declarations still lack a concrete owner binding that carries the
-admitted folder and returns the exact registration/staging or removal
-evidence. Do not fill that wire gap with an EP23 call or new endpoint.
-EP39 confirmation means the exact Project registration was
-removed and its loader work settled; it does not attest shared watcher stop
-or process exit, or affect any other Project's Ready.
+Keep registration evidence distinct from staging and publication. Foreground
+success requires the confirmed combined staging and publication transaction
+on the issued writer and the exact admitted projection basis. Correlate it
+with the selected Project and Runtime instance, watcher, attempt, batch and
+generation. Continuous intake distinguishes observations from confirmed
+commits. A missing or uncorrelated reply is an explicit unsettled outcome.
+Preserve only confirmed effects; do not retry or infer success. Engine Runtime
+uses the confirmed foreground receipt as part of its Ready checks.
+
+First capture, file-event routing and `load_anechoic` remain owner-local.
+`stop_loaders` confirms removal only for the exact Project registration and
+removal invocation after loader work has settled. It does not attest shared
+watcher stop or process exit, or affect any other Project's Ready.
 
 ## Formal Identity
 

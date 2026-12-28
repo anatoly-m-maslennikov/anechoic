@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -11,13 +12,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from c211_process import DropRelay, check
+from c211_process import check
 from test_project_watcher import _ControlledObserver, _IdleEmitter
 from watchdog.events import FileModifiedEvent
 
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201 import _loader_replies
 from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210 import file_adapter__shared
-from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211 import _registration
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211 import (
+    _registration,
+)
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._loader_endpoints import (
     LoaderEndpoints,
     RemovalEvidence,
@@ -30,13 +32,16 @@ from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._loader_socket 
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._loader_wire import (
     dispatch,
 )
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
+    Change,
+    WatcherAdmission,
+)
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._watcher import (
     ObservedBatch,
     ProjectWatcher,
 )
-from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
-    Change,
-    WatcherAdmission,
+from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.test_support.native_commit_relay__pub import (
+    DropRelay,
 )
 
 
@@ -48,7 +53,9 @@ class RegistrationTests(unittest.TestCase):
         self.binary = Path(os.environ["C211_TEST_C202"]).resolve(strict=True)
         self.backend = _ControlledObserver(_IdleEmitter)
         self.observer = self.enterContext(
-            patch.object(file_adapter__shared, "Observer", return_value=self.backend)
+            patch.object(
+                file_adapter__shared, "Observer", return_value=self.backend
+            )
         )
         self.watcher = ProjectWatcher("shared-watcher")
         self.addCleanup(self.watcher.close)
@@ -70,12 +77,17 @@ class RegistrationTests(unittest.TestCase):
             declaration,
             root / "sibling.md",
         ):
-            path.write_text("---\nid: test\n---\n## Summary\nTest\n", encoding="utf-8")
+            path.write_text(
+                "---\nid: test\n---\n## Summary\nTest\n", encoding="utf-8"
+            )
         return _registration.AdmittedProject(
             str(control),
             "manifest-" + scope.project,
             WatcherAdmission(
-                scope, "shared-watcher", (str(second), str(control)), str(declaration)
+                scope,
+                "shared-watcher",
+                (str(second), str(control)),
+                str(declaration),
             ),
             server,
             adapter,
@@ -85,44 +97,141 @@ class RegistrationTests(unittest.TestCase):
         )
 
     def test_loader_socket_stages_and_removes_through_declared_calls(self):
-        def case(root, scope, rows, adapter, writer, statement, batch, _socket, _via, server):
-            project = self.project(root, scope, adapter, writer, statement, batch, server)
+        self._check_loader_socket(inventory_error=False)
+
+    def test_loader_socket_inventory_error_preserves_removal_receipt(self):
+        self._check_loader_socket(inventory_error=True)
+
+    def _check_loader_socket(self, *, inventory_error):
+        def case(
+            root,
+            scope,
+            rows,
+            adapter,
+            writer,
+            statement,
+            batch,
+            _socket,
+            _via,
+            server,
+        ):
+            project = self.project(
+                root, scope, adapter, writer, statement, batch, server
+            )
             endpoints = LoaderEndpoints((project,), self.owner)
             binding = json.loads(json.dumps(asdict(project_binding(project))))
-            with TemporaryDirectory(dir="/tmp") as scratch, ThreadPoolExecutor(1) as thread:
+            with (
+                TemporaryDirectory(dir="/tmp") as scratch,
+                ThreadPoolExecutor(1) as thread,
+            ):
                 address = Path(scratch) / "c211.sock"
-                with LoaderSocketServer(address, partial(dispatch, endpoints)) as service:
+                with LoaderSocketServer(
+                    address, partial(dispatch, endpoints)
+                ) as service:
                     service.timeout = 3
 
-                    future = thread.submit(service.handle_request)
-                    started = _loader_replies.start_loaders(
-                        address, binding, "start-1", "generation-1", writer.connection_id
+                    def exchange(method, context):
+                        future = thread.submit(service.handle_request)
+                        request = {
+                            "method": method,
+                            "folder": project.folder,
+                            "context": context,
+                        }
+                        with socket.socket(
+                            socket.AF_UNIX, socket.SOCK_STREAM
+                        ) as client:
+                            client.connect(str(address))
+                            client.sendall(
+                                json.dumps(request).encode() + b"\n"
+                            )
+                            with client.makefile("rb") as stream:
+                                reply = json.load(stream)
+                        future.result(timeout=3)
+                        return reply
+
+                    registration = {
+                        "project": binding,
+                        "attempt_id": "start-1",
+                    }
+                    started = exchange(
+                        "start_loaders",
+                        {
+                            **registration,
+                            "foreground_generation": "generation-1",
+                        },
                     )
-                    future.result(timeout=3)
-                    self.assertIsNone(started.error)
-                    assert started.registration is not None and started.stage is not None
-                    self.assertEqual(started.registration["attempt_id"], "start-1")
+                    self.assertEqual(set(started), {"registration", "staging"})
+                    self.assertEqual(started["registration"], registration)
+                    staging = started["staging"]
+                    if inventory_error:
+                        self.assertEqual(
+                            staging,
+                            {
+                                "error": {
+                                    "code": "read_source",
+                                    "trace": None,
+                                    "additional_errors": [],
+                                },
+                                "confirmed_effects": [],
+                                "warnings": [],
+                            },
+                        )
+                        self.assertEqual(
+                            rows(
+                                "SELECT count(*) FROM anechoic_loader.stg_ops_load_attempts"
+                            ),
+                            [[0]],
+                        )
+                    else:
+                        self.assertNotIn("error", staging)
+                        self.assertEqual(
+                            staging["confirmed_effects"][-1]["transaction_id"],
+                            "start-1/stage",
+                        )
                     self.assertEqual(
-                        started.confirmed_effects[-1]["transaction_id"], "start-1/stage"
+                        rows("SELECT count(*) FROM anechoic_loader.stg_atoms"),
+                        [[0 if inventory_error else 3]],
                     )
-                    self.assertEqual(rows("SELECT count(*) FROM anechoic_loader.stg_atoms"), [[3]])
-                    future = thread.submit(service.handle_request)
-                    stopped = _loader_replies.stop_loaders(address, binding, "start-1", "stop-1")
-                    future.result(timeout=3)
-                    self.assertIsNone(stopped.error)
-                    assert stopped.removal is not None
-                    self.assertEqual(stopped.removal["invocation_id"], "stop-1")
+                    removal = {
+                        "project": binding,
+                        "registered_by": "start-1",
+                        "invocation_id": "stop-1",
+                    }
+                    self.assertEqual(
+                        exchange("stop_loaders", removal), {"removal": removal}
+                    )
                     self.assertIsNone(self.owner.registered(scope))
 
+        if inventory_error:
+            self.enterContext(
+                patch.object(
+                    _registration.FileCapture,
+                    "initial_paths",
+                    side_effect=OSError("Source inventory unavailable"),
+                )
+            )
         check(self.binary, registration_cases=case, project="wire")
 
     def test_foreground_and_failed_peer_are_separate_registrations(self):
         def first(
-            root, scope, rows, adapter, writer, statement, batch, _sock, _via, server
+            root,
+            scope,
+            rows,
+            adapter,
+            writer,
+            statement,
+            batch,
+            _sock,
+            _via,
+            server,
         ):
-            a = self.project(root, scope, adapter, writer, statement, batch, server)
+            a = self.project(
+                root, scope, adapter, writer, statement, batch, server
+            )
             with self.assertRaisesRegex(ValueError, "issued C211 writer"):
-                self.owner.start(replace(a, server_instance="foreign"), "a1", "ga")
+                self.owner.start(
+                    replace(a, server_instance="foreign"), "a1", "ga"
+                )
             self.assertIsNone(self.owner.registered(scope))
             self.assertEqual(self.backend.scheduled(), set())
 
@@ -145,16 +254,28 @@ class RegistrationTests(unittest.TestCase):
 
             endpoint = LoaderEndpoints((a,), self.owner)
             expected = StartExpectation(project_binding(a), "a1", "ga")
-            with self.assertRaisesRegex(ValueError, "admitted Project binding"):
-                endpoint.start_loaders(a.folder, replace(expected, project=replace(expected.project, manifest="other")))
+            with self.assertRaisesRegex(
+                ValueError, "admitted Project binding"
+            ):
+                endpoint.start_loaders(
+                    a.folder,
+                    replace(
+                        expected,
+                        project=replace(expected.project, manifest="other"),
+                    ),
+                )
             self.assertIsNone(self.owner.registered(scope))
-            with patch.object(_registration.FileCapture, "initial_paths", verify_order):
+            with patch.object(
+                _registration.FileCapture, "initial_paths", verify_order
+            ):
                 reply = endpoint.start_loaders(a.folder, expected)
             commit = reply.staging.result
             assert commit is not None
             self.assertIs(reply.registration, self.owner.registered(scope))
             self.assertEqual(reply.registration.attempt_id, "a1")
-            self.assertEqual(commit.request.covered_paths, a.admission.coverage)
+            self.assertEqual(
+                commit.request.covered_paths, a.admission.coverage
+            )
             self.assertEqual(commit.request.generation, "ga")
             self.assertEqual(commit.request.phase, "foreground")
             self.assertIsNone(commit.request.previous_generation)
@@ -163,7 +284,8 @@ class RegistrationTests(unittest.TestCase):
                 for name in (".anechoic/a.md", "extra/b.md", "project.md")
             ]
             self.assertEqual(
-                commit.request.changes, tuple(Change("created", p) for p in paths)
+                commit.request.changes,
+                tuple(Change("created", p) for p in paths),
             )
             self.assertEqual(
                 rows(
@@ -172,7 +294,9 @@ class RegistrationTests(unittest.TestCase):
                 [[path] for path in paths],
             )
             self.assertEqual(commit.database_commit.transaction_id, "a1/stage")
-            self.assertEqual(commit.database_commit.connection_id, writer.connection_id)
+            self.assertEqual(
+                commit.database_commit.connection_id, writer.connection_id
+            )
             self.assertEqual(
                 rows(
                     "SELECT attempt_id, status, generation FROM anechoic_loader.stg_ops_load_attempts"
@@ -193,7 +317,13 @@ class RegistrationTests(unittest.TestCase):
                 server_b,
             ):
                 b = self.project(
-                    root_b, scope_b, adapter_b, writer_b, statement_b, batch_b, server_b
+                    root_b,
+                    scope_b,
+                    adapter_b,
+                    writer_b,
+                    statement_b,
+                    batch_b,
+                    server_b,
                 )
                 declaration = root_b / "project.md"
                 marker = root_b / "extra/b.md"
@@ -206,10 +336,16 @@ class RegistrationTests(unittest.TestCase):
                 peers = LoaderEndpoints((a, b), self.owner)
                 binding_b = project_binding(b)
                 with patch.object(
-                    _registration.FileCapture, "initial_paths", remove_after_inventory
+                    _registration.FileCapture,
+                    "initial_paths",
+                    remove_after_inventory,
                 ):
-                    failed = peers.start_loaders(b.folder, StartExpectation(binding_b, "b1", "gb"))
-                self.assertIs(failed.registration, self.owner.registered(scope_b))
+                    failed = peers.start_loaders(
+                        b.folder, StartExpectation(binding_b, "b1", "gb")
+                    )
+                self.assertIs(
+                    failed.registration, self.owner.registered(scope_b)
+                )
                 self.assertEqual(failed.registration.attempt_id, "b1")
                 self.assertIsNone(failed.staging.result)
                 assert failed.staging.error is not None
@@ -236,9 +372,15 @@ class RegistrationTests(unittest.TestCase):
                     self.owner.remove(
                         replace(failed.registration), "wrong-registration"
                     )
-                with self.assertRaisesRegex(ValueError, "retained registration"):
-                    peers.stop_loaders(b.folder, RemovalEvidence(binding_b, "old-b", "stop-b"))
-                removed = peers.stop_loaders(b.folder, RemovalEvidence(binding_b, "b1", "stop-b"))
+                with self.assertRaisesRegex(
+                    ValueError, "retained registration"
+                ):
+                    peers.stop_loaders(
+                        b.folder, RemovalEvidence(binding_b, "old-b", "stop-b")
+                    )
+                removed = peers.stop_loaders(
+                    b.folder, RemovalEvidence(binding_b, "b1", "stop-b")
+                )
                 self.assertIs(removed.registration, failed.registration)
                 self.assertEqual(removed.invocation_id, "stop-b")
                 self.assertIsNone(self.owner.registered(scope_b))
@@ -257,12 +399,15 @@ class RegistrationTests(unittest.TestCase):
             self.observer.assert_called_once_with()
             self.assertIs(self.owner.registered(scope), reply.registration)
             declaration = root / "project.md"
-            self.backend.deliver(root, False, FileModifiedEvent(str(declaration)))
+            self.backend.deliver(
+                root, False, FileModifiedEvent(str(declaration))
+            )
             self.assertEqual(
                 self.watcher.drain(),
                 (
                     ObservedBatch(
-                        reply.registration.watch, (Change("changed", str(declaration)),)
+                        reply.registration.watch,
+                        (Change("changed", str(declaration)),),
                     ),
                 ),
             )
@@ -273,14 +418,29 @@ class RegistrationTests(unittest.TestCase):
         check(self.binary, registration_cases=first)
 
     def edit(self, path, text):
-        path.write_text(f"---\nid: test\n---\n## Summary\n{text}\n", encoding="utf-8")
+        path.write_text(
+            f"---\nid: test\n---\n## Summary\n{text}\n", encoding="utf-8"
+        )
         self.backend.deliver(path.parent, True, FileModifiedEvent(str(path)))
 
     def test_continuous_commits_follow_each_projects_cursor(self):
+        """A stale change settles as a capture failure without undoing prior edits."""
+
         def first(
-            root, scope, rows, adapter, writer, statement, batch, _sock, _via, server
+            root,
+            scope,
+            rows,
+            adapter,
+            writer,
+            statement,
+            batch,
+            _sock,
+            _via,
+            server,
         ):
-            a = self.project(root, scope, adapter, writer, statement, batch, server)
+            a = self.project(
+                root, scope, adapter, writer, statement, batch, server
+            )
             first_a = self.owner.start(a, "a1", "ga")
             self.assertIsNotNone(first_a.staging.result)
             self.assertEqual(self.owner.drain(), ())
@@ -299,7 +459,13 @@ class RegistrationTests(unittest.TestCase):
                 server_b,
             ):
                 b = self.project(
-                    root_b, scope_b, adapter_b, writer_b, statement_b, batch_b, server_b
+                    root_b,
+                    scope_b,
+                    adapter_b,
+                    writer_b,
+                    statement_b,
+                    batch_b,
+                    server_b,
                 )
                 first_b = self.owner.start(b, "b1", "gb")
                 self.assertIsNotNone(first_b.staging.result)
@@ -309,11 +475,29 @@ class RegistrationTests(unittest.TestCase):
                 outcomes = self.owner.drain()
                 self.assertEqual(len(outcomes), 2)
                 for staged, start, path, previous, token, reader, text in (
-                    (outcomes[0], first_a, edited_a, "ga", "one", rows, "A edit"),
-                    (outcomes[1], first_b, edited_b, "gb", "two", rows_b, "B edit"),
+                    (
+                        outcomes[0],
+                        first_a,
+                        edited_a,
+                        "ga",
+                        "one",
+                        rows,
+                        "A edit",
+                    ),
+                    (
+                        outcomes[1],
+                        first_b,
+                        edited_b,
+                        "gb",
+                        "two",
+                        rows_b,
+                        "B edit",
+                    ),
                 ):
                     self.assertIs(staged.registration, start.registration)
-                    assert isinstance(staged.outcome, _registration.PipelineReply)
+                    assert isinstance(
+                        staged.outcome, _registration.PipelineReply
+                    )
                     committed = staged.outcome.result
                     assert committed is not None
                     admitted = staged.registration.project
@@ -351,8 +535,6 @@ class RegistrationTests(unittest.TestCase):
                         [[1, 2, "Test"], [2, None, text]],
                     )
 
-                # A stale modified notification is an actual capture failure,
-                # with a known marker settlement, not a rollback of B's edit.
                 self.backend.deliver(
                     edited_b.parent, True, FileModifiedEvent(str(edited_b))
                 )
@@ -361,15 +543,22 @@ class RegistrationTests(unittest.TestCase):
                 stopped_b, second_a = self.owner.drain()
                 self.assertIs(stopped_b.registration, first_b.registration)
                 self.assertIs(second_a.registration, first_a.registration)
-                assert isinstance(stopped_b.outcome, _registration.PipelineReply)
+                assert isinstance(
+                    stopped_b.outcome, _registration.PipelineReply
+                )
                 assert stopped_b.outcome.error is not None
                 self.assertEqual(stopped_b.outcome.error.code, "read_source")
                 self.assertFalse(stopped_b.outcome.is_unknown)
                 self.assertEqual(
-                    [e.transaction_id for e in stopped_b.outcome.confirmed_effects],
+                    [
+                        e.transaction_id
+                        for e in stopped_b.outcome.confirmed_effects
+                    ],
                     ["c211-attempt-three/start", "c211-attempt-three/failed"],
                 )
-                assert isinstance(second_a.outcome, _registration.PipelineReply)
+                assert isinstance(
+                    second_a.outcome, _registration.PipelineReply
+                )
                 assert second_a.outcome.result is not None
                 self.assertEqual(
                     second_a.outcome.result.request.previous_generation,
@@ -402,8 +591,19 @@ class RegistrationTests(unittest.TestCase):
         check(self.binary, registration_cases=first)
 
     def test_explicit_refusal_is_terminal_but_allows_removal(self):
+        """Only the pre-write refusal is injected; the first stage is real."""
+
         def verify(
-            root, scope, rows, adapter, writer, statement, batch, _sock, _via, server
+            root,
+            scope,
+            rows,
+            adapter,
+            writer,
+            statement,
+            batch,
+            _sock,
+            _via,
+            server,
         ):
             project = self.project(
                 root, scope, adapter, writer, statement, batch, server
@@ -415,7 +615,6 @@ class RegistrationTests(unittest.TestCase):
             refused = _registration.PipelineReply(
                 error=_registration.LoadError("required_request_refused")
             )
-            # Inject only this pre-write receipt, not the successful EP23 path.
             with patch.object(
                 _registration, "load_anechoic", return_value=refused
             ) as dispatch:
@@ -438,7 +637,16 @@ class RegistrationTests(unittest.TestCase):
 
     def test_uncorrelated_continuous_reply_blocks_removal_and_replay(self):
         def verify(
-            root, scope, rows, adapter, writer, statement, batch, _sock, _via, server
+            root,
+            scope,
+            rows,
+            adapter,
+            writer,
+            statement,
+            batch,
+            _sock,
+            _via,
+            server,
         ):
             project = self.project(
                 root, scope, adapter, writer, statement, batch, server
@@ -456,7 +664,8 @@ class RegistrationTests(unittest.TestCase):
                 return replace(
                     reply,
                     result=replace(
-                        commit, request=replace(commit.request, generation="foreign")
+                        commit,
+                        request=replace(commit.request, generation="foreign"),
                     ),
                 )
 
@@ -469,7 +678,10 @@ class RegistrationTests(unittest.TestCase):
             assert isinstance(staged.outcome, _registration.StagingUncertain)
             assert staged.outcome.observed is not None
             self.assertEqual(
-                [e.transaction_id for e in staged.outcome.observed.confirmed_effects],
+                [
+                    e.transaction_id
+                    for e in staged.outcome.observed.confirmed_effects
+                ],
                 ["c211-attempt-one/start", "c211-attempt-one/stage"],
             )
             self.assertIs(self.owner.registered(scope), first.registration)
@@ -489,10 +701,21 @@ class RegistrationTests(unittest.TestCase):
 
     def test_uncertain_failure_marker_preserves_primary_and_registration(self):
         def verify(
-            root, scope, rows, _adapter, _writer, statement, batch, sock, via, server
+            root,
+            scope,
+            rows,
+            _adapter,
+            _writer,
+            statement,
+            batch,
+            sock,
+            via,
+            server,
         ):
             relay_path = root / "drop.sock"
-            with DropRelay(relay_path, sock, "c211-attempt-one/failed") as relay:
+            with DropRelay(
+                relay_path, sock, "c211-attempt-one/failed"
+            ) as relay:
                 thread = threading.Thread(
                     target=relay.serve_forever,
                     kwargs={"poll_interval": 0.01},
@@ -513,8 +736,12 @@ class RegistrationTests(unittest.TestCase):
                     )
                     path.unlink()
                     (failed,) = self.owner.drain()
-                    self.assertIs(self.owner.registered(scope), failed.registration)
-                    assert isinstance(failed.outcome, _registration.PipelineReply)
+                    self.assertIs(
+                        self.owner.registered(scope), failed.registration
+                    )
+                    assert isinstance(
+                        failed.outcome, _registration.PipelineReply
+                    )
                     self.assertTrue(failed.outcome.is_unknown)
                     assert failed.outcome.error is not None
                     self.assertEqual(failed.outcome.error.code, "read_source")
@@ -523,7 +750,10 @@ class RegistrationTests(unittest.TestCase):
                         ["commit_outcome_unknown"],
                     )
                     self.assertEqual(
-                        [e.transaction_id for e in failed.outcome.confirmed_effects],
+                        [
+                            e.transaction_id
+                            for e in failed.outcome.confirmed_effects
+                        ],
                         ["c211-attempt-one/start"],
                     )
                     self.assertEqual(self.owner._work[scope].generation, "gen")

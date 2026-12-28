@@ -88,7 +88,9 @@ class CanonicalModelSchemaTests(unittest.TestCase):
 
     def test_formal_spec_rejects_missing_section_and_wrong_layout(self):
         model = published_model()
-        from ARCHITECTURE_C215.formal_spec_engine__shared import compile_formal_specs
+        from ARCHITECTURE_C215.formal_spec_engine__shared import (
+            compile_formal_specs,
+        )
 
         model["canonical_model_schema"]["architecture_formal_spec_model"][
             "sections"
@@ -117,7 +119,9 @@ class CanonicalModelSchemaTests(unittest.TestCase):
             )
 
     def test_formal_spec_rejects_missing_rule_template(self):
-        from ARCHITECTURE_C215.formal_spec_engine__shared import compile_formal_specs
+        from ARCHITECTURE_C215.formal_spec_engine__shared import (
+            compile_formal_specs,
+        )
 
         model = published_model()
         model["canonical_model_schema"]["architecture_formal_spec_model"][

@@ -8,7 +8,10 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from ...LIBRARIES.FILE_ADAPTER_C210 import file_adapter__shared
-from .._project_database_intake import ProjectDatabaseIntake, admit_project_database
+from .._project_database_intake import (
+    ProjectDatabaseIntake,
+    admit_project_database,
+)
 
 
 class ProjectDatabaseIntakeTests(TestCase):
@@ -16,7 +19,9 @@ class ProjectDatabaseIntakeTests(TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.target = self.root / ".anechoic_runtime" / "project.duckdb"
 
-    def test_absent_directory_or_file_selects_fresh_without_creating_anything(self):
+    def test_absent_directory_or_file_selects_fresh_without_creating_anything(
+        self,
+    ):
         (self.root / "project.duckdb").write_bytes(b"not the fixed target")
         expected = ProjectDatabaseIntake(self.target, None)
         self.assertEqual(expected.branch, "fresh")
@@ -26,16 +31,21 @@ class ProjectDatabaseIntakeTests(TestCase):
         self.assertEqual(admit_project_database(self.root), expected)
         self.assertEqual(list(self.target.parent.iterdir()), [])
 
-    def test_regular_file_selects_existing_without_inspecting_database_contents(self):
+    def test_regular_file_selects_existing_without_inspecting_database_contents(
+        self,
+    ):
         self.target.parent.mkdir()
         fresh = admit_project_database(self.root)
         contents = b"not a DuckDB file"
         self.target.write_bytes(contents)
         existing = admit_project_database(self.root)
         info = self.target.stat()
+        identity = file_adapter__shared.ProjectDatabaseFileIdentity(
+            info.st_dev, info.st_ino
+        )
         self.assertEqual(existing.target, self.target)
         self.assertEqual(existing.branch, "existing")
-        self.assertEqual(existing.expected_file_identity, (info.st_dev, info.st_ino))
+        self.assertEqual(existing.expected_file_identity, identity)
         self.assertEqual(fresh, ProjectDatabaseIntake(self.target, None))
         self.assertEqual(self.target.read_bytes(), contents)
         self.target.rename(self.target.with_suffix(".selected"))
@@ -45,7 +55,7 @@ class ProjectDatabaseIntakeTests(TestCase):
         self.assertNotEqual(
             replacement.expected_file_identity, existing.expected_file_identity
         )
-        self.assertEqual(existing.expected_file_identity, (info.st_dev, info.st_ino))
+        self.assertEqual(existing.expected_file_identity, identity)
 
     def test_missing_nondirectory_or_symlinked_root_is_an_error(self):
         file = self.root / "file"

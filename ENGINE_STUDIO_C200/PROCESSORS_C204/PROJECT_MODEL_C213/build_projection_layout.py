@@ -1,4 +1,4 @@
-"""Emit C217 table/view layout SQL while building a checked C213 Model."""
+"""Emit paired layout and atomic Stage 1 SQL from a checked C213 Model."""
 
 import argparse
 import json
@@ -9,19 +9,58 @@ from tempfile import TemporaryDirectory
 
 from .lean_engine.model_build_receipt__shared import require_model_build
 from .lean_engine.project_model_package import ENTRY
-from .projection_layout__shared import record_projection_layout
+from .projection_artifacts.projection_layout__shared import (
+    record_projection_layout,
+    record_projection_program,
+)
 
-C217 = Path("ENGINE_STUDIO_C200/PROCESSORS_C204/ATOM_AND_RELATION_PROJECTION_C217")
+C217 = Path(
+    "ENGINE_STUDIO_C200/PROCESSORS_C204/ATOM_AND_RELATION_PROJECTION_C217"
+)
 
 
-def build_projection_layout(
-    repo, lean, model, package, formal_package, rule_package, *, effective,
+_MODULES = (
+    (
+        "PROJECT_MODEL_C213/lean_engine",
+        (
+            "ProjectionJsonStringSql",
+            "ProjectionJsonObjectSql",
+            "ProjectionContainmentSql",
+            "ProjectionTemplateSql",
+            "ProjectionBodySql",
+            "ProjectionMaintenanceSql",
+            "ProjectionStage1Sql",
+        ),
+    ),
+    (
+        C217.name,
+        (
+            "BootstrapCarrierValidation",
+            "NativePublicationRows",
+            "Stage1PublicationSql",
+            "Stage1ProjectionPlan",
+        ),
+    ),
+)
+
+
+def build_projection_artifacts(
+    repo,
+    lean,
+    model,
+    package,
+    formal_package,
+    rule_package,
+    *,
+    effective,
 ):
     source = repo / C217
     if (package / f"{ENTRY}.olean").is_file() != effective:
         raise ValueError("C217 layout requires the selected C213 Model mode")
     imports, additions = (
-        (f"import {ENTRY}\n", "effective_project_templates") if effective else ("", "[]")
+        (f"import {ENTRY}\n", "effective_project_templates")
+        if effective
+        else ("", "[]")
     )
     version = subprocess.check_output([lean, "--version"], text=True).strip()
     admitted = require_model_build(model, package, version)
@@ -29,39 +68,83 @@ def build_projection_layout(
         work = Path(directory).resolve()
         search = (work, formal_package, rule_package, package)
         env = {**os.environ, "LEAN_PATH": os.pathsep.join(map(str, search))}
-        for module in ("BootstrapCarrierValidation", "NativePublicationRows"):
-            subprocess.run(
-                [lean, "-DwarningAsError=true", "-o", work / f"{module}.olean", f"{module}.lean"],
-                cwd=source, env=env, check=True,
-            )
-        request, result = work / "input.json", work / "layout.json"
-        request.write_text("true\n", encoding="utf-8")
+        for directory, modules in _MODULES:
+            for module in modules:
+                subprocess.run(
+                    [
+                        lean,
+                        "-DwarningAsError=true",
+                        "-o",
+                        work / f"{module}.olean",
+                        f"{module}.lean",
+                    ],
+                    cwd=source.parent / directory,
+                    env=env,
+                    check=True,
+                )
+        result = work / "artifacts.json"
         launcher = work / "RunNativeProjection.lean"
         launcher.write_text(
-            imports + (source / "BuildNativeProjection.lean").read_text(encoding="utf-8")
-            + f"\ndef main := runProjectionLayout {additions}\n", encoding="utf-8",
+            imports
+            + "import Stage1ProjectionPlan\n"
+            + (source / "BuildNativeProjection.lean").read_text(
+                encoding="utf-8"
+            )
+            + f"""\ndef main (args : List String) : IO Unit := do
+  let [output] := args | throw (IO.userError "Expected Stage 1 artifact output")
+  let (columns, _, templates) ← IO.ofExcept (projectionShape true {additions})
+  let artifact ← IO.ofExcept (Anechoic.C217.Stage1ProjectionPlan.artifactPayload
+    columns templates {additions} current_formal_hash_view)
+  IO.FS.writeFile output artifact.compress
+""",
+            encoding="utf-8",
         )
         subprocess.run(
-            [lean, "-DwarningAsError=true", "--run", launcher, request, result],
-            cwd=work, env=env, check=True,
+            [lean, "-DwarningAsError=true", "--run", launcher, result],
+            cwd=work,
+            env=env,
+            check=True,
         )
         try:
-            layout = json.loads(result.read_bytes())
-        except (OSError, ValueError) as error:
-            raise ValueError("Missing or invalid checked projection layout") from error
+            emitted = json.loads(result.read_bytes())
+            layout, statements = emitted["layout"], emitted["statements"]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise ValueError(
+                "Missing or invalid checked projection artifacts"
+            ) from error
     artifact = record_projection_layout(
-        model, package, version, project_config=True, layout=layout,
+        model,
+        package,
+        version,
+        project_config=True,
+        layout=layout,
     )
     try:
         basis = json.loads(artifact)["basis"]
     except (ValueError, KeyError, TypeError) as error:
-        raise ValueError("Missing checked C213 projection layout basis") from error
+        raise ValueError(
+            "Missing checked C213 projection layout basis"
+        ) from error
     if (
         basis["model_sha256"] != admitted["model_json_sha256"]
-        or basis["model_build_receipt_sha256"] != admitted["build_receipt_sha256"]
+        or basis["model_build_receipt_sha256"]
+        != admitted["build_receipt_sha256"]
     ):
-        raise ValueError("Checked C213 Model build changed during projection layout generation")
-    return artifact
+        raise ValueError(
+            "Checked C213 Model build changed during projection layout generation"
+        )
+    return artifact, record_projection_program(
+        artifact, model, package, version, statements=statements
+    )
+
+
+def write_projection_artifacts(root, layout, program):
+    for name, raw in (
+        ("projection-layout.json", layout),
+        ("projection-program.json", program),
+    ):
+        with (root / name).open("xb") as output:
+            output.write(raw)
 
 
 def main():
@@ -70,13 +153,16 @@ def main():
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
     package_root = args.package_root.resolve(strict=True)
-    raw = build_projection_layout(
-        args.repo.resolve(strict=True), args.lean.resolve(strict=True),
-        package_root / "model.json", package_root / "model-package",
-        package_root / "formal-package", package_root / "rule-package", effective=False,
+    artifacts = build_projection_artifacts(
+        args.repo.resolve(strict=True),
+        args.lean.resolve(strict=True),
+        package_root / "model.json",
+        package_root / "model-package",
+        package_root / "formal-package",
+        package_root / "rule-package",
+        effective=False,
     )
-    with (package_root / "projection-layout.json").open("xb") as output:
-        output.write(raw)
+    write_projection_artifacts(package_root, *artifacts)
 
 
 if __name__ == "__main__":

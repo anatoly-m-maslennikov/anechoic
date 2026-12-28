@@ -1,51 +1,38 @@
-"""C201/C211/C202 integration: one issued root Declaration, two retained generations."""
+"""Resident Loader integration: one exact Project Declaration, two generations."""
 
 import argparse
-from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from time import monotonic
 
-from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
-    Change,
-    _admitted,
+from .._loader_replies import _covers, start_loaders, stop_loaders
+from .._staging_binding import verify_project_declaration
+from ..test_support.native_loader.native_loader__shared import resident_loader
+from .native_fixture import (
+    native_project,
+    next_committed_generation,
+    prepare_source,
+    reader,
 )
-from ..live_project_owner import LiveProjectOwner
-from ._live_fixture import selected
-from .runtime_staging_process import reader
 
 
-def next_load(owner):
-    deadline = monotonic() + 8
-    while monotonic() < deadline:
-        if (reply := owner.poll("edited", "g2", timeout=0.2)) is not None:
-            assert reply.result is not None, reply.error
-            return reply.result
-    raise AssertionError(
-        "The selected root Declaration produced no watcher load"
-    )
-
-
-def rejects_root(admission, candidate):
+def rejects_root(project, atoms, candidate):
     try:
-        LiveProjectOwner(replace(admission, project_declaration=candidate))
+        verify_project_declaration(project, atoms, candidate)
     except ValueError:
         return
     raise AssertionError(f"Invalid Project root accepted: {candidate.name}")
 
 
 def check(binary, carrier):
-    with TemporaryDirectory(prefix="c201-exact-root-", dir="/tmp") as sandbox:
-        admission, grants, _, source = selected(
-            binary, Path(sandbox).resolve()
-        )
-        exact = admission.project_root / carrier.name
-        rejects_root(admission, exact)
+    with native_project(binary) as (root, _, _, grants, adapter):
+        project, atoms, source = prepare_source(root)
+        exact = project / carrier.name
+        rejects_root(project, atoms, exact)
         exact.mkdir()
-        rejects_root(admission, exact)
+        rejects_root(project, atoms, exact)
         exact.rmdir()
         exact.symlink_to(source)
-        rejects_root(admission, exact)
+        rejects_root(project, atoms, exact)
         exact.unlink()
         original = carrier.read_text(encoding="utf-8")
         exact.write_text(original, encoding="utf-8")
@@ -53,56 +40,55 @@ def check(binary, carrier):
             "AN-S-9999-SWE-PROJECT_DECLARATION--unselected.md"
         )
         unrelated.write_text(original, encoding="utf-8")
-        owner = LiveProjectOwner(replace(admission, project_declaration=exact))
-        try:
-            first = owner.start("fresh", "startup", "g1").result
-            assert first is not None and not first.format_issues
-            assert owner.staging is not None
-            assert {change.path for change in first.request.changes} == {
-                str(exact),
-                str(source),
-            }
+        verify_project_declaration(project, atoms, exact)
+        manifest = sha256(exact.read_bytes()).hexdigest()
+        with resident_loader(
+            adapter, grants, atoms, declaration=exact, manifest=manifest
+        ) as (loader, binding):
+            address = loader.address
+            (writer_id,) = loader.writer_ids
+            first = start_loaders(address, binding, "startup", "g1", writer_id)
+            assert (
+                first.registration is not None and first.stage is not None
+            ), first
+            committed, batch = first.stage["committed"], first.stage["batch"]
+            assert (
+                isinstance(committed, dict) and not committed["format_issues"]
+            )
+            assert isinstance(batch, dict)
+            assert {
+                change["path"] for change in batch["observed_effects"]
+            } == {str(exact), str(source)}
             for path in (unrelated, exact / "descendant.md"):
-                forged = replace(
-                    first.request, changes=(Change("created", str(path)),)
-                )
-                assert not _admitted(
-                    admission.scope, owner.staging.admission, forged
-                )
+                assert not _covers(binding, str(path))
             exact.write_text(
                 original.replace(
                     "## Purpose\n", "## Purpose\n\nNative edit evidence.\n", 1
                 ),
                 encoding="utf-8",
             )
-            second = next_load(owner)
-            assert {change.path for change in second.request.changes} == {
-                str(exact)
-            }
-            assert (
-                second.request.previous_generation == "g1"
-                and second.request.generation == "g2"
-            )
-            assert (
-                second.database_commit.commit_id
-                != first.database_commit.commit_id
-            )
-            rows = reader(owner._adapter, grants)(
-                "SELECT filename, valid_from, valid_until FROM anechoic_loader.stg_atoms ORDER BY filename, valid_from"
+            rows = reader(adapter, grants)
+            next_committed_generation(rows, ("g1",))
+            actual = rows(
+                "SELECT filename, valid_from, valid_until FROM "
+                "anechoic_loader.stg_atoms ORDER BY filename, valid_from"
             )
             expected = sorted(
-                [
+                (
                     [exact.name, 1, 2],
                     [exact.name, 2, None],
                     [source.name, 1, None],
-                ],
+                ),
                 key=lambda row: (row[0], row[1]),
             )
-            assert rows == expected, rows
-        finally:
-            owner.stop()
+            assert actual == expected, actual
+            stopped = stop_loaders(address, binding, "startup", "stop-1")
+            assert stopped.error is None and stopped.removal is not None, (
+                stopped
+            )
+        assert loader.process.returncode == 0 and not address.exists()
     print(
-        "PASS exact Project Declaration staged at g1 and refreshed at g2; missing file, directory, symlink, sibling and descendant refused"
+        "PASS real resident Loader committed exact Declaration and edit, excluded sibling and descendant, then removed the registration"
     )
 
 

@@ -2,8 +2,30 @@ import AnechoicLoadSolution
 
 namespace Anechoic.AnechoicLoad.AtomicReview
 open Lean LocalDatabase Foreground
-open Anechoic.Programmatic (RuntimeScope)
+open Anechoic.Programmatic (RuntimeScope WatcherAdmission ChangeEffect withinRoots)
 open Anechoic.Programmatic.Endpoint (LoaderBatch)
+
+/-- Owner-local observation basis of the resident C211 registration. -/
+structure AtomicWatcherAdmission where
+  watcher : WatcherAdmission
+  projectDeclaration : Option String
+
+def admitsAtomicLoad (database : ProjectDatabase) (admitted : AtomicWatcherAdmission) (request : LoadRequest) : Bool :=
+  let watcher := admitted.watcher
+  let roots := watcher.roots .anechoic
+  let exact := admitted.projectDeclaration
+  let batch := request.batch
+  let directories := batch.coveredPaths.filter (fun path => some path != exact)
+  let declared := batch.coveredPaths.any (fun path => exact == some path)
+  !request.attempt_id.trimAscii.isEmpty && !batch.generation.trimAscii.isEmpty &&
+    batch.previousGeneration != some batch.generation && batch.basis.isNone &&
+    (batch.phase == .foreground || batch.phase == .continuous) &&
+    ((batch.phase == .foreground) == batch.previousGeneration.isNone) &&
+    batch.scope == database.scope && batch.scope == watcher.scope && batch.watcher == watcher.id &&
+    (if batch.phase == .foreground then batch.coveredPaths == roots ++ exact.toList
+      else batch.coveredPaths.all (fun path => exact == some path || withinRoots roots path)) &&
+    (batch.observedEffects.flatMap ChangeEffect.paths).all (fun path =>
+      (declared && exact == some path) || withinRoots directories path)
 
 private def attempts := "anechoic_loader.stg_ops_load_attempts"
 private def pin := "temp.main.c211_attempt_generation"
@@ -151,16 +173,28 @@ private def coverageMatches (p : CheckedProjectionBasis) (rows : QueryRows) : Bo
 def confirmCapture (issued : IssuedLoad) (observation : TransactionObservation) :
     Except AtomicLoadFailure AtomicLoadReceipt := do
   let transaction := issued.transaction.transaction_id
-  let result ← match classify_transaction_result issued.transaction observation with
-    | some (.ok result) => pure result
+  let commit ← match classify_transaction issued.transaction observation with
+    | some (.ok commit) =>
+      if commit.commit_id.trimAscii.isEmpty then throw (.unmatched_settlement transaction) else pure commit
     | some (.error error) => throw (.database error)
     | none => throw (.unmatched_settlement transaction)
+  let .committed _ results := observation | throw (.unmatched_settlement transaction)
   let p := issued.projection
-  match result.results[issued.checkedIndex]? with
+  unless results.length == issued.transaction.rest.length + 1 do
+    throw (.incomplete_projection transaction)
+  match results[issued.checkedIndex]? with
   | some (some checked) =>
     if coverageMatches p checked then
-      return ⟨p.scope, p.attempt, p.generation, p.model, p.artifact, result.receipt, issued.batch, issued.issue_paths⟩
+      return ⟨p.scope, p.attempt, p.generation, p.model, p.artifact, commit, issued.batch, issued.issue_paths⟩
     else throw (.incomplete_projection transaction)
   | _ => throw (.incomplete_projection transaction)
+
+structure AtomicLoadPorts where
+  loader : LoadPorts
+  observe : TransactionRequest → String × TransactionObservation
+
+def solution_type (contract : FormalSpec.Api.ApcContract AnechoicLoad.access) : Type :=
+  ProjectDatabase → AtomicWatcherAdmission → AtomicLoadPorts → CheckedProjectionBasis → String →
+    contract.input.parameters → contract.output
 
 end Anechoic.AnechoicLoad.AtomicReview

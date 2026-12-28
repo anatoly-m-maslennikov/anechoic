@@ -9,16 +9,11 @@ from uuid import uuid4
 
 from bootstrap_validation_process import INERT, populate
 
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.native_fixture import (
-    drop_relay,
-)
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.runtime_staging_process import (
-    ObservedWatcher,
-    await_batch,
-)
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.project_staging_runtime import (
-    ProjectStagingBinding,
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.test_support.project_staging_runtime__shared import (
     ProjectStagingRuntime,
+)
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.test_support.staging_binding.staging_binding__shared import (
+    ProjectStagingBinding,
 )
 from ENGINE_STUDIO_C200.LIBRARIES.schema_setup.declarations import (
     owner_catalog,
@@ -49,6 +44,13 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publis
     publish_atoms_and_relations,
     publish_atoms_and_relations_from_evidence,
     verify_retained_projection_layout,
+)
+from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.test_support.native_commit_relay__pub import (
+    drop_relay,
+)
+from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.test_support.native_source_watcher__pub import (
+    ObservedWatcher,
+    await_batch,
 )
 
 
@@ -225,6 +227,10 @@ def preflight_controls(binding, job, staged, image):
 
 
 def receiver_controls(binding, selection, image, writer_id, commit, effects):
+    """Check retained rows and staging evidence separately.
+
+    Exact DB rows cannot validate the writer, settlement or commit ID.
+    """
     receive = partial(
         read_snapshot,
         binding.reader_adapter,
@@ -260,8 +266,6 @@ def receiver_controls(binding, selection, image, writer_id, commit, effects):
         else:
             raise AssertionError(f"Receiver accepted a wrong {label}")
 
-    # Both checks are required: the exact DB rows above cannot authenticate
-    # a wrong writer, missing settlement, or a different nonempty commit ID.
     def verify(writer, receipt, confirmed):
         verify_staging_evidence(
             selection.attempt_id,
@@ -474,8 +478,10 @@ def check_publish(binary, image):
 
 
 def check_reconcile_plan(binding, job, staged, image, layout):
-    # Planning reuses the verified definition and native guard without a C217
-    # predecessor receipt. This deliberately does not dispatch a write.
+    """Reuse the verified definition and native guard in a plan-only check.
+
+    No C217 predecessor receipt is required and no write is dispatched.
+    """
     job = replace(job, job_id="reconcile-plan")
     request = staged.request
     snapshot = read_snapshot(
@@ -540,9 +546,11 @@ def check_changed_snapshot_rolls_back(binary, image):
             )
 
             def compile_and_change(image, arguments):
+                """Leave the selected attempt retained and committed after drift.
+
+                Only the C217 transaction's exact row guard detects the change.
+                """
                 plan = compile_publication(image, arguments)
-                # Fixture-induced drift leaves the selected attempt retained and
-                # committed. Only the C217 transaction's exact row guard sees it.
                 staging.adapter.write_sql(
                     staging.writer,
                     "test-drift",

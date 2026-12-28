@@ -19,9 +19,6 @@ from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.canon_rebuild import (
     CanonStores,
     rebuild_canon,
 )
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.runtime_staging_process import (
-    ObservedWatcher,
-)
 from ENGINE_STUDIO_C200.PROCESSORS_C204.ARCHITECTURE_C215.local_lean_compiler import (
     LocalLeanCompiler,
 )
@@ -39,6 +36,9 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.model_build__shared i
 )
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_STRUCTURE_C214.regular_structure import (
     StructureStore,
+)
+from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.test_support.native_source_watcher__pub import (
+    ObservedWatcher,
 )
 
 

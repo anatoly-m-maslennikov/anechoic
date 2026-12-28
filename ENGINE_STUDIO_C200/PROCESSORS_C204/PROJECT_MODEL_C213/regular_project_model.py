@@ -9,7 +9,10 @@ from ..ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relations__shared imp
     ProjectionBinding,
     ProjectionCommit,
 )
-from .build_projection_layout import build_projection_layout
+from .build_projection_layout import (
+    build_projection_artifacts,
+    write_projection_artifacts,
+)
 from .lean_engine.model_build_receipt__shared import require_model_build
 from .lean_engine.project_declarations import (
     AdmittedProjectDeclaration,
@@ -41,7 +44,10 @@ _COMPLETE_ATTEMPT = (
 
 def _commit(store, transaction, writes):
     return store.writer_adapter.write_sql(
-        store.writer, transaction, transaction, statements=writes,
+        store.writer,
+        transaction,
+        transaction,
+        statements=writes,
         batch_context=store.publish,
     )["outcome"]["commit_id"]
 
@@ -82,16 +88,24 @@ def publish_project_model(
         )
         for row in inputs.declarations
     )
-    prepared = prepare_project_declarations(lean, canonical_model, canonical_package, declarations)
+    prepared = prepare_project_declarations(
+        lean, canonical_model, canonical_package, declarations
+    )
     input_basis = json.dumps(
         compiler_attempt_basis(inputs.declarations, prepared),
-        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
     )
     attempt = [store.publish.instance_id, invocation, input_basis]
-    _commit(store, f"{invocation}/pending", [
-        inputs.guard(),
-        (_START_ATTEMPT, attempt),
-    ])
+    _commit(
+        store,
+        f"{invocation}/pending",
+        [
+            inputs.guard(),
+            (_START_ATTEMPT, attempt),
+        ],
+    )
     package = compile_prepared_project_declarations(prepared, destination)
     pin = require_model_build(package.model, package.package, prepared.version)
     raw = package.model.read_bytes()
@@ -103,12 +117,16 @@ def publish_project_model(
             "Effective package does not match the checked C213 output"
         )
     model, templates = decode_model(raw)
-    layout = build_projection_layout(
-        Path(__file__).resolve().parents[3], lean, package.model,
-        package.package, formal_package, rule_package, effective=True,
+    artifacts = build_projection_artifacts(
+        Path(__file__).resolve().parents[3],
+        lean,
+        package.model,
+        package.package,
+        formal_package,
+        rule_package,
+        effective=True,
     )
-    with (package.model.parent / "projection-layout.json").open("xb") as output:
-        output.write(layout)
+    write_projection_artifacts(package.model.parent, *artifacts)
     writes = [
         inputs.guard(),
         (_CHECK_ATTEMPT, attempt),

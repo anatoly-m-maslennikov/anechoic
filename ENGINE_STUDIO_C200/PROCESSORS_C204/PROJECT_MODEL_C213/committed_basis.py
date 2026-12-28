@@ -1,5 +1,6 @@
 """Compare the C213 publication with the Model paired to a compiled validator."""
 
+
 def verify_committed_basis(basis, document, models, templates):
     if (
         len(models) != 1

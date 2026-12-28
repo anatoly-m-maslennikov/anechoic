@@ -35,7 +35,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          crate=ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115
+          crate=ENGINE_STUDIO_C200/DB_SERVER_C202
           test -f "$crate/src/c202/execute_query/write_statement_count.rs"
           test -f "$crate/verification/core_generated_rust__shared.py"
           test -f "$crate/verification/WriteStatementCountComparison.lean"

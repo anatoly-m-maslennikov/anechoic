@@ -4,6 +4,8 @@ import ast
 
 from ._python_model_shapes import (
     RECORD_METHODS as RECORD_METHODS,
+)
+from ._python_model_shapes import (
     _dictionary_fields,
     _dictionary_record,
     _exemptions,
@@ -13,7 +15,6 @@ from ._python_model_shapes import (
     _plain_record,
     _union_types,
 )
-
 
 FORBIDDEN = {
     "dataclasses.dataclass",
@@ -113,13 +114,17 @@ class _ModelVisitor(ast.NodeVisitor):
         self.dictionary_literals = dictionaries
         self.model_tags, self.in_loop = tags, in_loop
 
-    def visit_FunctionDef(self, node):
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef):
         self._scope(node)
         self.bindings.pop(node.name, None)
         self.dictionary_literals.pop(node.name, None)
         self.model_tags.pop(node.name, None)
 
-    visit_AsyncFunctionDef = visit_FunctionDef
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
 
     def visit_Call(self, node):
         name = _name(node.func, self.bindings)
@@ -158,22 +163,24 @@ class _ModelVisitor(ast.NodeVisitor):
         for item in after:
             self.visit(item)
 
-    def visit_For(self, node):
+    def _visit_for(self, node: ast.For | ast.AsyncFor) -> None:
         self.visit(node.iter)
         self._unbind(node.target)
         self._visit_loop(node.body, node.orelse)
 
-    visit_AsyncFor = visit_For
+    def visit_For(self, node: ast.For) -> None:
+        self._visit_for(node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._visit_for(node)
 
     def visit_While(self, node):
         self._visit_loop((node.test, *node.body), node.orelse)
 
     def _namespace_fields(self, node):
-        keys = (
-            _dictionary_fields(node.args[0], self.bindings)
-            if len(node.args) == 1
-            else []
-        )
+        keys: list[object] = []
+        if len(node.args) == 1:
+            keys.extend(_dictionary_fields(node.args[0], self.bindings))
         for keyword in node.keywords:
             if keyword.arg is None:
                 keys.extend(_dictionary_fields(keyword.value, self.bindings))
@@ -229,12 +236,16 @@ class _ModelVisitor(ast.NodeVisitor):
         ):
             return
         variants = _union_types(node, self.bindings)
-        if len(variants) < 2 or any(
-            not isinstance(v, ast.Name) or v.id not in self.model_tags
-            for v in variants
-        ):
+        if len(variants) < 2:
             return
-        tags = [self.model_tags[variant.id] for variant in variants]
+        tags = []
+        for variant in variants:
+            if (
+                not isinstance(variant, ast.Name)
+                or variant.id not in self.model_tags
+            ):
+                return
+            tags.append(self.model_tags[variant.id])
         if any(
             len({fields.get(key) for fields in tags}) == len(tags)
             and all(key in fields for fields in tags)

@@ -11,6 +11,7 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
 )
 
 from ..PROJECT_STRUCTURE_C214.regular_structure import (
+    RetainedStructure,
     StructureCommit,
     decode,
     digest,
@@ -31,13 +32,21 @@ WITH active_spec AS (
 ), sources AS (
   SELECT * FROM active_spec
   WHERE source IN (SELECT json_extract_string(identity, '$.source') FROM canon.mrt_endpoints)
+), import_bindings AS (
+  SELECT json_extract_string(binding.value, '$.source') AS path, binding.value AS identity
+  FROM (SELECT identity FROM canon.mrt_project UNION ALL SELECT identity FROM canon.mrt_components) owners
+  CROSS JOIN LATERAL json_each(owners.identity, '$.imports') binding
 ), owner_sources AS (
-  SELECT id, version, source, template, formal_access, formal_contract, formal_solution
+  SELECT id, version, source, template, formal_access, formal_contract, formal_solution,
+         CASE WHEN template = 'import_declaration' THEN formal_identity END AS formal_identity,
+         CASE WHEN template = 'import_declaration' THEN (
+           SELECT identity FROM import_bindings WHERE path = source) END AS import_binding
   FROM active_spec
   WHERE (template = 'project_declaration' AND source IN (
       SELECT json_extract_string(identity, '$.source') FROM canon.mrt_project))
      OR (template = 'component_declaration' AND source IN (
       SELECT json_extract_string(identity, '$.source') FROM canon.mrt_components))
+     OR (template = 'import_declaration' AND source IN (SELECT path FROM import_bindings))
 ), inputs AS (
   SELECT to_json(struct_pack(
     models := (SELECT list(m ORDER BY m.basis) FROM canon.mrt_model m),
@@ -132,6 +141,27 @@ def declaration(source):
     return row
 
 
+def _import_identity(row):
+    binding = row["import_binding"]
+    typed = identity_row(
+        {
+            **row,
+            "formal_endpoints": None,
+            "carrier_parent": binding["owner"],
+        }
+    )
+    if {**typed["identity"], "source": row["source"]} != binding:
+        raise ValueError(
+            "C215 Import Identity differs from the committed C214 binding"
+        )
+    identity = lean_section(row["formal_identity"])
+    if identity is None:
+        raise ValueError(
+            "C215 Import Declaration is missing its Formal Identity"
+        )
+    return identity
+
+
 def check_owner_sources(inputs, compiler):
     expected = {}
     selected = []
@@ -148,11 +178,18 @@ def check_owner_sources(inputs, compiler):
             expected[key] = digest(raw)
             sections.append(code)
         if sections:
+            if row["template"] == "import_declaration":
+                sections.insert(0, _import_identity(row))
             selected.append((row["id"], sections))
     rows = inputs["owner_hashes"] or []
-    observed = {(row["id"], row["version"], row["section"]): row["hash"] for row in rows}
+    observed = {
+        (row["id"], row["version"], row["section"]): row["hash"]
+        for row in rows
+    }
     if observed != expected or len(rows) != len(observed):
-        raise ValueError("C215 owner sections do not match the published hashes")
+        raise ValueError(
+            "C215 owner sections do not match the published hashes"
+        )
     for atom_id, sections in selected:
         compiler.check_owner_declaration(atom_id, sections)
     return rows
@@ -220,28 +257,36 @@ def statements(payload, predecessor, specs, hashes):
     return writes
 
 
-def verify_predecessor(store: FormalSpecStore, predecessor: StructureCommit):
+def verify_predecessor(
+    store: FormalSpecStore, predecessor: StructureCommit | RetainedStructure
+):
+    if isinstance(predecessor, RetainedStructure):
+        handle, mode = predecessor.reader, "RO"
+    elif isinstance(predecessor, StructureCommit) and (
+        predecessor.commit_id
+        and predecessor.transaction.endswith("/structure")
+    ):
+        handle, mode = predecessor.writer, "RW"
+    else:
+        raise ValueError("C215 needs settled C214 Structure evidence")
     scope = ("project", "runtime", "instance_id", "database", "storage_id")
-    writer = predecessor.writer
     if (
-        not predecessor.commit_id
-        or not predecessor.transaction.endswith("/structure")
-        or predecessor.server_instance != store.ro._server_instance
-        or writer.original_component != "C214"
-        or writer.mode != "RW"
+        predecessor.server_instance != store.ro._server_instance
+        or handle.original_component != "C214"
+        or handle.mode != mode
         or any(
-            getattr(writer, key) != getattr(store.reader, key) for key in scope
+            getattr(handle, key) != getattr(store.reader, key) for key in scope
         )
     ):
         raise ValueError(
-            "C215 needs a confirmed C214 publication on this Project DB"
+            "C215 needs C214 Structure evidence on this Project DB"
         )
 
 
 def publish_formal_spec(
     store: FormalSpecStore,
     invocation: str,
-    predecessor: StructureCommit,
+    predecessor: StructureCommit | RetainedStructure,
     compiler,
 ):
     """Dispatch once. Refusal and unknown settlement propagate without retry."""

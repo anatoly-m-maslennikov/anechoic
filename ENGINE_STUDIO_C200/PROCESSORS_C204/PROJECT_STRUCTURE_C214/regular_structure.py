@@ -230,15 +230,13 @@ class StructureStore:
         self.writer_adapter._execute_batch_context(self.publish)
 
 
-def publish_structure(store, invocation, expected_model_basis):
-    """Read and compile once. Propagate a refused or unknown write without retry."""
-    store.verify()
-    ((models, identities, hashes, verified),) = store.reader_adapter.read_sql(
-        store.reader,
+def _read_inputs(adapter, reader, read, invocation, expected_model_basis):
+    ((models, identities, hashes, verified),) = adapter.read_sql(
+        reader,
         f"{invocation}/inputs",
         SNAPSHOT,
         [False, None, None, None],
-        context=store.read,
+        context=read,
     )["data"]["rows"]
     if verified is not True:
         raise ValueError("Invalid C214 snapshot reply")
@@ -252,6 +250,11 @@ def publish_structure(store, invocation, expected_model_basis):
         raise ValueError(
             "C214 input Model does not match the admitted publication basis"
         )
+    return snapshot, model
+
+
+def _publish_inputs(store, invocation, expected_model_basis, snapshot, model):
+    identities = snapshot[1]
     rows = [identity_row(row) for row in decode(identities)]
     project, components, endpoints, warnings = compile_structure(
         decode(model["model"]), rows
@@ -287,4 +290,112 @@ def publish_structure(store, invocation, expected_model_basis):
         store.writer,
         store.writer_adapter._server_instance,
         reply["outcome"]["commit_id"],
+    )
+
+
+def publish_structure(store, invocation, expected_model_basis):
+    """Read and compile once. Propagate a refused or unknown write without retry."""
+    store.verify()
+    snapshot, model = _read_inputs(
+        store.reader_adapter,
+        store.reader,
+        store.read,
+        invocation,
+        expected_model_basis,
+    )
+    return _publish_inputs(
+        store, invocation, expected_model_basis, snapshot, model
+    )
+
+
+_STORED = """
+SELECT
+ (SELECT to_json(list(p))::VARCHAR FROM canon.mrt_project p) AS projects,
+ (SELECT coalesce(to_json(list(c)), '[]'::JSON)::VARCHAR FROM canon.mrt_components c) AS components,
+ (SELECT coalesce(to_json(list(e)), '[]'::JSON)::VARCHAR FROM canon.mrt_endpoints e) AS endpoints,
+ (SELECT coalesce(to_json(list(a ORDER BY a.id,a.section)), '[]'::JSON)::VARCHAR FROM
+   (SELECT id,version,section,hash FROM canon.ops_structure_applied) a) AS applied
+"""
+
+
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
+class RetainedStructure:
+    model_basis: str
+    structure_basis: str
+    identity_basis: str
+    reader: InstanceOf[Connection]
+    server_instance: str
+
+
+def _retained_shape(projects, components, endpoints, reader, server_instance):
+    projects = decode(projects)
+    if not isinstance(projects, list) or len(projects) != 1:
+        raise ValueError("Expected one installed C214 Project Structure")
+    (project,) = projects
+    basis = project["basis"]
+    branches = []
+    for text in (components, endpoints):
+        rows = decode(text)
+        identities = {row["id"]: row["identity"] for row in rows}
+        if len(identities) != len(rows) or any(
+            row["basis"] != basis for row in rows
+        ):
+            raise ValueError(
+                "Installed C214 rows differ from their Structure basis"
+            )
+        branches.append(identities)
+    if (
+        not branches[0]
+        or digest(
+            document([project["model_basis"], project["identity"], *branches])
+        )
+        != basis
+    ):
+        raise ValueError(
+            "Installed C214 Structure content differs from its basis"
+        )
+    return RetainedStructure(
+        project["model_basis"],
+        basis,
+        project["identity_basis"],
+        reader,
+        server_instance,
+    )
+
+
+def settle_retained_structure(
+    adapter, reader, read, invocation, expected_model_basis, open_writer
+):
+    """Reuse verified unchanged Structure, or publish once from changed inputs.
+
+    A reused basis is deliberately not a fresh writer receipt. No table is
+    created here. A missing or internally mismatched installed basis is an
+    explicit error rather than permission to reinstall it.
+    """
+    if reader.mode != "RO" or reader.original_component != "C214":
+        raise ValueError(
+            "C214 retained verification requires its admitted reader"
+        )
+    snapshot, model = _read_inputs(
+        adapter, reader, read, invocation, expected_model_basis
+    )
+    ((projects, components, endpoints, applied),) = adapter.read_sql(
+        reader,
+        f"{invocation}/retained",
+        _STORED,
+        context=read,
+    )["data"]["rows"]
+    hold = _retained_shape(
+        projects, components, endpoints, reader, adapter._server_instance
+    )
+    if (
+        hold.model_basis == expected_model_basis
+        and hold.identity_basis == digest(snapshot[1])
+        and decode(applied) == decode(snapshot[2])
+    ):
+        return hold
+    store = open_writer()
+    store.verify()
+    return _publish_inputs(
+        store, invocation, expected_model_basis, snapshot, model
     )

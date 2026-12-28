@@ -7,8 +7,12 @@ import sys
 from hashlib import sha256
 
 import pytest
-from LAYER_1_TEST_GATES_C96 import boundary_lint
+from LAYER_1_TEST_GATES_C96 import boundary_lint, studio_boundary_inputs
 
+_STUDIO = "ENGINE_STUDIO_C200"
+_TOOLS = f"{_STUDIO}/TOOLS_C205"
+_LIFECYCLE = f"{_TOOLS}/ATOM_REVISION_LIFECYCLE_TOOLS_C218"
+_RUNTIME = f"{_STUDIO}/ENGINE_RUNTIME_C201"
 _TEMPLATES = (
     "project_declaration",
     "component_declaration",
@@ -101,9 +105,12 @@ def studio(tmp_path):
             },
         )
     }
-    for cid, name, access in (
-        ("C200", "Studio", None),
-        ("C14", "Shared", {"code": {"exports": {}}}),
+    for cid, name, parent, access in (
+        ("C200", "Studio", "C00", None),
+        ("C201", "Runtime", "C200", None),
+        ("C205", "Tools", "C200", None),
+        ("C218", "Lifecycle", "C205", None),
+        ("C14", "Shared", "C00", {"code": {"exports": {}}}),
     ):
         carrier = f"{control}/01_TIER_1_ARCHITECTURE/AN-S-{cid[1:]}-SWE-COMPONENT_DECLARATION--{name}.md"
         pinned[carrier] = _carrier(
@@ -111,12 +118,12 @@ def studio(tmp_path):
             carrier,
             f"AN-S-{cid[1:]}",
             "component_declaration",
-            "C00",
+            parent,
             "componentIdentity",
             {
                 "id": cid,
                 "name": name,
-                "parent": "C00",
+                "parent": parent,
                 "parameters": {"order": {"ordered": False}},
             },
             "componentPlacement",
@@ -128,33 +135,30 @@ def studio(tmp_path):
             },
             access,
         )
-    source = root / "ENGINE_STUDIO_C200" / "caller.py"
+    source = root / _RUNTIME / "caller__shared.py"
     provider = root / "SHARED_C14" / "provider__public.py"
-    for path in (source, provider):
-        path.parent.mkdir()
+    tool = root / _LIFECYCLE / "tool__public.py"
+    for path in (source, provider, tool):
+        path.parent.mkdir(parents=True)
+    tool.write_text("pass\n", encoding="utf-8")
     source.write_text("import SHARED_C14.provider__public\n", encoding="utf-8")
     provider.write_text("value = 42\n", encoding="utf-8")
     model = root / "model.json"
     digest = _json_file(model, _model())
     map_path = root / "inventory.json"
     _json_file(map_path, pinned)
-    declarations = root / "static-access.json"
-    policy = {
-        "version": 1,
-        "python_roots": ["."],
-        "components": {
-            "C14": {"path": "SHARED_C14"},
-            "C200": {
-                "path": "ENGINE_STUDIO_C200",
-                "code": {
-                    "imports": {"only": ["SHARED_C14.provider__public"]},
-                    "exports": {},
-                },
-            },
-        },
-    }
-    _json_file(declarations, policy)
-    return root, model, digest, map_path, declarations, policy, source
+    (root / _STUDIO / "PROCESSORS_C204").mkdir()
+    fixture = root, model, digest, map_path, root / "realization.json", source
+    _generate(fixture)
+    return fixture
+
+
+def _generate(studio):
+    root, model, digest, carriers, realization, _ = studio
+    _json_file(
+        realization,
+        studio_boundary_inputs.generate_realization(root, model, digest, carriers),
+    )
 
 
 def _lint(studio, *, flags=True):
@@ -174,7 +178,7 @@ def _lint(studio, *, flags=True):
             digest,
             "--studio-boundary-carriers",
             str(carriers),
-            "--studio-boundary-declarations",
+            "--studio-boundary-realization",
             str(declarations),
         ]
     framework = boundary_lint._ENGINE.parent
@@ -217,6 +221,69 @@ def test_resolved_studio_to_shared_import_is_a_c61_error(studio):
     assert '"project": "AN-S-1@1"' in result.stderr
 
 
+def _add_endpoint(studio, owner):
+    root, _, _, map_path, *_ = studio
+    inventory = json.loads(map_path.read_text())
+    carrier = (
+        "_anechoic_fixture/AN-S-7-SWE-DECLARED_PACKAGE--fixture-endpoint.md"
+    )
+    inventory[carrier] = _carrier(
+        root,
+        carrier,
+        "AN-S-7",
+        "declared_package",
+        owner,
+        "endpointIdentity",
+        {"id": "EP7", "name": "fixture_endpoint", "owner": owner},
+        "endpointPlacement",
+        {},
+    )
+    _json_file(map_path, inventory)
+    _generate(studio)
+
+
+@pytest.mark.parametrize(
+    ("owner", "folder"), [("C200", _STUDIO), ("C205", _TOOLS)]
+)
+def test_group_with_a_direct_endpoint_requires_its_own_entry(
+    studio, owner, folder
+):
+    _add_endpoint(studio, owner)
+    result = _lint(studio)
+    assert result.returncode == 2, result.stderr
+    assert (
+        f"entry in {folder}, found 0; direct C214 endpoints: EP7"
+        in result.stderr
+    )
+    assert "import denied: SHARED_C14.provider__public" in result.stderr
+
+    (studio[0] / folder / "defining__shared.py").write_text(
+        "pass\n", encoding="utf-8"
+    )
+    result = _lint(studio)
+    assert result.returncode == 1, result.stderr
+    assert "import denied: SHARED_C14.provider__public" in result.stderr
+
+
+def test_child_endpoint_does_not_require_a_parent_entry(studio):
+    _add_endpoint(studio, "C218")
+    result = _lint(studio)
+    assert result.returncode == 1, result.stderr
+    assert '"endpoints": 1' in result.stderr
+    assert "import denied: SHARED_C14.provider__public" in result.stderr
+
+
+def test_grouping_binds_the_exact_component_path(studio):
+    realization = studio[4]
+    generated = json.loads(realization.read_bytes())
+    generated["bindings"][_TOOLS] = "C218"
+    generated["bindings"][_LIFECYCLE] = "C205"
+    _json_file(realization, generated)
+    result = _lint(studio)
+    assert result.returncode == 2, result.stderr
+    assert "Generated Studio realization differs" in result.stderr
+
+
 def test_incomplete_coverage_does_not_report_clean(studio):
     studio[-1].write_text(
         "import SHARED_C14.provider__public\nimport unresolved_fixture\n",
@@ -231,11 +298,11 @@ def test_incomplete_coverage_does_not_report_clean(studio):
     assert "import denied: SHARED_C14.provider__public" in result.stderr
 
 
-def test_missing_policy_never_falls_back_to_legacy(studio):
+def test_missing_realization_never_falls_back_to_legacy(studio):
     studio[4].unlink()
     result = _lint(studio)
     assert result.returncode == 2, result.stderr
-    assert "static-access.json" in result.stderr
+    assert "realization.json" in result.stderr
     assert "ANECHOIC_STUDIO_BOUNDARY_INPUTS" not in result.stderr
     result = _lint(studio, flags=False)
     assert result.returncode == 2, result.stderr
@@ -259,22 +326,31 @@ def test_model_sha256_mismatch_is_a_preparation_error(studio):
     assert "Model SHA-256 differs" in result.stderr
 
 
-def test_broad_import_selector_is_not_admitted(studio):
-    declarations, policy = studio[4:6]
-    policy["components"]["C200"]["code"]["imports"]["only"] = ["siblings"]
-    _json_file(declarations, policy)
+def test_generated_input_cannot_add_code_access(studio):
+    realization = studio[4]
+    generated = json.loads(realization.read_bytes())
+    generated["code"] = {"imports": {"only": ["siblings"]}}
+    _json_file(realization, generated)
     result = _lint(studio)
     assert result.returncode == 2, result.stderr
-    assert "policy needs exact imports.only" in result.stderr
+    assert "Generated Studio realization differs" in result.stderr
 
 
-def test_file_owner_cannot_be_silently_attributed_to_another_component(studio):
-    declarations, policy = studio[4:6]
-    policy["components"]["C14"]["path"] = "SHARED_C14/provider__public.py"
-    _json_file(declarations, policy)
+def test_ambiguous_component_is_refused(studio):
+    duplicate = studio[0] / _STUDIO / "OTHER_RUNTIME_C201"
+    duplicate.mkdir()
+    (duplicate / "runtime__shared.py").write_text("pass\n", encoding="utf-8")
     result = _lint(studio)
     assert result.returncode == 2, result.stderr
-    assert "C30 cannot represent file-owned Component C14" in result.stderr
+    assert "Ambiguous Component path: C201" in result.stderr
+
+
+def test_missing_component_cannot_be_silently_attributed_to_its_parent(studio):
+    (studio[0] / _TOOLS / "tools__shared.py").write_text("pass\n", encoding="utf-8")
+    (studio[0] / _LIFECYCLE / "tool__public.py").unlink()
+    result = _lint(studio)
+    assert result.returncode == 2, result.stderr
+    assert "Missing Studio Component realization: C218" in result.stderr
 
 
 def test_legacy_inputs_still_route_through_c75(tmp_path, monkeypatch):

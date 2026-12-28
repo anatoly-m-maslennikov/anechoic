@@ -5,12 +5,9 @@ Uses real carrier parsing and C202/C209, with a fixture File Adapter.
 """
 
 import argparse
-import http.client
 import json
 import os
 import secrets
-import socket
-import socketserver
 import subprocess
 import sys
 import tempfile
@@ -22,6 +19,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Literal
+from unittest.mock import patch
 
 from pydantic import BaseModel, ConfigDict
 from watchdog.observers.polling import PollingObserver
@@ -34,8 +32,15 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     C209Adapter,
     DatabaseCallError,
 )
-from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203._watcher_changes import (
-    anechoic_changes,
+from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210 import file_adapter__shared
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._capture import (
+    capture_carriers,
+)
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._file_capture import (
+    FileCapture,
+)
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._watcher import (
+    ProjectWatcher,
 )
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
     Capture,
@@ -49,13 +54,9 @@ from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__
     WatcherAdmission,
     load_anechoic,
 )
-from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._capture import (
-    capture_carriers,
+from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.test_support.native_commit_relay__pub import (
+    DropRelay,
 )
-from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._file_capture import (
-    FileCapture,
-)
-from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.source_watcher import SourceWatcher
 
 ROOT = Path(__file__).resolve().parents[4]
 C211_ATOMS = (
@@ -73,76 +74,6 @@ class _Credential(BaseModel):
     component: Literal["C209"]
     token: str
     operations: tuple[str, ...]
-
-
-class UnixHttp(http.client.HTTPConnection):
-    def __init__(self, path):
-        super().__init__("localhost", timeout=10)
-        self.path = path
-
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(self.timeout)
-        self.sock.connect(str(self.path))
-
-
-class DropRelay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
-
-    def __init__(self, path, upstream, invocation):
-        self.upstream = upstream
-        self.invocation = invocation
-        self.forwards = 0
-        self.settled = False
-        self.failures = []
-        super().__init__(str(path), DropHandler)
-
-
-class DropHandler(socketserver.StreamRequestHandler):
-    def handle(self):
-        server = self.server
-        assert isinstance(server, DropRelay)
-        try:
-            line = self.rfile.readline()
-            if not line:
-                return
-            method, route, _ = line.decode("ascii").split(" ", 2)
-            headers = {}
-            while True:
-                line = self.rfile.readline()
-                if line in (b"\r\n", b"\n"):
-                    break
-                key, value = line.decode("latin-1").split(":", 1)
-                headers[key.strip()] = value.strip()
-            payload = self.rfile.read(int(headers["Content-Length"]))
-            request = json.loads(payload)
-            target = request.get("invocation_id") == server.invocation
-            if target:
-                assert route == "/execute_query" and method == "POST"
-                server.forwards += 1
-            upstream = UnixHttp(server.upstream)
-            try:
-                upstream.request(method, route, body=payload, headers=headers)
-                reply = upstream.getresponse()
-                body = reply.read()
-                if target:
-                    assert reply.status == 200, (reply.status, body)
-                    assert (
-                        json.loads(body)["outcome"]["settlement"]
-                        == "committed"
-                    )
-                    server.settled = True
-                    return
-                response = (
-                    f"HTTP/1.1 {reply.status} {reply.reason}\r\n"
-                    f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
-                    "Connection: close\r\n\r\n"
-                ).encode() + body
-                self.wfile.write(response)
-            finally:
-                upstream.close()
-        except Exception as exc:
-            server.failures.append(exc)
 
 
 def _ddl(name):
@@ -275,7 +206,9 @@ def _grant(ctx, mode=None, *, token, path=None, opening=None, internal=False):
     return row
 
 
-def check(binary, *, model_cases=None, registration_cases=None, project="c211-test"):
+def check(
+    binary, *, model_cases=None, registration_cases=None, project="c211-test"
+):
     with tempfile.TemporaryDirectory(
         prefix="c211-process-", dir="/tmp"
     ) as directory:
@@ -368,11 +301,15 @@ def check(binary, *, model_cases=None, registration_cases=None, project="c211-te
             _install_schema(adapter(schema_open), schema)
             sequence = 0
 
-            def rows(sql):
+            def rows(sql, parameters=()):
                 nonlocal sequence
                 sequence += 1
                 return read_adapter.read_sql(
-                    reader, f"inspect-{sequence}", sql, context=read
+                    reader,
+                    f"inspect-{sequence}",
+                    sql,
+                    parameters,
+                    context=read,
                 )["data"]["rows"]
 
             if registration_cases is not None:
@@ -717,12 +654,12 @@ def check_live_sources(root, scope, rows, adapter, writer, statement, batch):
     source = atoms / artifact.name
     source.write_bytes(authored)
     admission = WatcherAdmission(scope, "real-shared-watcher", (str(atoms),))
-    watch = SourceWatcher(
-        project,
-        atoms,
-        implementation_root=implementations,
-        observer_factory=lambda: PollingObserver(timeout=0.05),
-    )
+    with patch.object(
+        file_adapter__shared,
+        "Observer",
+        return_value=PollingObserver(timeout=0.05),
+    ):
+        watch = ProjectWatcher(admission.watcher_id)
 
     def load(attempt, generation, previous, changes):
         request = LoadRequest(
@@ -744,18 +681,20 @@ def check_live_sources(root, scope, rows, adapter, writer, statement, batch):
             batch_grant=batch,
         )
 
-    def await_changes(predicate):
-        events = []
+    def await_changes(registration, predicate):
+        changes = []
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            events.extend(watch.changes(timeout=0.1))
-            changes = anechoic_changes(project, admission.roots, events)
+            for observed in watch.drain():
+                assert observed.registration is registration
+                changes.extend(observed.changes)
             if predicate(changes):
-                return changes, events
-        raise AssertionError(f"No expected watcher event: {events!r}")
+                return tuple(changes)
+            time.sleep(0.1)
+        raise AssertionError(f"No expected watcher event: {changes!r}")
 
-    watch.start()
     try:
+        registration = watch.register(admission)
         error = _fail(
             "invalid_capture",
             lambda: load("missed-source", "missed", None, ()),
@@ -778,8 +717,9 @@ def check_live_sources(root, scope, rows, adapter, writer, statement, batch):
             authored.rstrip(b"\n")
             + f"\n\n## Fixture Evidence\n\n{evidence}\n".encode()
         )
-        updated, _ = await_changes(
-            lambda events: Change("changed", str(source)) in events
+        updated = await_changes(
+            registration,
+            lambda events: Change("changed", str(source)) in events,
         )
         assert all(
             str(implementations) not in path
@@ -791,8 +731,9 @@ def check_live_sources(root, scope, rows, adapter, writer, statement, batch):
         )
         dest = atoms / "moved.md"
         source.rename(dest)
-        moved, _ = await_changes(
-            lambda events: Change("renamed", str(source), str(dest)) in events
+        moved = await_changes(
+            registration,
+            lambda events: Change("renamed", str(source), str(dest)) in events,
         )
         third = _success(
             load("watched-move", "g7", second.request.generation, moved)
@@ -800,12 +741,16 @@ def check_live_sources(root, scope, rows, adapter, writer, statement, batch):
         assert third.database_commit.transaction_id == "watched-move/stage"
         history = rows(
             "SELECT filename, header, content, valid_from, valid_until "
-            "FROM anechoic_loader.stg_atoms WHERE valid_from >= 5 ORDER BY valid_from"
+            "FROM anechoic_loader.stg_atoms "
+            "WHERE filepath IN (?, ?) ORDER BY valid_from",
+            (str(source), str(dest)),
         )
+        assert len(history) == 3, history
+        initial_generation = history[0][3]
         assert [(name, start, end) for name, _, _, start, end in history] == [
-            (source.name, 5, 6),
-            (source.name, 6, 7),
-            (dest.name, 7, None),
+            (source.name, initial_generation, initial_generation + 1),
+            (source.name, initial_generation + 1, initial_generation + 2),
+            (dest.name, initial_generation + 2, None),
         ]
         headers = [json.loads(header) for _, header, _, _, _ in history]
         assert headers[0] == headers[1] == headers[2]

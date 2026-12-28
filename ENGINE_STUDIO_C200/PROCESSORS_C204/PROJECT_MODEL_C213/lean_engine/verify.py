@@ -14,7 +14,10 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from time import monotonic
 
-from .model_build_receipt__shared import record_model_build, require_model_build
+from .model_build_receipt__shared import (
+    record_model_build,
+    require_model_build,
+)
 
 ENGINE = Path(__file__).resolve().parent
 MODULES = (
@@ -349,7 +352,10 @@ def _compile_module(command, scratch, sources, env, path):
     )
 
 
-_MANIFEST_DRIVER_MODULES = ("canonical_manifest_driver.lean", "manifest_build.lean")
+_MANIFEST_DRIVER_MODULES = (
+    "canonical_manifest_driver.lean",
+    "manifest_build.lean",
+)
 
 
 def _materialize_manifest_driver(sources):
@@ -383,11 +389,15 @@ def _report_manifest_debug(debug, scratch):
             try:
                 path = Path(receipt).resolve(strict=True)
                 if not path.is_relative_to(scratch_root):
-                    raise ValueError("child diagnostic outside batch scratch directory")
+                    raise ValueError(
+                        "child diagnostic outside batch scratch directory"
+                    )
                 event["child_diagnostic"] = json.loads(path.read_text())
             except (OSError, ValueError) as error:
                 event["child_diagnostic_error"] = str(error)
-        print(f"C213 debug: {json.dumps(event, sort_keys=True)}", file=sys.stderr)
+        print(
+            f"C213 debug: {json.dumps(event, sort_keys=True)}", file=sys.stderr
+        )
 
 
 def _compile_manifest_batch(
@@ -603,7 +613,8 @@ def _require_complete_manifest_roster(manifests, admitted, rejected):
         if rejected:
             details.append(f"rejected: {', '.join(sorted(rejected))}")
         raise ValueError(
-            "Incomplete Active Canonical Manifest roster; " + "; ".join(details)
+            "Incomplete Active Canonical Manifest roster; "
+            + "; ".join(details)
         )
 
 
@@ -617,21 +628,29 @@ def _canonical_source_receipt(sources, manifests, blueprint):
     document = {
         "schema": "c213-canonical-source-pins/v1",
         "active_carriers": {
-            path.relative_to(blueprint_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            path.relative_to(blueprint_root).as_posix(): hashlib.sha256(
+                path.read_bytes()
+            ).hexdigest()
             for path in carriers
         },
         "compiler_sources": {
-            path.relative_to(sources).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            path.relative_to(sources).as_posix(): hashlib.sha256(
+                path.read_bytes()
+            ).hexdigest()
             for path in paths
         },
     }
-    return (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    return (
+        json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode()
 
 
 def canonical_source_receipt(blueprint):
     """Materialize the exact default Canon compiler inputs without elaboration."""
     check_source_rosters(blueprint)
-    with tempfile.TemporaryDirectory(prefix="c213-canonical-source-basis-") as directory:
+    with tempfile.TemporaryDirectory(
+        prefix="c213-canonical-source-basis-"
+    ) as directory:
         sources = Path(directory)
         catalogs, manifests, _, rejected = prepare_sources(blueprint, sources)
         admitted = set(manifests) - rejected.keys()
@@ -713,6 +732,14 @@ def _publish_compiler_exports(tree, output, statements, boilerplate_input):
         ) from error
 
 
+def _run_regression_suites(command, sources, env, *, compile_only):
+    for suite in () if compile_only else SUITES:
+        print(f"RUN C213 {suite}", flush=True)
+        started = monotonic()
+        subprocess.run([*command, suite], check=True, cwd=sources, env=env)
+        print(f"DONE C213 {suite} ({monotonic() - started:.1f}s)", flush=True)
+
+
 def verify(
     blueprint: Path,
     lean: Path,
@@ -770,18 +797,16 @@ def verify(
         )
         _require_complete_manifest_roster(manifests, accepted, rejected)
         _assemble_package(sources, catalogs, accepted)
-        source_receipt = _canonical_source_receipt(sources, manifests, blueprint)
+        source_receipt = _canonical_source_receipt(
+            sources, manifests, blueprint
+        )
         for module in MODULES:
             _compile_module(
                 command, scratch, sources, env, Path(f"{module}.lean")
             )
-        for suite in () if compile_only else SUITES:
-            print(f"RUN C213 {suite}", flush=True)
-            started = monotonic()
-            subprocess.run([*command, suite], check=True, cwd=sources, env=env)
-            print(
-                f"DONE C213 {suite} ({monotonic() - started:.1f}s)", flush=True
-            )
+        _run_regression_suites(
+            command, sources, env, compile_only=compile_only
+        )
         _publish_compiler_exports(tree, output, statements, boilerplate_input)
         retained_graph = {
             name: imports
@@ -801,9 +826,16 @@ def verify(
                 ignore=shutil.ignore_patterns("sources", "*.json"),
             )
             if output is not None:
-                if _canonical_source_receipt(sources, manifests, blueprint) != source_receipt:
-                    raise ValueError("Canonical Model inputs changed during compilation")
-                (package_output / CANONICAL_SOURCE_PINS).write_bytes(source_receipt)
+                if (
+                    _canonical_source_receipt(sources, manifests, blueprint)
+                    != source_receipt
+                ):
+                    raise ValueError(
+                        "Canonical Model inputs changed during compilation"
+                    )
+                (package_output / CANONICAL_SOURCE_PINS).write_bytes(
+                    source_receipt
+                )
                 record_model_build(output, package_output, version)
         if delivery_output is not None:
             export_ontology_delivery(

@@ -30,7 +30,7 @@ from pydantic.dataclasses import dataclass
 TOOL_DIR = Path(__file__).resolve().parent
 RUST_PARSER = TOOL_DIR / "c202_c209_rust_ast"
 STUDIO = Path("_anechoic_anechoic/ENGINE_STUDIO_C200")
-C202 = Path("ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/src/c202")
+C202 = Path("ENGINE_STUDIO_C200/DB_SERVER_C202/src/c202")
 C209 = Path("ENGINE_STUDIO_C200/LIBRARIES/DB_ADAPTER_C209")
 
 

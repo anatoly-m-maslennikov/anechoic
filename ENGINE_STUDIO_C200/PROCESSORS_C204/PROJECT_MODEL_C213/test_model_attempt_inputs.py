@@ -73,7 +73,9 @@ class ProjectModelAttemptInputsTests(unittest.TestCase):
         )
 
         self.assertNotEqual(revised.selected_atoms, original.selected_atoms)
-        self.assertEqual(revised.formal_source_hash, original.formal_source_hash)
+        self.assertEqual(
+            revised.formal_source_hash, original.formal_source_hash
+        )
 
     def test_changed_formal_bytes_change_formal_hash(self):
         original = capture_project_model_attempt_inputs(self._declarations())
@@ -81,16 +83,24 @@ class ProjectModelAttemptInputsTests(unittest.TestCase):
             self._declarations(first_formal="def project_axiom := False\n")
         )
 
-        self.assertNotEqual(changed.formal_source_hash, original.formal_source_hash)
+        self.assertNotEqual(
+            changed.formal_source_hash, original.formal_source_hash
+        )
 
     def test_source_order_is_part_of_the_hash(self):
         declarations = self._declarations()
         original = capture_project_model_attempt_inputs(declarations)
-        reversed_basis = capture_project_model_attempt_inputs(declarations[::-1])
+        reversed_basis = capture_project_model_attempt_inputs(
+            declarations[::-1]
+        )
 
-        self.assertNotEqual(reversed_basis.formal_source_hash, original.formal_source_hash)
+        self.assertNotEqual(
+            reversed_basis.formal_source_hash, original.formal_source_hash
+        )
 
-    def _prepared(self, selected, *, order=(0, 1), first_module="ProjectAxiom"):
+    def _prepared(
+        self, selected, *, order=(0, 1), first_module="ProjectAxiom"
+    ):
         modules = (first_module, "ProjectRule")
         declarations = [
             {
@@ -103,19 +113,34 @@ class ProjectModelAttemptInputsTests(unittest.TestCase):
             }
             for index in order
         ]
-        raw = json.dumps({"canonical": [], "declarations": declarations}).encode("utf-8")
+        raw = json.dumps(
+            {"canonical": [], "declarations": declarations}
+        ).encode("utf-8")
         return PreparedProjectDeclarations(
-            Path("lean"), Path("model"), Path("package"), "Lean test fixture",
-            "a" * 64, "b" * 64, frozenset(modules), raw,
+            Path("lean"),
+            Path("model"),
+            Path("package"),
+            "Lean test fixture",
+            "a" * 64,
+            "b" * 64,
+            frozenset(modules),
+            raw,
         )
 
     def test_exact_attempt_binds_ordered_module_roster_and_request_bytes(self):
         selected = self._declarations()
         prepared = self._prepared(selected)
         evidence = compiler_attempt_basis(selected, prepared)
-        self.assertEqual(evidence["compiler_request_sha256"], sha256(prepared.request).hexdigest())
-        self.assertEqual(evidence["canonical_model_sha256"], prepared.model_sha256)
-        self.assertEqual(evidence["canonical_build_receipt_sha256"], prepared.receipt_sha256)
+        self.assertEqual(
+            evidence["compiler_request_sha256"],
+            sha256(prepared.request).hexdigest(),
+        )
+        self.assertEqual(
+            evidence["canonical_model_sha256"], prepared.model_sha256
+        )
+        self.assertEqual(
+            evidence["canonical_build_receipt_sha256"], prepared.receipt_sha256
+        )
         self.assertEqual(
             evidence["selected_modules"],
             [
@@ -125,12 +150,21 @@ class ProjectModelAttemptInputsTests(unittest.TestCase):
                     "template_id": row.template_id,
                     "viewpoint": row.viewpoint,
                 }
-                for row, name in zip(selected, ("ProjectAxiom", "ProjectRule"), strict=True)
+                for row, name in zip(
+                    selected, ("ProjectAxiom", "ProjectRule"), strict=True
+                )
             ],
         )
-        renamed = compiler_attempt_basis(selected, self._prepared(selected, first_module="Renamed"))
-        self.assertEqual(renamed["formal_source_hash"], evidence["formal_source_hash"])
-        self.assertNotEqual(renamed["compiler_request_sha256"], evidence["compiler_request_sha256"])
+        renamed = compiler_attempt_basis(
+            selected, self._prepared(selected, first_module="Renamed")
+        )
+        self.assertEqual(
+            renamed["formal_source_hash"], evidence["formal_source_hash"]
+        )
+        self.assertNotEqual(
+            renamed["compiler_request_sha256"],
+            evidence["compiler_request_sha256"],
+        )
 
     def test_exact_attempt_requires_same_selected_revisions_and_order(self):
         selected = self._declarations()
@@ -140,7 +174,9 @@ class ProjectModelAttemptInputsTests(unittest.TestCase):
         ):
             with (
                 self.subTest(prepared=prepared.request_sha256),
-                self.assertRaisesRegex(ValueError, "differs from selected input"),
+                self.assertRaisesRegex(
+                    ValueError, "differs from selected input"
+                ),
             ):
                 compiler_attempt_basis(selected, prepared)
 

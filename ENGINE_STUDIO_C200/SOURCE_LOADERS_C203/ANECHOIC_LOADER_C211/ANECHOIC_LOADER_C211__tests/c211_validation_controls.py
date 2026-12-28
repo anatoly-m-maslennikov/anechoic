@@ -32,8 +32,10 @@ PYTHON_CONTROLS = (
     (
         "raw_exception_escape",
         ENTRY,
-        "except LoadError as error:",
-        "except ValueError as error:",
+        "    except LoadError as error:\n"
+        '        if error.code != "invalid_input":',
+        "    except ValueError as error:\n"
+        '        if error.code != "invalid_input":',
         "LoadError: invalid_input",
     ),
     (

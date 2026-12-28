@@ -2,14 +2,19 @@
 
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from hashlib import sha256
 from threading import get_ident
 
 from ENGINE_STUDIO_C200.LIBRARIES.carrier_read__shared import parse_carrier
 
-from .ATOM_FILE_READER.atom_file_reader__shared import AtomFileReader, Carrier
-from .ATOM_FILE_READER.file_access import read_project_bytes
-from .ATOM_FILE_WRITER.atom_file_writer__shared import AtomFileWriter
-from .ATOM_FILE_WRITER.project_mount_grant import ProjectWriteDenied
+from .ATOM_FILE_READER.atom_file_reader__shared import (
+    AtomFileReader,
+    read_project_bytes,
+)
+from .ATOM_FILE_WRITER.atom_file_writer__shared import (
+    AtomFileWriter,
+    ProjectWriteDenied,
+)
 from .CHANGE_ATOM_STATUS.change_atom_status__shared import change_atom_status
 from .CREATE_UPDATE_ATOM.create_update_atom__shared import (
     _draft_body,
@@ -106,9 +111,6 @@ class CheckedBasis:
     def __init__(self, basis, admit):
         self.basis, self.admit = basis, admit
 
-    def atom_path(self, reference):
-        return self.basis.atom_path(reference)
-
     def component_directory(self, component):
         return self.basis.component_directory(component)
 
@@ -142,17 +144,49 @@ class DecisionFiles:
     def invoke(self, tool, arguments):
         request = parse_request(tool, arguments)
         with self.basis.owner._lifecycle:
-            return self._apply(request, self.basis.verify())
+            _, model = self.basis.verify()
+            return self._apply(request, model)
 
-    def _derive(self, request, pin, marker):
-        held = self.basis.capture_revision(
-            self.reader.read_bytes,
-            request.atom_id,
-            request.version,
-            request.status,
+    def _population(self, atom_id):
+        rows = []
+        for name in self.reader.revision_names(atom_id):
+            state = self.reader.read_revision(name).header["state"]
+            rows.append(
+                (require_version(state["version"]), state["status"], name.path)
+            )
+        if len({version for version, _, _ in rows}) != len(rows):
+            raise ValueError(
+                "Duplicate version in the Project revision history"
+            )
+        return tuple(sorted(rows))
+
+    def _select_file(self, ref):
+        source, _ = self.reader.select(self.reader.reference(ref))
+        path, raw = self.reader.read_bytes(source.path)
+        if (
+            path != source.path
+            or sha256(raw).hexdigest() != source.digest
+            or source.header["atom_family"] != "SPEC"
+        ):
+            raise ValueError("Selected Specification revision changed")
+        return source, raw
+
+    def _derive(self, request, model, marker):
+        ref = (
+            request.atom_id
+            if request.version is None
+            else f"{request.atom_id}@{request.version}"
         )
-        original = parse_carrier(held.raw, held.path)
-        source = Carrier(original.metadata, original.body, held.path, "")
+        if request.status == "draft":
+            ref += "-draft"
+        source, raw = self._select_file(ref)
+        population = self._population(request.atom_id)
+        state = source.header["state"]
+        version = state["version"]
+        if (version, state["status"], source.path) not in population:
+            raise ValueError(
+                "Source is not in the selected Project revision history"
+            )
         fields = _draft_fields({}, source)
         container = fields.get("container")
         if not isinstance(container, dict) or container.keys() != {
@@ -163,21 +197,16 @@ class DecisionFiles:
             )
 
         def recheck():
-            if self.basis.verify() != pin or pin[0] != held.publication:
-                raise ValueError(
-                    "Project publication or validator changed before file dispatch"
-                )
-            local = tuple(
-                sorted(
-                    self.reader.read_revision(name).header["state"]["version"]
-                    for name in self.reader.revision_names(atom_id)
-                )
-            )
-            expected = () if request.copy else held.versions
             if (
-                local != expected
-                or self.basis.retained_versions(held.publication, atom_id)
-                != expected
+                self.basis.verify()[1] != model
+                or self.basis.component_directory(container["component"])
+                != owner
+            ):
+                raise ValueError(
+                    "Project Model or placement changed before file dispatch"
+                )
+            if self._population(request.atom_id) != population or (
+                request.copy and self._population(atom_id)
             ):
                 raise ValueError(
                     "Target revision history changed before file dispatch"
@@ -187,7 +216,7 @@ class DecisionFiles:
         writer = Writer(
             self.reader.root, self.scope.control, self.scope, admission
         )
-        with writer.guard(lambda: writer.effect_path(held.path)):
+        with writer.guard(lambda: writer.effect_path(source.path)):
             if request.copy:
                 atom_id, version = self.reader.next_id("S"), 1
                 if "relations" in fields:
@@ -195,12 +224,12 @@ class DecisionFiles:
             else:
                 atom_id, version = (
                     request.atom_id,
-                    require_version(max(held.versions) + 1),
+                    require_version(population[-1][0] + 1),
                 )
                 relations = fields.setdefault("relations", {})
                 history = relations.get("IS_REPLACEMENT_FOR", [])
                 relations["IS_REPLACEMENT_FOR"] = list(
-                    dict.fromkeys([*history, f"{atom_id}@{held.version}"])
+                    dict.fromkeys([*history, f"{atom_id}@{state['version']}"])
                 )
             fields = _identify(fields, atom_id, version, clock=lambda: marker)
             summary, body = _draft_body(
@@ -218,27 +247,34 @@ class DecisionFiles:
                 )
             admission.checked_create(
                 writer.encode(fields, body),
-                ExactCreate(
-                    destination, writer.effect_path(held.path), held.raw
-                ),
+                ExactCreate(destination, writer.effect_path(source.path), raw),
             )
             saved = writer.create(destination, fields, body)
             return _verify(
                 self.reader, saved, destination, fields, body, ref_id
             )
 
-    def _apply(self, request, pin):
-        source = None
+    def _apply(self, request, model):
+        files = placement = None
 
         def recheck():
-            if self.basis.verify() != pin:
-                raise ValueError(
-                    "Project publication or validator changed before file dispatch"
-                )
-            if source is not None:
-                self.basis.verify_draft(
-                    source, self.reader.read_bytes(source)[1]
-                )
+            if self.basis.verify()[1] != model:
+                raise ValueError("Project Model changed before file dispatch")
+            if placement is not None:
+                component, owner = placement
+                if self.basis.component_directory(component) != owner:
+                    raise ValueError(
+                        "Project placement changed before dispatch"
+                    )
+            if files is not None:
+                source, raw, atom_id, population = files
+                if (
+                    self.reader.read_bytes(source.path) != (source.path, raw)
+                    or self._population(atom_id) != population
+                ):
+                    raise ValueError(
+                        "Project file inputs changed before dispatch"
+                    )
 
         admission = WritePreflight(recheck)
         basis = CheckedBasis(self.basis, admission)
@@ -247,13 +283,16 @@ class DecisionFiles:
         )
         marker = datetime.now(UTC).isoformat(timespec="seconds")
         if isinstance(request, DeriveDraft):
-            result = self._derive(request, pin, marker)
+            result = self._derive(request, model, marker)
         elif isinstance(request, CreateDraft):
+            placement = (
+                request.owner,
+                self.basis.component_directory(request.owner),
+            )
             result = create_update_atom(
                 self.reader,
                 writer,
                 basis,
-                read_mode="database",
                 header={
                     "atom_family": "SPEC",
                     "container": {"component": request.owner},
@@ -269,32 +308,13 @@ class DecisionFiles:
             )
         else:
             exact = f"{request.atom_id}@{request.version}-draft"
-            reference = self.reader.reference(exact)
-            path = self.basis.atom_path(reference)
-            source = path
-            self.basis.verify_draft(path, self.reader.read_bytes(path)[1])
-            prior, _ = self.reader.select(reference, projected_path=path)
-            if prior.path != path or prior.header.get("atom_family") != "SPEC":
-                raise ValueError(
-                    "Saved source does not match the committed Specification Draft"
-                )
+            source, raw = self._select_file(exact)
+            population = self._population(request.atom_id)
+            component = source.header["container"]["component"]
+            placement = (component, self.basis.component_directory(component))
+            files = (source, raw, request.atom_id, population)
             if isinstance(request, EditDraft):
-                if marker == request.expected_updated_at:
-                    raise ValueError(
-                        "A changed Draft needs a new update marker"
-                    )
-                result = create_update_atom(
-                    self.reader,
-                    writer,
-                    basis,
-                    read_mode="database",
-                    atom_id=exact,
-                    edit=True,
-                    expected_updated_at=request.expected_updated_at,
-                    summary=request.summary,
-                    content=request.content,
-                    clock=lambda: marker,
-                )
+                result = self._edit(request, exact, writer, basis, marker)
             else:
                 result = change_atom_status(
                     self.reader,
@@ -303,11 +323,25 @@ class DecisionFiles:
                     atom_id=request.atom_id,
                     version=request.version,
                     target_status="ready",
-                    read_mode="database",
                 )
                 saved = result["saved"]
                 return {"ref_id": f"{saved['atom_id']}@{saved['version']}"}
         return self._confirm_written_source(result)
+
+    def _edit(self, request, exact, writer, basis, marker):
+        if marker == request.expected_updated_at:
+            raise ValueError("A changed Draft needs a new update marker")
+        return create_update_atom(
+            self.reader,
+            writer,
+            basis,
+            atom_id=exact,
+            edit=True,
+            expected_updated_at=request.expected_updated_at,
+            summary=request.summary,
+            content=request.content,
+            clock=lambda: marker,
+        )
 
     def _confirm_written_source(self, result):
         try:

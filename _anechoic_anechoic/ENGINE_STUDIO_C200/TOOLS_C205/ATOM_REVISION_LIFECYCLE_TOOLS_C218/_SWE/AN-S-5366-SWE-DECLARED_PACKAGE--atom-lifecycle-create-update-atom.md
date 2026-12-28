@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 6
-  updated_at: '2026-12-24T20:02:59Z'
+  version: 7
+  updated_at: '2026-12-27T14:13:22Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5366@5
+  - AN-S-5366@6
 ---
 
 ## Summary
@@ -23,12 +23,16 @@ atom_lifecycle_create_update_atom
 ## Purpose
 
 Create or edit the requested Atom revision. Take the admitted Project binding
-from Backend, not a caller-supplied file path or a process-wide default. Read
-only that Project's committed basis. Resolve the exact owner and destination;
-only C218 performs and confirms the authorized file effect. Return the existing
-`source` reply with authored header text, not the Current service wrapper.
-File settlement is not staging or publication settlement. After a confirmed
-save, Runtime's watcher stages and publishes the change independently.
+from Backend, not a caller-supplied file path or a process-wide default. Find
+and read the exact source revision, where applicable, and its relevant revision
+population directly on that Project's filesystem. Read published Model and
+Structure rows for rules and placement only. Do not select sources from the
+Atom projection or require a staging, publication, or Runtime startup receipt.
+Resolve the exact owner and destination; only the Atom Revision Lifecycle Tools
+perform and confirm the authorized file effect. Return the existing `source`
+reply with authored header text, not the Current service wrapper. The ANECHOIC
+Loader independently observes and stages file updates. The reply confirms the
+file effect only and does not wait for indexing or publication.
 
 Apply the existing Endpoint operation and selector contract. Resolve the Atom
 family, Role, Template, inherited sections, Properties, Relations, initial
@@ -40,34 +44,24 @@ family, Template, Role, layout, or status allowlists in the tool or transport.
 Only the published Endpoint name, wire shape, explicit operation selector
 and correlation rules are fixed at this boundary.
 
-For Beta Local Release, the existing authoring tool also admits creating a new
-revision and creating a copy after the exact source revision has been resolved
-from the selected Project's committed publication. A revision preserves Atom
-identity and uses the Model-admitted next revision. A copy uses a new Atom
-identity and its Model-admitted initial revision. Validate each operation's
-complete proposed population and effect set, including the exact intended
-create destination. The Beta Local Release happy path for either operation
-creates one Draft and leaves the committed source unchanged. If the admitted
-Model requires additional effects, refuse this path before dispatch rather
-than carrying out a partial plan. Recheck source and destination before
-dispatch. Use the existing `atom_id`,
-`copy` and `edit` selectors and the `source` reply, not a new public tool name.
-Release verification must distinguish admitted revision and copy behavior from
-acceptance of the shared JSON input shape. The candidate checks in
-`ReleaseAuthoringPlanChecks.lean` cover allocation across every status (including
-archived revisions), a fresh copy ID, refusal of additional effects, and
-owner recheck of the exact source bytes, publication and absent destination.
-They do not replace Model/entity or post-effect read-back validation.
+For Stage 1, the existing authoring tool also admits creating a new revision
+and creating a copy from the exact source selected on disk. A revision preserves
+Atom identity and uses the Model-admitted next revision, accounting for every
+on-disk status including archived revisions. A copy uses a fresh Atom identity
+and its Model-admitted initial revision. Either operation creates one Draft
+and leaves the source unchanged. Validate the complete proposed population
+and effect set, including the exact create destination. If the admitted Model
+requires additional effects, refuse before dispatch. Use the existing `atom_id`,
+`copy` and `edit` selectors and `source` reply, not a new public tool name.
 
-Apply `Use Declared Model` for preflight and the owner-boundary
-recheck before any file effect. Check the exact source revision and any
-required update marker before applying an edit. Validate the proposed resulting carrier and applicable population on
-the same Model and retained publication: include the planned new or edited
-revision and enforce the Model's required instance, formal, and population
-constraints. Preserve source text and confirm only the planned authorized file
-effects. If the applicable rule, basis, population, placement or authority
-cannot be established, return an explicit error before mutation; do not guess,
-fall back or silently skip a check. Unknown file settlement is not retried.
+Apply `Use Declared Model` for preflight and the owner-boundary recheck. Verify
+any required update marker before editing. Recheck the exact source, relevant
+on-disk revision population, and destination under the writer guard before a
+file effect. Validate the proposed carrier and population against the admitted
+Model and matching Structure, not against a snapshot of projected Atom rows.
+Check and confirm only the planned file effects. Missing, ambiguous, or
+changed required inputs are explicit errors; do not guess, fall back, or
+silently skip a check. Unknown file settlement is not retried.
 
 ## Formal Identity
 
@@ -99,14 +93,15 @@ open Anechoic.Model AtomLifecycle.Solution
 
 @[endpoint]
 def atom_lifecycle_create_update_atom (ports : AuthoringPorts Contract.atom_lifecycle_create_update_atom.input.parameters)
-    (derived : Release.DerivedPorts Contract.atom_lifecycle_create_update_atom.input.parameters)
+    (derived : DraftFilesystem.DerivedPorts Contract.atom_lifecycle_create_update_atom.input.parameters)
     (request : Contract.atom_lifecycle_create_update_atom.input.parameters) : Contract.atom_lifecycle_create_update_atom.output := settle do
+  -- Read revision inputs on disk and read rules and placement from the published tables.
   let basis ← (ports.read_basis request).mapError Subtype.val
   unless admits_authoring_basis request.val basis.mode basis.selected do throw invalid_authoring_basis
   let schema ← (validate_model_entity basis.entity).mapError invalid_model
   match basis.mode with
   | .revise _ | .copy _ =>
-    let (destination, saved) ← Release.deriveAndSave derived request basis schema
+    let (destination, saved) ← DraftFilesystem.deriveAndSave derived request basis schema
     return source_reply destination saved
   | .create | .edit _ =>
     let some entry := toolEntries.find? (fun candidate => candidate.identity == endpoint_identity.key)

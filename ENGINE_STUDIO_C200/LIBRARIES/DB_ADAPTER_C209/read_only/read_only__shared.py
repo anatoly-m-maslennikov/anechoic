@@ -1,6 +1,7 @@
 """Bound C209 read-only query adapter for a selected Project."""
 
-from dataclasses import dataclass
+from pydantic import ConfigDict
+from pydantic.dataclasses import dataclass
 
 from ..db_adapter__shared import (
     DatabaseCallError,
@@ -9,7 +10,7 @@ from ..db_adapter__shared import (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
 class ReadOutcome:
     """The only C209 read result exposed to the C221 query service."""
 
@@ -52,7 +53,9 @@ def _failure_kind(error, exchange):
         return "sql"
     if error.code == "read_failed":
         index = error.reply["error"].get("statement_index")
-        return "sql" if type(index) is int and index == 0 else "outcome_unknown"
+        return (
+            "sql" if type(index) is int and index == 0 else "outcome_unknown"
+        )
     if error.code in ("database_unavailable", "database_grant_denied"):
         return "io"
     return "outcome_unknown"

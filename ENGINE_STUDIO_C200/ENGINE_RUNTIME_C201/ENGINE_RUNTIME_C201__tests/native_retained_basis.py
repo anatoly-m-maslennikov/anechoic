@@ -35,7 +35,7 @@ class NativeRetainedBasis(TestCase):
         self.verified = verified
 
     def seed(self, path, catalogs, mutation):
-        # Fixture creation/mutation is finished and closed before native reopen.
+        """Finish seeding and close the fixture before C202 reopens it."""
         with duckdb.connect(str(path)) as database:
             for owner in catalogs.values():
                 for sql, parameters in owner.statements():
@@ -55,10 +55,10 @@ class NativeRetainedBasis(TestCase):
                 database.execute(mutation)
 
     def model_catalog(self, views):
+        """Opt into the exact Draft view declarations only in this control."""
         catalog = owner_catalog(self.atoms, "C213", regular_canon=views)
         if not views:
             return catalog
-        # The exact view declarations are Draft, so only this control opts into them.
         drafts = self.atoms / "PROCESSORS_C204/PROJECT_MODEL_C213/01_draft"
         declarations = []
         for rev, name in (
@@ -73,6 +73,7 @@ class NativeRetainedBasis(TestCase):
         return reflect_views(self.atoms, catalog, declarations)
 
     def check(self, *, views=False, mutation=None, failure=None):
+        """Verify retained state with fixture-only grants."""
         catalogs = {
             "loader": owner_catalog(self.atoms, "C211"),
             "projection": owner_catalog(self.atoms, "C217"),
@@ -91,7 +92,6 @@ class NativeRetainedBasis(TestCase):
 
             config = _new_config()
             scope = Scope("retained-test", "native-test", str(uuid4()))
-            # These are fixture grants, not additions to packaged admission.
             issuer = _Issuer.for_existing(intake, scope, config)
             owners = {
                 name: RetainedOwner(
@@ -160,11 +160,11 @@ class NativeRetainedBasis(TestCase):
 
 
 def main():
+    """Verify the startup receipt without dispatching C217 or formal work."""
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("binary", "atoms", "model", "package", "lean"):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
-    # Verification consumes the same startup receipt; no C217/formal work is dispatched.
     image = ImageBasis(
         args.model, args.package, args.lean, args.package, args.package
     )

@@ -25,10 +25,10 @@ private def edit_ports (destination : AtomRevision) (saved : SavedSource) :
   plan_destination := fun _ _ _ => .ok ⟨destination, "atoms/revision.md", "{}", "new body"⟩
   apply_and_read := fun _ _ _ _ _ => .ok saved
 
-private def unused_derived : Release.DerivedPorts Contract.atom_lifecycle_create_update_atom.input.parameters where
-  read := fun _ _ => .error ⟨invalid_authoring_basis, rfl⟩
+private def unused_derived : DraftFilesystem.DerivedPorts Contract.atom_lifecycle_create_update_atom.input.parameters where
+  readFiles := fun _ _ => .error ⟨invalid_authoring_basis, rfl⟩
   plan := fun _ _ _ _ => .error ⟨invalid_authoring_basis, rfl⟩
-  validatePopulationAndPlacement := fun _ _ _ => .error ⟨invalid_authoring_basis, rfl⟩
+  validatePopulationAndPlacement := fun _ _ => .error ⟨invalid_authoring_basis, rfl⟩
   guardedCreate := fun _ _ => .error invalid_authoring_basis
 
 #guard

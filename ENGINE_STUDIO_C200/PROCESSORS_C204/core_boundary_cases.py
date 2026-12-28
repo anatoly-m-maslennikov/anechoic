@@ -19,7 +19,9 @@ from ARCHITECTURE_C215.formal_spec_engine__shared import (
 )
 from ARCHITECTURE_C215.local_lean_compiler import LocalLeanCompiler
 from formal_spec_fixture import declare_endpoint
-from IMPLEMENTATION_ANALYSIS_C216.local_conformance__shared import check_spec_bind
+from IMPLEMENTATION_ANALYSIS_C216.local_conformance__shared import (
+    check_spec_bind,
+)
 from PROJECT_STRUCTURE_C214.structure_engine__shared import compile_structure
 from source_binding_fixture import source_bindings
 from verify_foundation import STUDIO_SPEC, identity

@@ -23,6 +23,10 @@ build_model
 ## Purpose
 
 Build and publish the applicable Project Model and resolved Templates.
+For the Stage 1 local release, Studio serves the verified installed Model,
+resolved Templates, and paired projection SQL. The online replacement flow
+below is deferred: do not dispatch it in a running Stage 1 instance. This
+does not defer building and verifying the installed package.
 
 Use the verified Canonical Model as the base. Select Project Config
 contributions only from the settled C217 input publication for the selected

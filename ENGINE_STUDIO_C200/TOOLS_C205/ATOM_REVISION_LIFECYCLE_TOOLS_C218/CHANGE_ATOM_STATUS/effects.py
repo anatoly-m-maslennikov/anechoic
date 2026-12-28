@@ -28,7 +28,9 @@ class Effect:
             self.source,
             self.destination,
             changed_header,
-            original.content if original is not None and changed_header is not None else None,
+            original.content
+            if original is not None and changed_header is not None
+            else None,
             original.digest if original is not None else None,
         )
 

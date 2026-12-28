@@ -53,92 +53,27 @@ def endpoint_id : String := "EP12"
 ## Formal Access
 
 ```lean
-import SourceLoaderWire
-
 def access : FormalSpec.Api.Access := Anechoic.Programmatic.RuntimeEndpoint.access
 ```
 
 ## Formal Contract
 
 ```lean
-structure StoppedProject where
-  scope : RuntimeScope
-  registry : ServingRegistry
-
-inductive ProjectStopObservation where
-  | refused
-  | unknown
-  | stopped (scope : RuntimeScope) (terminal : RuntimeState)
-
-def stop_project (binding : Api.IpcBinding) : RuntimeEndpoint.Contract access where
-  binding := binding
-  call_scope := .project_runtime_instance
-  caller := .only [.external "operator"]
-  input := .call "stop_project" RuntimeScope
-  output := RuntimeEndpoint.Reply StoppedProject
-  typed_errors := RuntimeEndpoint.typed_errors StoppedProject
-  side_effects := .none
-  owner_effect := .stop_owned_project
+def stop_project (binding : Api.IpcBinding) : RuntimeEndpoint.Contract access :=
+  Anechoic.Programmatic.RuntimeStop.contract binding
 ```
 
 ## Formal Solution
 
 ```lean
-namespace Solution
-
-open RuntimeEndpoint
-open Anechoic.Programmatic.SourceLoaderWire
-
-inductive RegistrationState where
-  | not_started
-  | confirmed (receipt : RegistrationReceipt)
-  | unknown
-
--- The context argument is for the local IPC adapter, not an endpoint argument.
-abbrev RemoveRegistration := RemovalEvidence → String → StopReply
-
-def settle_removal (admission : RuntimeProjectAdmission.ProjectAdmission)
-    (registration : RegistrationReceipt) (invocation : String) (remove : RemoveRegistration)
-    (trace : String) : RuntimeEndpoint.Reply Unit := do
-  let expected := registration.project
-  let root := admission.project.root
-  let folder := root ++ (if root.endsWith "/" then "" else "/") ++ admission.project.anechoic_folder
-  let scope := admission.project.boot.scope
-  let request : RemovalEvidence := ⟨expected, registration.attempt_id, invocation⟩
-  let unknown := CallError.internal_error (.stop_outcome_unknown scope) trace
-  if expected.scope != scope || expected.anechoic_folder != folder ||
-      expected.manifest != admission.project.boot.manifest ||
-      expected.database.path != admission.project.database_path ||
-      !request.matches expected registration.attempt_id then throw unknown
-  let reply := remove request folder
-  let _ ← reply
-  if !accepts_removal folder request expected registration.attempt_id reply then throw unknown
+open RuntimeStop (OwnerObservation StoppedProject)
+open RuntimeProjectAdmission (ProjectAdmission RegistrationState)
+open SourceLoaderWire (StopRequest StopReply)
 
 @[endpoint]
-def stop_project (admission : RuntimeProjectAdmission.ProjectAdmission)
-    (registry : ServingRegistry) (state : RuntimeState) (registration : RegistrationState)
-    (invocation : String) (remove : RemoveRegistration) (stop : RuntimeScope → ProjectStopObservation)
-    (trace : String) (scope : RuntimeScope) : RuntimeEndpoint.Reply StoppedProject := do
-  if !ownsServingProject registry scope || admission.project.boot.scope != scope ||
-      state.config.map BootInput.scope != some scope then
-    throw (.invalid_input "Invalid Project stop scope")
-  match registration, state.watcher with
-  | .confirmed retained, watcher =>
-    if watcher.any (fun installed => installed.id != retained.project.watcher_id) then
-      throw (.internal_error (.stop_outcome_unknown scope) trace)
-    settle_removal admission retained invocation remove trace
-  | .unknown, _ | .not_started, some _ =>
-    throw (.internal_error (.stop_outcome_unknown scope) trace)
-  | .not_started, none => pure ()
-  let unknown := CallError.internal_error (.stop_outcome_unknown scope) trace
-  match stop scope with
-  | .refused => throw (.internal_error .stop_refused trace)
-  | .unknown => throw unknown
-  | .stopped settled terminal =>
-    if terminal.watcher.isSome || terminal.config.isSome then throw unknown
-    match releaseServingProject registry scope settled terminal with
-    | some released => pure ⟨scope, released⟩
-    | none => throw unknown
-
-end Solution
+def stop_project (admission : ProjectAdmission) (registry : ServingRegistry) (state : RuntimeState)
+    (registration : RegistrationState) (invocation : String) (remove : StopRequest → StopReply)
+    (stop : RuntimeScope → OwnerObservation) (trace : String) (scope : RuntimeScope) :
+    RuntimeEndpoint.Reply StoppedProject :=
+  RuntimeStop.stop_owned_project admission registry state registration invocation remove stop trace scope
 ```

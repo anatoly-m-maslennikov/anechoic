@@ -1,12 +1,12 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import Mock, patch
 
 import httpx
 from mcp import types
+from pydantic import BaseModel, ConfigDict
 
 from ENGINE_STUDIO_C200.API_BACKEND_C206.IWE_CONSOLE_SERVICES_C221.query_run__shared import (
     query_run,
@@ -23,14 +23,37 @@ _SQL = "SELECT text, detail FROM example"
 _AUTH = "Bearer test-admission"
 
 
+class _BackendEndpoint(BaseModel):
+    base: str
+
+
+class _Request(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    url: httpx.URL
+    headers: dict[str, str]
+
+
+class _Context(BaseModel):
+    request: _Request
+
+
+class _ExchangeId(BaseModel):
+    hex: str
+
+
+class _ReadData(BaseModel):
+    data: dict[str, list]
+
+
 class McpQueryDeliveryTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.project = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.selected = {"root": str(self.project), "instance": "instance"}
         self.backend = create_app("launch", "health", readiness_port=8000)
-        self.mcp = DecisionToolsHttp(SimpleNamespace(base="http://backend"))
-        self.context = SimpleNamespace(
-            request=SimpleNamespace(
+        self.mcp = DecisionToolsHttp(_BackendEndpoint(base="http://backend"))
+        self.context = _Context(
+            request=_Request(
                 url=httpx.URL("http://mcp/").copy_merge_params(self.selected),
                 headers={"authorization": _AUTH},
             )
@@ -46,7 +69,7 @@ class McpQueryDeliveryTests(IsolatedAsyncioTestCase):
         self.enterContext(
             patch(
                 "ENGINE_STUDIO_C200.MCP_C207.decision_tools_http.uuid4",
-                return_value=SimpleNamespace(hex=_EXCHANGE),
+                return_value=_ExchangeId(hex=_EXCHANGE),
             )
         )
 
@@ -100,7 +123,7 @@ class McpQueryDeliveryTests(IsolatedAsyncioTestCase):
             for index in range(1200)
         ]
         read = Mock(
-            return_value=SimpleNamespace(
+            return_value=_ReadData(
                 data={"column_names": ["text", "detail"], "rows": rows}
             )
         )

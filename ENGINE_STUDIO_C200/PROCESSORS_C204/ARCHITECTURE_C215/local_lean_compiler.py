@@ -12,12 +12,22 @@ from .formal_spec_engine__shared import RejectedSpec
 _lean_string = partial(json.dumps, ensure_ascii=False)
 
 
+def _split_imports(code):
+    imports = []
+    lines = code.splitlines()
+    while lines and (
+        not lines[0].strip()
+        or re.match(r"(?:(?:public|meta) )*import ", lines[0])
+    ):
+        line = lines.pop(0)
+        if line.strip():
+            imports.append(line)
+    return imports, "\n".join(lines)
+
+
 class LocalLeanCompiler:
     def __init__(self, lean, scratch, policy):
-        self.lean = lean
-        self.scratch = scratch
-        self.scratch.mkdir()
-        self.modules = {}
+        self._initialize(lean, scratch)
         report = self.scratch / "policy"
         subprocess.run(
             [
@@ -30,11 +40,30 @@ class LocalLeanCompiler:
             ],
             check=True,
         )
+        self._bind_imports(report / "runs/baseline")
+
+    @classmethod
+    def from_installed(cls, lean, scratch, verified_imports):
+        """Use the already-admitted import package without compiling the baseline again."""
+        if not (verified_imports / "LocalSolution.olean").is_file():
+            raise ValueError(
+                "Installed Architecture imports lack LocalSolution"
+            )
+        compiler = cls.__new__(cls)
+        compiler._initialize(lean, scratch)
+        compiler._bind_imports(verified_imports)
+        return compiler
+
+    def _initialize(self, lean, scratch):
+        self.lean = lean
+        self.scratch = scratch
+        self.scratch.mkdir()
+        self.modules = {}
+
+    def _bind_imports(self, imports):
         self.env = {
             **os.environ,
-            "LEAN_PATH": os.pathsep.join(
-                (str(self.scratch), str(report / "runs/baseline")),
-            ),
+            "LEAN_PATH": os.pathsep.join((str(self.scratch), str(imports))),
         }
 
     def _check(self, module, source, *, save=False):
@@ -65,20 +94,24 @@ class LocalLeanCompiler:
         imports = ["import LocalSolution"]
         bodies = []
         for code in sections:
-            lines = code.splitlines()
-            while lines and (not lines[0].strip() or re.match(
-                r"(?:(?:public|meta) )*import ", lines[0]
-            )):
-                if lines[0].strip():
-                    imports.append(lines[0])
-                lines.pop(0)
-            if not any(line.strip() for line in lines):
+            header, body = _split_imports(code)
+            if not body.strip():
                 raise RejectedSpec("Empty owner Formal Spec section")
-            bodies.append("\n".join(lines))
-        self._check(module, "\n".join([
-            *dict.fromkeys(imports), "open Lean FormalSpec FormalSpec.Api",
-            f"namespace {module}", *bodies, f"end {module}", "",
-        ]))
+            imports.extend(header)
+            bodies.append(body)
+        self._check(
+            module,
+            "\n".join(
+                [
+                    *dict.fromkeys(imports),
+                    "open Lean FormalSpec FormalSpec.Api",
+                    f"namespace {module}",
+                    *bodies,
+                    f"end {module}",
+                    "",
+                ]
+            ),
+        )
 
     def check_endpoint(
         self,
@@ -89,6 +122,15 @@ class LocalLeanCompiler:
         component_endpoints=None,
         access=None,
     ):
+        imports = ["import LocalSolution"]
+        if access is not None:
+            header, access = _split_imports(access)
+            imports.extend(header)
+        header, contract = _split_imports(contract)
+        imports.extend(header)
+        if solution is not None:
+            header, solution = _split_imports(solution)
+            imports.extend(header)
         module = f"ProjectEndpoint{identity['id']}"
         assert module.isidentifier()
         self.modules.pop(identity["id"], None)
@@ -125,9 +167,9 @@ class LocalLeanCompiler:
                 f"run_cmd _root_.FormalSpec.LocalSolution.verify `{module}.{contract_definition} "
                 f"(Name.str `{module}.Solution {name}) `{module}.{proof_definition}\n"
             )
+        preamble = "\n".join(dict.fromkeys(imports)) + "\n"
         source = (
-            "import LocalSolution\n"
-            "open Lean FormalSpec FormalSpec.Api\n"
+            preamble + "open Lean FormalSpec FormalSpec.Api\n"
             f"namespace {module}\n{contract}\n{solution or ''}\n"
             f"{check_solution}"
             f"def entry : ContractEntry := ⟨{owner}, Contract.access, {contract_definition}, none⟩\n"

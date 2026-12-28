@@ -10,7 +10,7 @@ context:
 state:
   status: draft
   version: 1
-  updated_at: '2026-12-21T07:30:55Z'
+  updated_at: '2026-12-27T14:13:22Z'
 ---
 
 ## Summary
@@ -42,14 +42,14 @@ independent source of scope.
 | Engine Runtime | One resident Runtime process per Studio instance, shared with Project Runtime. Read global settings and Project Manifests through the File Adapter and Runtime-owned manifest parser. Start, stop, and register the per-Project contexts in that process. |
 | Project Runtime | A context per admitted Project inside the Engine Runtime process; no separate Project Runtime processes. Use C202/C209 for the fixed `<Project root>/.anechoic_runtime/project.duckdb` database. Open and verify it if present; create it only if absent. No database-mode or path setting. Own the Project's build work queue, not its file watcher. Re-check the Project's build hashes every 100 ms and dispatch declared builder calls for newly eligible work. Record Ready only on the required settled results, and shut down explicitly. |
 | DB Server | One shared resident C202 server per Studio instance, with a distinct database and binding for each admitted Project. Preserve native Project open/provision, selected-Project RO, trusted owner writes, and correlated settlement through the declared C202/C209 interfaces. |
-| ANECHOIC Loader and parser | C211 is one standalone resident background process per Studio instance. It owns one shared file watcher that observes only the admitted Project roots. On a change, the watcher sends the change and its admitted Project binding to the loader inside the same C211 process. The loader stages the affected Project's sources through C209; downstream components read committed data through C209 instead of subscribing to file events. Reuse the existing internal C203 `start_loaders` and `stop_loaders` calls to register and remove one Project in C211; neither call starts or stops the shared watcher itself. C201 launches C211 once through its CLI entry point. It sends the admitted Project roster and receives the child's startup receipt through private inherited pipes that close after launch. C211 opens its issued C209 writers and listens on one dedicated local Unix-domain socket with JSON Lines for both calls; no socket per Project or endpoint. C203 does not import C211 code or types. C211's only imports from other Studio components are the File Adapter and DB Adapter. Other components call its interface; none import C211 implementation, helpers, or types, or re-export them through another package. The parser and C217 publication preserve Project data and provide the committed Atom/Relation inputs. |
-| Model builder | C213 builds the Model and the Templates used by the Active Model and Studio scopes. |
+| ANECHOIC Loader and parser | C211 is one standalone resident background process per Studio instance. It owns one shared file watcher that observes only the admitted Project roots. On a change, the watcher sends the change and its admitted Project binding to the loader inside the same C211 process. The loader stages the affected Project's sources through C209; downstream components read committed data through C209 instead of subscribing to file events. Engine Runtime calls the existing internal `start_loaders` and `stop_loaders` endpoints on ANECHOIC Loader to register or remove one Project. ANECHOIC Loader owns both endpoints; neither call starts or stops the shared watcher itself. Source Loaders is grouping-only on the adopted basis. C201 launches C211 once through its CLI entry point. It sends the admitted Project roster and receives the child's startup receipt through private inherited pipes that close after launch. C211 opens its issued C209 writers and listens on one dedicated local Unix-domain socket with JSON Lines for both calls; no socket per Project or endpoint. C203 does not import C211 code or types. C211's only imports from other Studio components are the File Adapter and DB Adapter. Other components call its interface; none import C211 implementation, helpers, or types, or re-export them through another package. The parser and C217 publication preserve Project data and provide the committed Atom/Relation inputs. |
+| Model builder | C213 builds the installed Model, resolved Templates, and paired Atom projection SQL before serving. Stage 1 verifies and serves that installed basis; replacing the Model inside a running Studio is deferred. An ordinary file edit does not rebuild the Model, regenerate SQL, or start a validation worker. |
 | Structure builder | C214 builds Project, Component, and Endpoint Structure with exact ownership and explicit Order independent of Layer. From Component Declarations, C214 consumes only their Formal Identity; their Formal Access, Contract, and Solution belong to C215. |
 | Policies | Check the applicable Active Policies against the verified Structure. |
 | Traits | Check the applicable Active Traits on the verified Structure and Policy basis. |
 | Architecture builder | C215 builds and publishes the Formal Spec on the verified Model, Structure, Policies, and Traits when called through its declared internal component API. It owns publication and its receipt. Do not expose `publishToBeGraph` as a public MCP tool. |
-| Atom lifecycle tools | C218 creates, revises, copies and changes Atom status through the two public lifecycle tools. Each invocation runs as a short-lived task process; preserve Draft authoring and exact predecessor effects. |
-| Backend | C206 serves requests from MCP and IWE Console and owns catalog, request routing, and answer delivery. It calls tool, loader, and builder owners through declared interfaces. C221 returns the complete read-only query matrix internally. For Stage 1, C206 forwards the complete result inline through the existing MCP-facing method. Project Runtime supplies the running Project binding and Ready evidence; it does not route Backend calls. Backend owns no Project background work. This does not add Console to Stage 1. |
+| Atom lifecycle tools | C218 creates, revises, copies and changes Atom status through the two public lifecycle tools. Find and read source revisions and history directly on the selected Project filesystem; write and confirm only the planned file effect. Read published Model and Structure for rules and placement, not projected Atoms for source selection. Preserve Draft authoring and exact predecessor effects. Each invocation runs in-process through Engine Runtime's bound tool handlers, without spawning a lifecycle endpoint process. |
+| Backend | C206 serves Stage 1 MCP requests and owns catalog, tool routing, and answer delivery. It calls the declared tool interfaces. Engine Runtime calls the Loader and builders; those calls are not served by Backend. C221 returns the complete read-only query matrix internally. For Stage 1, C206 forwards the complete result inline through the existing MCP-facing method. Project Runtime supplies the running Project binding and Ready evidence; it does not route Backend calls. Backend owns no Project background work. This does not add Console to Stage 1. |
 | MCP | C207 is a thin protocol frontend for exactly the three Stage 1 tools. It bridges requests to C206 and relays the Backend's answer without choosing delivery, writing files, or executing queries. |
 | File and DB adapters | All filesystem work by consumers goes through the File Adapter (C210). All database work by consumers goes through the DB Adapter (C209), except starting or opening the database. |
 
@@ -66,8 +66,10 @@ Builder contracts do not
 add caller-identity allowlists; each builder works on calls, checks its
 declared input and Project basis, and owns its outputs and settlement.
 The Project Runtime's 100 ms check compares current published formal input
-hashes with the builders' applied hashes. It dispatches newly eligible work
-in dependency order; normal rebuilds do not require a manual command.
+hashes with the builders' applied hashes. It dispatches newly eligible
+Stage 1 work in dependency order on the installed Model basis. It does not
+dispatch an online Model replacement. This deferral does not remove the
+Structure or Architecture builder requirements on the installed basis.
 Builders run on calls, not on their own timers. An unchanged hash or an
 unsettled or failed invocation is not grounds to replay work. Explicit
 continuation of a corrected failed build is separate from normal automatic
@@ -81,6 +83,187 @@ relays it. Query execution writes no result file. The 4 KiB split and
 exact-path CSV artifact delivery are deferred to Stage 2, as are the
 CSV-specific Ready revisions and checks. IWE Console remains outside
 Stage 1; no new public tool, export, or retained Results API is added.
+
+### Stage 1 execution checkpoint
+
+**Status: not released.** These are the remaining release steps, not new
+scope or a second Spec. Evidence from a diagnostic or Draft review does
+not qualify the packaged candidate.
+
+**Authoring and indexing are independent.** The Atom Revision Lifecycle Tools
+confirm their own file effects without waiting for indexing or consulting a
+Loader, publication, or Runtime startup receipt. The ANECHOIC Loader observes
+updates independently, stages them, and runs the verified Model-generated
+publication SQL in the same DuckDB transaction. The Engine Runtime needs one
+correlated staging/publication commit for foreground Ready, not a per-edit
+handoff or two distinct commits. `query_run` sees committed publication.
+Do not add a receipt journal, reopen trigger experiments, add SQL validation
+beyond the Stage 1 rules, or qualify a legacy path alongside the release path.
+**In-process lifecycle calls (operator-approved).** Keep the existing C218
+execution through Engine Runtime's bound tool handlers, without starting
+one process per invocation or changing Backend/MCP routing. The
+filesystem-authoring successors are Active; the joint Loader/Runtime
+successors are still under review.
+
+**Installed Model only (operator-approved).** Verify the installed Model,
+resolved Templates and paired projection SQL for the whole running session.
+Online Model replacement, same-generation revalidation triggered by a
+Model replacement, and Loader SQL rotation are deferred. An unexpected
+basis mismatch is an explicit error, not permission to switch bases or
+fall back. This does not defer the required packaged builders on the
+installed basis or alter any other release gate.
+
+**No Studio root or Tools wrapper (operator-approved).** `ENGINE_STUDIO_C200`
+and `TOOLS_C205` group their child Components. The container starts Engine
+Runtime `C201` directly; it starts the DB Server and Loader, settles foreground
+startup and tool binding per enabled Project, then starts the shared Backend
+and MCP in order. Keep the lifecycle entry and implementation under `C218`.
+Reconcile the conflicting Active entry rule through the exact Drafts
+`AN-S-5307@7`, `AN-S-5312@6`, and `AN-S-4837@7`. Do not add a wrapper,
+re-export, or placeholder, move operation ownership, or waive other Static
+findings.
+
+#### Ordered release queue
+
+- [x] **Q1 — Fix the C202 and C213 entry findings.** The existing Rust crate
+  now lives at `ENGINE_STUDIO_C200/DB_SERVER_C202`; the C213 projection artifact
+  definition has its own package. The unchanged scoped ownership command no
+  longer reports either finding. The relocated kernel rebuilt and passed
+  the native generated startup case; the paired projection program still
+  binds all 12 statements. This is not configured Static or image evidence.
+- [ ] **Q2 — Enforce the approved C200/C205 grouping rule in Static.** Qualify
+  `AN-S-5307@7`, `AN-S-5312@6`, and `AN-S-4837@7` against their exact
+  predecessors. The implemented check recognizes Studio and Tools only
+  while they own neither direct executable files nor endpoints. Source
+  Loaders is handled separately in Q3 after moving its contract ownership.
+  Verify that child entries and other findings still fail as before.
+- [ ] **Q3 — Make Source Loaders a grouping folder, not a contract owner.**
+  The operator decided that a folder with no runtime behavior must not own
+  the start/stop contracts. Move `start_loaders` and `stop_loaders` to their
+  real receiver, the ANECHOIC Loader, and retain Engine Runtime as caller.
+  Preserve endpoint IDs, the existing socket, wire records and terminal
+  outcomes. Remove the retired direct-call path and account for its tests
+  before removing the now-unused watcher files. The no-wrapper rule applies
+  to Source Loaders only when it owns neither direct executable files nor
+  endpoints. Verify real entry ownership and the single packaged loader path.
+- [ ] **Q4 — Generate Static inputs and pass the full gate.** The candidate
+  builder generates the Active carrier pins and C214 realization evidence;
+  no separate authored ownership JSON is required. The existing gate checks
+  these against current source, using only declared Code Access and existing
+  Package defaults. The working-tree diagnostic derived 18 Component paths
+  and 36 Endpoint/Seed identities from 54 Active carriers; it resolved 1,188
+  internal imports with no unresolved occurrences, but reported Code Access
+  denials. Focused checks passed (`.anechoic_tmp/stage1-derived-static.hMe1Pw/`).
+  Exact source-to-Spec trace and the full configured gate on the selected
+  Active basis remain open. Resolve real import/layer findings without
+  inferred grants or layer changes. Require configured Static exit 0 and
+  parser-only 25-statement evidence before Architecture compilation.
+- [ ] **Q5 — Qualify and adopt the exact Stage 1 Spec set.** In prerequisite
+  order, compare Active minus each exact predecessor, verify affected checks,
+  and update registration and provenance only for qualified successors.
+  Cover one-commit startup, in-process filesystem authoring, installed Model,
+  and `AN-S-5874@2` Import Declaration. Preserve history and Draft data. This
+  runs alongside Q2–Q4; recheck Static on the selected Active basis.
+  In joint review, the generated roster admits 35 Active endpoint contracts
+  from 36 authored endpoint and seed identities. The rebuilt Lean closure
+  composes the C211 load/start/stop contracts with the proposed C201 startup
+  and stop; its 21 checked production and emitted modules stay within the
+  25-statement cap (`.anechoic_tmp/stage1-c201-coherent-atomic-caller.hftJcc/joint-production-cap.log`).
+  The existing 28 C211 cases and 14 validation controls pass in review, but
+  the cases still use the EP23 `@3` diagnostic contract; this does not enroll
+  atomic `@4` in the release verifier.
+  EP37 `AN-S-5416@2` still takes `InstalledSchema`, not the C213
+  `PreparedOwner` required by the joint startup contract. The proposed
+  signature passed the composed bootstrap checks
+  (`.anechoic_tmp/stage1-c201-coherent-atomic-caller.hftJcc/exact-bootstrap.log`).
+  Packaged-host native evidence shows fresh schema and bootstrap settlement
+  on the same C213 writer and retained startup without C213 schema or
+  bootstrap writes (`.anechoic_tmp/stage1-native-ep37-owner-settlement.dw11sI/native.log`).
+  Neither result activates the EP37 successor.
+  The filesystem lifecycle component and its two tool successors are Active;
+  their exact predecessors are archived. Registration and the verifier now
+  select the filesystem signature, and the current 294-input parser gate
+  passed. The Studio/Tools grouping successors passed in isolation only.
+  The two Loader endpoint packages now have Draft carriers. The joint review
+  matched draft Lean and native SQL composition for foreground and continuous
+  loads, with the 12 generated Projection statements and coverage before
+  `done` (`.anechoic_tmp/stage1-captured-paired-plan-parity.rBAbTm/parity.log`).
+  The packaged-host C201/C211 path accepted the exact C217 basis on fresh
+  and retained startup. In a separate fresh Project, deleting the admitted
+  exact Declaration after child admission yielded `read_source`, no Ready
+  result, no confirmed database effects, and one matching `stop_loaders`
+  removal. The settled native database contained no load attempts or staged
+  or published Atoms (`.anechoic_tmp/stage1-packaged-exact-declaration-refusal.RD4vUv/packaged-host.log`).
+  A separate host diagnostic forced only the final coverage result to false
+  after C217 admission. EP38 returned `projection_failed` with both exact
+  commit receipts but no Ready result. A single EP39 removal settled, and
+  native readback confirmed `done`, retained staging and projection, and no
+  failed marker (`.anechoic_tmp/stage1-packaged-incomplete-projection.7Vbbo2/packaged-host.log`).
+  This tests settlement, not admission of the fault-injected program. A
+  separate native host control confirmed that fresh and retained EP38 report
+  the exact ingestion issue path without a table field. The confirmed
+  attempts persisted the issue in `anechoic_loader.stg_ops_ingestion_issues_atoms`.
+  Removing that table in the disposable database caused retained startup to
+  refuse before Loader launch or a new attempt
+  (`.anechoic_tmp/stage1-native-loader-issue-table.IRVykL/schema-binding.log`).
+  This verifies the installed-schema check independently of the EP38 reply;
+  it does not adopt a replacement for the old formal table assertion. These
+  host checks do not qualify an OrbStack image.
+  C217's Draft still marks its separate-publication Formal blocks as
+  diagnostic only. Adopt both package registrations, Source Loaders roster removal, and
+  the shared grouping rule together after the affected checks pass. Leave the four
+  CSV-related Ready revisions out of the Stage 1 adoption set. The DuckDB
+  Import successor passed isolated formal and Structure checks; resolve its
+  changed Summary under the existing promotion rule before changing status.
+- [ ] **Q6 — Prove the packaged Structure/Architecture path.** After Static,
+  build and admit the sealed Linux ARM64 imports on the same checked Model
+  and toolchain. Verify default C201 hash discovery and owner-scoped dispatch,
+  fresh and retained bases, and actual C214/C215 publication with matched
+  hashes. The default C201 startup does not install the two regular owner
+  catalogs read by EP15 or invoke EP15. The Linux seal verifier is not called
+  during candidate admission. Do not add online Model replacement, retries,
+  or per-edit handoffs.
+- [ ] **Q7 — Freeze and qualify one candidate.** Commit the clean local source
+  without pushing. Run `build_studio_candidate.sh` on that source and prepared
+  Linux context; regenerate and verify the complete non-Static case inventory,
+  execute host/native gates, and record one immutable Linux ARM64 image ID.
+  Historical case exports and native diagnostics do not meet this task.
+  The new host package has verified C202, the C213 Model and C217 projection
+  artifacts, and 21 exact Active DDL carriers. Its diagnostic launcher
+  passed all five freshly exported MCP cases against five current Active
+  carrier pins, including the complete inline result, lifecycle file and
+  publication effects, peer absence, and clean exit
+  (`.anechoic_tmp/stage1-current-host-mcp-effects.rbvMU2/receipt-check.log`).
+  This does not replace the same-run host receipt from the frozen builder.
+  No clean source freeze or accepted Linux ARM64 build receipt is recorded.
+- [ ] **Q8 — Smoke and canary the same image.** From the selected source checkout
+  root, run `ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/ENGINE_RUNTIME_C201__tests/run_orbstack_smoke.sh`
+  with the full IID from `image.id`, `--require-tools`, and `--effect-cases`
+  pointing to the same build's `stage1-effect-cases.json`. Verify exactly three
+  tools, inline query above 4 KiB, persisted create/revise/copy/status effects,
+  peer absence, and clean shutdown. Run the live canary on that same IID;
+  verify cleanup and published absence without interrupting production. Record
+  the full suite through cleanup against 15 minutes. Tune only on a real miss.
+  Before creating fixtures, the smoke launcher checks the same-build IID,
+  exact host effect receipt, and clean checkout at the frozen revision. The
+  canary requires the matching `stage1-smoke.source.revision` as well as the
+  image receipt. Disposable simulated controls and four smoke unit tests
+  passed (`.anechoic_tmp/stage1-derived-static.hMe1Pw/smoke-frozen-control.log`);
+  no real OrbStack launch ran. The `live_canary_driver` module still requires
+  the build and smoke evidence and the explicit live Project, control directory,
+  fixture Component, and non-production port. There is no qualifying
+  `stage1-smoke.image` or full same-build timing through cleanup.
+- [ ] **Q9 — Install and close.** Manually install the tested IID, verify the
+  selected production Project is Ready on that image, and close the
+  requirement-to-evidence audit. Keep the release local; do not push.
+
+Use the next unchecked requirement with a concrete verification target.
+Stay with the three declared tools, their persisted effects, and Project
+isolation. Cover the happy path and explicit errors only; no retries,
+rollback workflows, workarounds, added permission/security coverage, or
+new settings or public endpoints. If the Spec does not resolve a decision
+or confidence is below 95%, ask before changing scope or behavior. The
+epic stays open until the final audit verifies the installed outcome.
 
 ### Current release tasks
 
@@ -98,7 +281,8 @@ second release plan.
    of Layer. Unused Templates and archival migration are out of scope.
    Reconcile the remaining C211, C217, C213, Schema Setup, C201, and C218
    Draft deltas (`AN-S-5352@4`, `AN-S-5364@5`, `AN-S-5359@3`,
-   `AN-S-5354@4`, `AN-S-5330@3`, `AN-S-5367@6`) against the shipped path;
+   `AN-S-5354@4`, `AN-S-5330@3`, `AN-S-5325@6`, `AN-S-5366@7`,
+   `AN-S-5367@6`) against the shipped path;
    do not promote unverified or out-of-scope claims in bulk. C213/C214/C215
    Component Declarations are already Active at `AN-S-5320@6`,
    `AN-S-5321@6`, and `AN-S-5322@6`; their earlier Draft versions do not
@@ -172,7 +356,7 @@ second release plan.
    ID; verify that image and the selected production Project Ready on the
    production port. Retain a requirement-to-evidence audit and finish the
    local commit. Do not add a cutover command or publish remotely.
-7. **Reduce Lean verification wall time.** Record cold and warm wall time
+7. **Reduce Lean verification wall time only if the required suite misses the target.** Do not optimize speculatively. If needed, record cold and warm wall time
    by module and check group on the same pinned toolchain and Active input
    basis. Run independent jobs concurrently after their imports are ready,
    with separate outputs and deterministic reporting. Keep C213 Model

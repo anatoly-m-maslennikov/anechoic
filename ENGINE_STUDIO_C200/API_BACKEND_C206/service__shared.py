@@ -40,9 +40,10 @@ def create_app(launch_id, health_token, readiness_port=None):
 
 
 def project_readiness_endpoint(port):
+    """Relay Project readiness without deciding it on behalf of Runtime."""
+
     async def readiness(request):
         headers = {"Authorization": request.headers.get("authorization", "")}
-        # The local Runtime owns readiness settlement.
         async with httpx.AsyncClient(trust_env=False, timeout=None) as client:  # noqa: S113
             try:
                 result = await client.get(
@@ -85,6 +86,8 @@ def _query_reply(payload, status, exchange, selection):
 
 
 def forward_tools(port):
+    """Relay calls without setting a deadline for Runtime settlement."""
+
     async def tools(request):
         if request.method == "POST":
             body = bytearray()
@@ -100,7 +103,6 @@ def forward_tools(port):
             "Authorization": request.headers.get("authorization", ""),
             "Content-Type": "application/json",
         }
-        # The local Runtime settles the call; the relay adds no deadline.
         async with httpx.AsyncClient(trust_env=False, timeout=None) as client:  # noqa: S113
             try:
                 reply = await client.request(

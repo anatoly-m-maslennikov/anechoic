@@ -72,9 +72,12 @@ class PreparedProjectDeclarations:
     def verify_canonical_basis(self) -> None:
         basis = require_model_build(self.model, self.package, self.version)
         if (basis["model_json_sha256"], basis["build_receipt_sha256"]) != (
-            self.model_sha256, self.receipt_sha256,
+            self.model_sha256,
+            self.receipt_sha256,
         ):
-            raise ValueError("Canonical Model build changed after Project compiler intake")
+            raise ValueError(
+                "Canonical Model build changed after Project compiler intake"
+            )
 
 
 def prepare_project_declarations(
@@ -111,25 +114,36 @@ def prepare_project_declarations(
         raise ValueError(
             "Project Model modules cannot replace Canonical modules"
         )
-    raw = json.dumps({
-        "canonical": canonical,
-        "declarations": [
-            {
-                **vars(row),
-                "source": vars(row.source),
-                "project_parent": vars(row.project_parent) if row.project_parent else None,
-            }
-            for row in declarations
-        ],
-    }).encode("utf-8")
+    raw = json.dumps(
+        {
+            "canonical": canonical,
+            "declarations": [
+                {
+                    **vars(row),
+                    "source": vars(row.source),
+                    "project_parent": vars(row.project_parent)
+                    if row.project_parent
+                    else None,
+                }
+                for row in declarations
+            ],
+        }
+    ).encode("utf-8")
     return PreparedProjectDeclarations(
-        lean, canonical_model, canonical_package, version,
-        basis["model_json_sha256"], basis["build_receipt_sha256"], frozenset(modules), raw,
+        lean,
+        canonical_model,
+        canonical_package,
+        version,
+        basis["model_json_sha256"],
+        basis["build_receipt_sha256"],
+        frozenset(modules),
+        raw,
     )
 
 
 def compile_prepared_project_declarations(
-    prepared: PreparedProjectDeclarations, destination: Path,
+    prepared: PreparedProjectDeclarations,
+    destination: Path,
 ) -> ProjectModelPackage:
     prepared.verify_canonical_basis()
     lean, canonical_package = prepared.lean, prepared.package
@@ -202,5 +216,7 @@ def compile_project_declarations(
     destination: Path,
 ) -> ProjectModelPackage:
     """Compile a closed Project roster; do not publish or read carrier paths."""
-    prepared = prepare_project_declarations(lean, canonical_model, canonical_package, declarations)
+    prepared = prepare_project_declarations(
+        lean, canonical_model, canonical_package, declarations
+    )
     return compile_prepared_project_declarations(prepared, destination)

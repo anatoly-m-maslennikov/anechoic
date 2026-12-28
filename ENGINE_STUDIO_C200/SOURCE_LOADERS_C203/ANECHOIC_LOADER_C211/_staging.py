@@ -89,6 +89,7 @@ def stage_transaction(request, changes):
 
 _GENERATION_PIN = "(SELECT number FROM temp.main.c211_attempt_generation)"
 
+
 def _version_statements(captures, foreground, *, attempt):
     if attempt is None:
         serial, pin_params = _GENERATION_PIN, []
@@ -157,14 +158,16 @@ def atomic_stage_transaction(request, changes, checked_projection):
         *checked_projection,
     ]
     projection_result_index = len(statements) - 1
-    statements.extend([
-        (
-            "WITH completed AS (UPDATE anechoic_loader.stg_ops_load_attempts SET status='done',generation=?,"
-            "generation_no=(SELECT number FROM temp.main.c211_attempt_generation),retained=true "
-            "WHERE status='started' AND attempt_id=? RETURNING attempt_id) "
-            "SELECT CASE WHEN count(*)=1 THEN true ELSE error('Invalid staged attempt completion') END FROM completed;",
-            [request.generation, attempt],
-        ),
-        ("DROP TABLE temp.main.c211_attempt_generation;", []),
-    ])
+    statements.extend(
+        [
+            (
+                "WITH completed AS (UPDATE anechoic_loader.stg_ops_load_attempts SET status='done',generation=?,"
+                "generation_no=(SELECT number FROM temp.main.c211_attempt_generation),retained=true "
+                "WHERE status='started' AND attempt_id=? RETURNING attempt_id) "
+                "SELECT CASE WHEN count(*)=1 THEN true ELSE error('Invalid staged attempt completion') END FROM completed;",
+                [request.generation, attempt],
+            ),
+            ("DROP TABLE temp.main.c211_attempt_generation;", []),
+        ]
+    )
     return statements, projection_result_index

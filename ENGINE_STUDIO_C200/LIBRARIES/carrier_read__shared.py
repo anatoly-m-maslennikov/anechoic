@@ -71,16 +71,21 @@ def carrier_json_parts(raw: bytes, path: Path) -> tuple[dict, dict[str, str]]:
                 continue
             heading = record["heading"]
             if heading in content:
-                raise CarrierError("CARRIER_INVALID", "Repeated authored section heading.")
+                raise CarrierError(
+                    "CARRIER_INVALID", "Repeated authored section heading."
+                )
             content[heading] = "".join(
                 lines[record["_body_start_line"] : record["_end_line"]]
             ).strip("\n")
-        return json.loads(json.dumps(header, default=_json_carrier_value, allow_nan=False)), content
+        return json.loads(
+            json.dumps(header, default=_json_carrier_value, allow_nan=False)
+        ), content
     except CarrierError:
         raise
     except (TypeError, ValueError) as error:
         raise CarrierError(
-            "CARRIER_INVALID", "Carrier values cannot be represented in staging JSON."
+            "CARRIER_INVALID",
+            "Carrier values cannot be represented in staging JSON.",
         ) from error
 
 

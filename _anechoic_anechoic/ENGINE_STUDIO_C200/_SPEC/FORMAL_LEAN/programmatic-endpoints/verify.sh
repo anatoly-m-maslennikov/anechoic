@@ -40,6 +40,17 @@ if [ "$statement_check" = 1 ] && [ -n "$settlement_cases$c211_load_cases$stage1_
     printf '%s\n' 'Static statement checks do not generate cases or export receipts.' >&2
     exit 2
 fi
+statement_evidence=${ANECHOIC_STUDIO_STATEMENT_EVIDENCE-}
+export_architecture_imports=0
+if [ -n "$stage1_effect_cases" ] && [ -n "$statement_evidence" ]; then
+    if [ "${ANECHOIC_STUDIO_INCLUDE_DRAFTS:-0}" != 0 ] ||
+            [ ! -s "$statement_evidence/static-active-carriers.json" ] ||
+            ! printf '%s\n' 0 | cmp -s - "$statement_evidence/static.exit"; then
+        printf '%s\n' 'Architecture import export requires passing configured Static and Active carrier pins before compilation.' >&2
+        exit 2
+    fi
+    export_architecture_imports=1
+fi
 lean=$1
 # Static shares the exact source emitters and positional roster with verification.
 # Only the verification path elaborates the sources or runs compiled controls.
@@ -47,6 +58,19 @@ compile_only() {
     if [ "$statement_check" = 0 ]; then "$@"; fi
 }
 check_lean() {
+    if [ "$export_architecture_imports" = 1 ]; then
+        for lean_option do
+            case "$lean_option" in
+                -o)
+                    python3 -B "$root/capture_architecture_sources.py" compile "$scratch" "$lean" "$@"
+                    return
+                    ;;
+                --run) break ;;
+                -*) ;;
+                *) break ;;
+            esac
+        done
+    fi
     compile_only "$lean" "$@"
 }
 verified() {
@@ -64,8 +88,7 @@ if [ "$statement_check" = 0 ]; then
         unset STAGE_ONE_SQL_RECEIPT STAGE_ONE_SQL_PROJECTION_RECEIPT
         sh "$root/verify.sh" --statement-limit "$lean"
     )
-    if [ -n "${ANECHOIC_STUDIO_STATEMENT_EVIDENCE-}" ]; then
-        statement_evidence=$ANECHOIC_STUDIO_STATEMENT_EVIDENCE
+    if [ -n "$statement_evidence" ]; then
         statement_started=$(python3 -B -c 'from time import monotonic_ns; print(monotonic_ns() // 1000000)')
         statement_rc=0
         statement_preflight > "$statement_evidence/static-formal-statements.log" 2>&1 || statement_rc=$?
@@ -101,10 +124,21 @@ cd "$base"
 compile_only shasum -a 256 -c SHA256SUMS >/dev/null
 # DatabaseFailure and anechoic_model_types have no edge between them.  Their
 # private caches are admitted to $scratch only after both Lean processes finish.
-compile_only python3 "$root/stage1_lean_parallel.py" --lean "$lean" --source-root "$base" \
-    --cache "$scratch" --c213-package "$c213_package"
-# Dependency-free parser support; deliberately not part of the checked roster.
-"$lean" -o "$scratch/FormalStatementCap.olean" FormalStatementCap.lean
+bootstrap_lean() {
+    set -- python3 "$root/stage1_lean_parallel.py" --lean "$lean" --source-root "$base" \
+        --cache "$scratch" --c213-package "$c213_package"
+    if [ "$export_architecture_imports" = 1 ]; then
+        set -- python3 -B "$root/capture_architecture_sources.py" bootstrap "$scratch" "$@"
+    fi
+    "$@"
+}
+compile_only bootstrap_lean
+# Parser support stays out of the statement roster, but can be imported by the closure.
+if [ "$export_architecture_imports" = 1 ]; then
+    check_lean -o "$scratch/FormalStatementCap.olean" FormalStatementCap.lean
+else
+    "$lean" -o "$scratch/FormalStatementCap.olean" FormalStatementCap.lean
+fi
 for m in compiled_atom_model compiled_model_checks anechoic_model project.compiled_model project.anechoic_model project.anechoic_structure project.anechoic_boundaries project.anechoic_contract project.anechoic_solution EnabledProjects DatabaseAuthority DataRoles FormalActivationInputs RuntimeReceipts Runtime Processing FormalWorkHashes Intake FormalAttemptHistory FormalProcessorReceipts Services FileAuthority Manifest Resources RuntimeChecks ServingOwnership MethodStandards; do
     source=$(printf '%s' "$m" | tr . /)
     check_lean -o "$scratch/$source.olean" "$source.lean"
@@ -698,7 +732,7 @@ check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/AtomLifecycleCon
 cp "$root/AtomLifecycleSolution.lean" "$scratch/AtomLifecycleSolution.lean"
 check_component_imports "$scratch/AtomLifecycleSolution.lean"
 check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/AtomLifecycleSolution.olean" "$scratch/AtomLifecycleSolution.lean"
-for module in ReleaseAuthoringPlan ReleaseDerivedAuthoring; do
+for module in ReleaseAuthoringPlan ReleaseDerivedAuthoring DraftFilesystemAuthoring; do
     check_lean -DwarningAsError=true -o "$scratch/$module.olean" "$module.lean"
     set -- "$@" "$module.lean"
 done
@@ -721,7 +755,7 @@ verified 'PASS Pilot Component Access fits the declared parent limits'
 check_lean -DwarningAsError=true PilotPeerChecks.lean
 verified 'PASS Pilot peer calls and adapter import admission'
 check_entry_manifest "$(beta_atom AN-S-5366)" \
-    c218_create_update lifecycle_endpoint atomLifecycle atom_lifecycle_create_update_atom AtomLifecycle.Solution.Release.solutionType
+    c218_create_update lifecycle_endpoint atomLifecycle atom_lifecycle_create_update_atom AtomLifecycle.Solution.DraftFilesystem.solutionType
 {
     printf '%s\n' 'import atom_validation_fixtures'
     cat "$scratch/c218_create_update.lean" AtomAuthoringCorrelationChecks.lean
@@ -869,4 +903,11 @@ fi
 if [ "$ready_review" = 1 ]; then
     python3 -B "$policy_root/ready_delivery_review.py" check "$scratch/ready-review"
     printf '%s\n' 'PASS full Ready Architecture review (four Ready replacements and retained Active; no adoption)'
+fi
+
+if [ "$export_architecture_imports" = 1 ]; then
+    python3 -B "$root/seal_architecture_imports.py" "$repo" "$lean" \
+        "$statement_evidence/static-active-carriers.json" "$scratch" \
+        "$contract_modules" "$c213_package" "$statement_evidence/architecture-imports"
+    printf '%s\n' 'PASS sealed checked Active Architecture imports'
 fi

@@ -17,9 +17,22 @@ from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._loader_socket 
 @pytest.mark.parametrize(
     "method,reply",
     [
-        ("start_loaders", {"registration": {"attempt_id": "start-1"},
-                           "staging": {"error": "first_stage_refused"}}),
-        ("stop_loaders", {"removal": {"registered_by": "start-1", "invocation_id": "stop-1"}}),
+        (
+            "start_loaders",
+            {
+                "registration": {"attempt_id": "start-1"},
+                "staging": {"error": "first_stage_refused"},
+            },
+        ),
+        (
+            "stop_loaders",
+            {
+                "removal": {
+                    "registered_by": "start-1",
+                    "invocation_id": "stop-1",
+                }
+            },
+        ),
     ],
 )
 def test_owner_socket_returns_one_terminal_record(method, reply):
@@ -27,7 +40,10 @@ def test_owner_socket_returns_one_terminal_record(method, reply):
     dispatch = Mock(return_value=reply)
     with TemporaryDirectory(dir="/tmp") as temporary:
         path = Path(temporary) / "loader.sock"
-        with LoaderSocketServer(path, dispatch) as server, ThreadPoolExecutor(1) as thread:
+        with (
+            LoaderSocketServer(path, dispatch) as server,
+            ThreadPoolExecutor(1) as thread,
+        ):
             server.timeout = 3
             owner = thread.submit(server.handle_request)
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:

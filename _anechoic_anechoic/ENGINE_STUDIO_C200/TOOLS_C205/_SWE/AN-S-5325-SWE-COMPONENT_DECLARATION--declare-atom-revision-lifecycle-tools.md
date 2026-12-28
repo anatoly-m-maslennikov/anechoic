@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 5
-  updated_at: '2026-12-25T08:02:27Z'
+  version: 6
+  updated_at: '2026-12-27T14:13:22Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5325@4
+  - AN-S-5325@5
 ---
 
 ## Summary
@@ -22,7 +22,21 @@ Declare Atom Revision Lifecycle Tools
 
 ## Purpose
 
-Create and maintain Atom revisions through their lifecycle.
+Create and maintain Atom revisions through their lifecycle. Find and read
+Atom revisions and the relevant revision population directly from the
+Backend-selected Project filesystem; write and confirm the exact planned
+file effects there. Read the selected Project's published Model and
+Structure tables for rules and placement, not for selecting source files or
+establishing on-disk revision history. Do not read staging or require a
+loader, projection, or Runtime startup receipt as an authoring precondition.
+The ANECHOIC Loader independently observes and stages file updates; Model-
+generated DuckDB SQL maintains the downstream published tables. A lifecycle
+reply confirms only the tool's own file effect, not indexing or publication.
+
+Each admitted lifecycle tool invocation runs in-process through the Engine
+Runtime's bound tool handlers. Do not spawn a process per call. Existing tool
+contracts and Backend/MCP routing remain unchanged. Missing or unknown
+settlement does not authorize retry, fallback, or rollback.
 
 ## Formal Identity
 

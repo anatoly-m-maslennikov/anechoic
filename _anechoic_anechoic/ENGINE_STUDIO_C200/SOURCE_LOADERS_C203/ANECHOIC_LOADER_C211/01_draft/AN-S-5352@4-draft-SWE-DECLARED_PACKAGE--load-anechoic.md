@@ -14,7 +14,6 @@ state:
 relations:
   IS_REPLACEMENT_FOR:
   - AN-S-5352@3
-  - AN-S-5352@2
 ---
 
 ## Summary
@@ -98,8 +97,8 @@ not retry either write.
 Select the next generation number inside the staging transaction for the
 exact `started` attempt and check its predecessor before changing staged rows.
 Carry that number within the transaction; do not populate the persistent
-attempt's generation fields while `started`. Active `AN-S-5855` prohibits
-that state. Use the same number to close validity intervals and insert
+attempt's generation fields while `started`, as required by the Active
+ANECHOIC Load Attempts Table DDL. Use the same number to close validity intervals and insert
 successor rows, then record ingestion issues. Execute C217's checked SQL
 against that generation in the same C202 transaction. A separate final update
 sets `done`, both generation fields and `retained` together only after the
@@ -112,21 +111,32 @@ A successful staging commit alone does not verify this order. The current
 plan for the exact captured changes and a C217-checked program tied to the
 admitted attempt, Project/database, generation, Model and artifact. Its
 projection step follows the staging and issue writes and precedes `done`.
-Its last SQL statement returns the exact attempt, generation, Model and
-artifact only with complete outcome evidence. The settlement check requires
-that row at the issued result position and correlates it to the single native
-commit. Missing settlement and incomplete projection evidence are terminal;
-neither produces a receipt. The Formal EP23 entry below calls this plan after
-admission and capture. `DraftC211AtomicStartReply.lean` relays the confirmed
-EP23 receipt to the C203-owned EP38 wire contract without creating another
-commit or assuming registration from staging settlement. Before adoption,
-connect the C217 artifact issuer and the actual EP38 adapter to C201.
+The last Projection statement returns the exact attempt, generation, Model
+and artifact with coverage evidence, before the `done` update and temporary
+pin cleanup. The settlement check requires that row at the issued result
+position and correlates it to the single native commit. Missing settlement
+and incomplete projection are terminal. Incomplete projection cannot yield a
+successful Load receipt, but it does not erase an independently confirmed
+native commit. The Formal EP23 entry below uses the resident registration's
+recursive roots and separately admitted exact Project Declaration. It matches
+the exact file without treating it as a directory, then captures and applies the
+checked plan. `DraftC211AtomicStartReply.lean` lowers the EP23 observation
+into the proposed `start_loaders` staging reply. A success carries its exact
+Model, artifact and stage receipt. An error carries its primary code and
+ordered additional codes. Both carry only the commits EP23 confirmed; the
+packaged atomic path supplies neither wire warnings nor diagnostic traces.
+The ANECHOIC Loader owns `start_loaders` and `stop_loaders` and supplies
+registration evidence separately. This relay does not create a commit or
+infer registration from staging settlement. Review this support together
+with the Loader ownership transfer. The proposed `C211` module imports the
+atomic stage plan and its exact Solution signature. The Declared Package
+imports only `C211`; the Active owner module and verifier do not yet select
+this Draft support.
 
 ## Formal Identity
 
 ```lean
-import DraftC211AtomicStagePlan
-import SolutionEntry
+import C211
 
 open FormalSpec Anechoic.LocalDatabase
 open Anechoic.Programmatic Anechoic.Programmatic.Endpoint
@@ -157,10 +167,6 @@ def load_anechoic : FormalSpec.Api.ApcContract access where
 ## Formal Solution
 
 ```lean
-structure AtomicLoadPorts where
-  loader : LoadPorts
-  observe : TransactionRequest → TransactionObservation
-
 private def markFailure (ports : LoadPorts) (database : ProjectDatabase) (request : LoadRequest)
     (trace : String) (failure : PipelineReply AtomicLoadReceipt) : PipelineReply AtomicLoadReceipt :=
   match failure.result with
@@ -178,8 +184,10 @@ private def markFailure (ports : LoadPorts) (database : ProjectDatabase) (reques
 
 private def settleStage (ports : AtomicLoadPorts) (database : ProjectDatabase) (request : LoadRequest)
     (trace : String) (issued : IssuedLoad) : PipelineReply AtomicLoadReceipt :=
-  let observed := ports.observe issued.transaction
-  match confirmCapture issued observed with
+  let (invocation, observed) := ports.observe issued.transaction
+  if invocation != issued.transaction.transaction_id then
+    .failure (.internal_error (.database (.database (.commit_outcome_unknown issued.transaction.transaction_id))) trace)
+  else match confirmCapture issued observed with
   | .ok receipt => ⟨.ok receipt, [], [receipt.commit]⟩
   | .error (.database fault) =>
     let error := match fault with
@@ -205,9 +213,9 @@ private def captureAndStage (ports : AtomicLoadPorts) (database : ProjectDatabas
     | .error detail => .failure (.internal_error (.projection_shape detail) trace)
 
 @[endpoint]
-def load_anechoic (database : ProjectDatabase) (watcher : WatcherAdmission) (ports : AtomicLoadPorts)
+def load_anechoic (database : ProjectDatabase) (watcher : AtomicWatcherAdmission) (ports : AtomicLoadPorts)
     (projection : CheckedProjectionBasis) (trace : String) (request : LoadRequest) : PipelineReply AtomicLoadReceipt :=
-  if admits_load database watcher request && projection.matches database request then
+  if admitsAtomicLoad database watcher request && projection.matches database request then
     (record_started ports.loader database request trace).and_then fun _ =>
       captureAndStage ports database request projection trace
   else .failure (.invalid_input "Expected the admitted ANECHOIC batch and its C217 projection basis")

@@ -1,7 +1,9 @@
 """Read-only C201 preflight for an admitted existing Project DB."""
 
-from dataclasses import dataclass
 from functools import partial
+
+from pydantic import ConfigDict, InstanceOf
+from pydantic.dataclasses import dataclass
 
 from ..LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import AdmissionContext
 from ..LIBRARIES.schema_setup.schema_setup__shared import (
@@ -14,11 +16,13 @@ from ..PROCESSORS_C204.PROJECT_MODEL_C213.model_build__shared import (
 from .startup_grants import OwnerGrants
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(
+    frozen=True, slots=True, config=ConfigDict(strict=True, extra="forbid")
+)
 class RetainedOwner:
-    catalog: OwnerCatalog
+    catalog: InstanceOf[OwnerCatalog]
     expected_basis: str
-    reader: OwnerGrants
+    reader: InstanceOf[OwnerGrants]
 
 
 def verify_retained_basis(
@@ -65,7 +69,9 @@ def verify_retained_basis(
                 f"Retained schema requires the issued {owner} read_sql grant"
             )
         bindings.append((installed, grants.opening, read))
-    contexts = [grant for _, opening, read in bindings for grant in (opening, read)]
+    contexts = [
+        grant for _, opening, read in bindings for grant in (opening, read)
+    ]
     if len(
         {
             (

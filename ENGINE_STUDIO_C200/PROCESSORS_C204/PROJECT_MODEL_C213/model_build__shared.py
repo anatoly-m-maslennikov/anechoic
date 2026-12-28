@@ -34,9 +34,13 @@ def verify_retained_model(read, invocation: str, basis: str, document: dict):
     reply = read(invocation, _READ_COMMITTED_BASIS, ())
     try:
         ((models, templates),) = reply["data"]["rows"]
-        verify_committed_basis(basis, document, json.loads(models), json.loads(templates))
+        verify_committed_basis(
+            basis, document, json.loads(models), json.loads(templates)
+        )
     except (TypeError, KeyError, json.JSONDecodeError) as error:
-        raise ValueError("Invalid retained C213 Model or Template data") from error
+        raise ValueError(
+            "Invalid retained C213 Model or Template data"
+        ) from error
 
 
 INPUTS = """

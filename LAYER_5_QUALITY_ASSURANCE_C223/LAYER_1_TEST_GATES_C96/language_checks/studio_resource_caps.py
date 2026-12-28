@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 BETA = Path("ENGINE_STUDIO_C200")
-NATIVE = BETA / "DB_SERVER_C202/DB_KERNEL_C115/src"
+NATIVE = BETA / "DB_SERVER_C202/src"
 PROJECTION = BETA / "PROCESSORS_C204/ATOM_AND_RELATION_PROJECTION_C217"
 QUOTA = re.compile(
     r"\b(?:RLIMIT_(?:AS|DATA|CPU|FSIZE|RSS)|setrlimit|prlimit)\b"

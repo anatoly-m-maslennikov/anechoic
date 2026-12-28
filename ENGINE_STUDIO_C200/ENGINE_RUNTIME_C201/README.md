@@ -1,7 +1,8 @@
 # C201 bounded live staging owner
 
-`live_project_owner.LiveProjectOwner` adds an internal, single-use owning
-startup to the pre-issued staging owner below. A trusted
+`test_support/live_owner/live_project_owner__shared.py::LiveProjectOwner` is the legacy native
+diagnostic for single-use startup. The direct staging and separate-publication
+fixtures live under `test_support/`, which is excluded from the Studio image. A trusted
 `LiveProjectAdmission` fixes one canonical Project, DB file, private socket,
 C202 binary/grant file/runtime health token, C209 bearer and exact issued
 contexts. Its `catalog(adapter_for, mode)` fixture port installs/checks C211
@@ -21,8 +22,8 @@ the watcher before terminating/reaping the owned server; failure to close
 retains server ownership and does not report completion. A new owner after a
 clean stop may explicitly reopen; unknown restart remains unreconciled.
 
-The executable native startup controls are `tests.live_project_process` with
-one argument `$C202_BINARY`; run from the disposable archive with the same
+The executable native startup controls are `ENGINE_RUNTIME_C201__tests.live_project_process`
+with one argument `$C202_BINARY`; run from the disposable archive with the same
 Python and dynamic loader settings used below. It checks fresh, occupied
 fresh refusal, missing reopen refusal, compatible reopen with retained DB
 history, pre-dispatch health/exit failure, and definite watcher/child stop.
@@ -33,8 +34,8 @@ C211 statement and batch grants. It assumes an already prepared native C202
 server and installed C211 catalog. It does not provision a DB, issue grants,
 implement EP11 startup, call C217, or report Project readiness.
 
-The owner starts one C30 watcher before C203 inventories the foreground
-batch. C211 independently checks that inventory and stages it. `poll` submits
+The diagnostic owner starts one C30 watcher before preparing the foreground
+inventory. C211 independently checks that inventory and stages it. `poll` submits
 one admitted event batch against the last correlated generation. It advances
 that generation only on the matching start and stage receipts. Failures
 freeze dispatch and preserve the submitted request and observed events in
@@ -55,11 +56,14 @@ PYTHONPATH="$PWD:$PWD/LAYER_4_ENGINE_STUDIO_C14" "$ENGINE_PYTHON" -B -m \
   "$C202_BINARY"
 ```
 
-The test provisions disposable DBs and private sockets. It verifies real
-foreground staging, edit and rename history, watcher shutdown, foreign
+The test provisions disposable DBs and private sockets. Its happy path uses
+resident `start_loaders` and `stop_loaders`, checking foreground staging,
+independent watcher commits, exact edit and rename history, and settled child
+shutdown. The existing direct-owner diagnostic still verifies foreign
 capability refusal, a known DB refusal without cursor advance, and a real
-commit whose reply is dropped without redispatch or cursor advance. The test
-fixture issues grants; the Runtime owner only consumes them.
+commit whose reply is dropped without redispatch or cursor advance. It is not
+a packaged fallback. The test fixture issues grants; the Runtime owner only
+consumes them.
 
 ### Isolated packaged resident startup
 
@@ -74,49 +78,40 @@ The test checks file identity, preserved staging history, new Atom and relation
 rows, unchanged persistent catalog objects and one EP39 removal per Project
 before the shared child exits.
 
-This is not the default service launch. Before switching the supervisor:
-
-- Feed regular resident C211 generations into a C217 wire publication that
-  also pins the predecessor; advance the watch cursor and Ready only on
-  settlement, and invalidate readiness on child loss or unknown outcome.
-- Carry the C217 wire receipt through readiness/session reporting, C214
-  Structure and C218 lifecycle/C221 query binding, and the formal-work/Canon
-  builder and refresh path. Those paths must not depend on an in-process C211
-  handle or a synthetic staging receipt.
+This is a historical separate-publication diagnostic, not the default
+launcher or a release gate. The default launcher uses the atomic path below;
+it does not require another publication commit or a per-edit receipt handoff.
 
 ## Local OrbStack Studio candidate
 
 The `studio_db_kernel` stage builds the pinned native crate at
-[`DB_SERVER_C202/DB_KERNEL_C115`](../DB_SERVER_C202/DB_KERNEL_C115/README.md).
+[`DB_SERVER_C202`](../DB_SERVER_C202/README.md).
 The packaged stage copies the linked kernel and DuckDB library, not the crate
 source, verification files, or tests.
 
-This path is independent of the Current image and release defaults. It admits
-fresh Project databases only. It starts the native C202 child, watcher,
-foreground C211/C217 publication, private C206 and C207 Streamable HTTP. It
-does not start background Canon rebuilds or expose Current routes. A bundle
-with the complete C214 schema exposes the two lifecycle tools after C214
-publishes Structure and C218 opens its reader. The same startup binds
-`query_run` to the Project's RO connection for one DuckDB `SELECT`, including
-CTEs. A readiness-only bundle does not expose tools. Use an explicit TOML
-file containing `enabled_projects = ["/project"]` and
-mount a Project with its root Project Declaration and declared control folder.
+Stage 1 runs one shared native DB Server and one resident ANECHOIC Loader.
+The default launcher opens and verifies each existing Project database or
+provisions it only when absent. It requires one confirmed foreground commit
+for staging and publication in the same transaction, then verifies or builds
+Structure and binds the three tools before starting Backend and MCP. The
+Loader independently indexes later file changes. Lifecycle tools select and
+write revisions on disk; `query_run` reads published tables. Studio verifies
+and serves the installed Model and paired projection SQL for the session;
+online Model replacement is deferred. Required Architecture dispatch and
+candidate qualification are still open. Do not treat host startup as an
+accepted image.
 
-The `studio_canon` named context must be produced with the pinned **Linux** Lean
-release. A macOS Model receipt does not attest a Linux compiler. To prepare
-it in a disposable directory, mount a hash-recorded repository source snapshot
-and the verified Linux Lean sysroot as read-only inputs. For example, with
-`JOB` an absolute working directory containing `src`, and `LINUX_LEAN` the
-verified extracted toolchain directory:
+Run the candidate builder with the verified, extracted Linux ARM64 Lean
+sysroot in `LINUX_LEAN`. The pinned `python:3.14.7-slim` preparation image
+must already be available in OrbStack. The builder stages the locked Linux
+wheels and checks the toolchain while configured Static runs. Only after
+Static and the required host checks pass does it compile and seal the Linux
+Architecture imports and prepare a fresh `studio_canon` context from the
+same frozen source. It does not take a prebuilt Canon context.
 
 ```sh
-BASE='python:3.14.7-slim@sha256:51dafde81dbdb6ebde285137a295cf18a47ca95234fe388a343719cb97305b3d'
-docker --context orbstack run --rm --platform linux/arm64 --network none \
-  -v "$JOB/src:/src:ro" -v "$LINUX_LEAN:/lean:ro" -v "$JOB:/out" "$BASE" \
-  python3 -B "/src/ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/prepare_container_canon.py" \
-  /src /lean /out/canon /out/compiler-work
 sh ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/build_studio_candidate.sh \
-  "$HOST_PACKAGE" "$JOB/canon" anechoic-studio:local "$CANDIDATE_EVIDENCE"
+  "$HOST_PACKAGE" "$LINUX_LEAN" anechoic-studio:local "$CANDIDATE_EVIDENCE"
 ```
 
 The candidate build requires byte-identical Canonical Model JSON in the
@@ -129,7 +124,8 @@ digest after copying that context.
 
 For the 15-minute test target, retain `pre-smoke-test-suite.elapsed-ms`
 (from the beginning of Static through native process completion, including
-case generation) and the exact-image `smoke.elapsed-ms` (including clean
+case generation and Linux compilation on that path) and the exact-image
+`smoke.elapsed-ms` (including clean
 shutdown). The live canary records both durations and its own elapsed time
 through cleanup, with a total and comparison against the target. The timing
 files accompany, but do not replace, passing case and image receipts. Docker-only
@@ -143,43 +139,22 @@ paths, readable by the container. The fixed Project database is
 under `/var/lib/anechoic`. For this fresh smoke, prepare an empty
 `$PROJECT/.anechoic_runtime` writable by the container's `anechoic` user, and
 mount only that subdirectory writable if the Project sources are read-only.
-Use a new disposable Project for each fresh smoke. A present database gets
-identity-pinned read-only catalog, Model and projection layout verification;
-the default service launch does not enter the isolated resident retained path.
-The mode-0600 session file is ephemeral and contains the Project credential;
-do not copy it to logs or share its contents.
-
-```sh
-docker --context orbstack run -d --name anechoic-studio-local \
-  -p 127.0.0.1:8000:8000 \
-  --mount "type=bind,source=$PROJECT,target=/project,readonly" \
-  --mount "type=bind,source=$PROJECT/.anechoic_runtime,target=/project/.anechoic_runtime" \
-  --mount "type=bind,source=$SETTINGS,target=/etc/anechoic/settings.toml,readonly" \
-  anechoic-studio:local --settings /etc/anechoic/settings.toml --listen 0.0.0.0
-# After the start_shared_services completion record:
-uv run --project LAYER_3_DEVOPS_C80/LAYER_1_ENVIRONMENTS_C72/engine \
-  --locked --no-compile-bytecode --no-default-groups --group runtime \
-  python -B ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/ENGINE_RUNTIME_C201__tests/orbstack_mcp_smoke.py \
-  anechoic-studio-local http://127.0.0.1:8000
-docker --context orbstack stop --time 20 anechoic-studio-local
-docker --context orbstack inspect anechoic-studio-local --format '{{.State.ExitCode}}'
-```
-
-The Linux ARM64 smoke run passed on image ID
-`sha256:0249c0da58234b29e35d454ead4ef20037dfc08b1b6770798af8048f79debf67`.
-It verified retained staging and projection receipts, the MCP handshake and
-Project readiness, and container exit `0` after `docker stop`. The run used
-`ENGINE_RUNTIME_C201__tests/run_orbstack_smoke.sh` on host port `18870`; `anechoic-studio:local`
-is the local tag. For an exact-image repeat, pass the verified image ID rather
-than the mutable tag. Evidence: `.anechoic_tmp/beta-orbstack/acceptance.md`.
+Use new disposable Projects for fresh smoke. The default retained branch
+checks the existing file identity, owner catalogs, Model and projection
+layout without recreating them. The mode-0600 session file is ephemeral and
+contains Project credentials; do not copy it to logs or share its contents.
+Use the exact-IID runner below rather than a mutable tag or a readiness-only
+diagnostic.
 
 ### Packaged MCP tool gate
 
-For a candidate expected to provide tools, run the separate functional gate:
+For the frozen Stage 1 candidate, run the functional smoke against its exact
+image ID and the cases produced by that same build:
 
 ```sh
 sh "ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/ENGINE_RUNTIME_C201__tests/run_orbstack_smoke.sh" \
-  "$IMAGE_ID" "$NEW_EVIDENCE_DIRECTORY" 18870 --require-tools
+  "$IMAGE_ID" "$NEW_EVIDENCE_DIRECTORY" 18870 --require-tools \
+  --effect-cases "$CANDIDATE_EVIDENCE/stage1-effect-cases.json"
 ```
 
 This requires the exact three-tool catalog, an inline query on the selected
@@ -189,4 +164,4 @@ image ID and the disposable container's exit and removal. Readiness and MCP
 ping alone do not pass. The historical readiness-only image failed at
 `tools/list` (`.anechoic_tmp/beta-orbstack/tool-contract.uT4f1H/`). No new
 image has passed this gate; use `build_studio_candidate.sh` and the Local Release
-acceptance gates for release candidates, not the developer build example above.
+acceptance gates for release candidates.

@@ -183,7 +183,10 @@ def _csv_cleanup_control(workspace):
         verified = result.read_bytes()
         cleanup.cleanup(result, verified)
     _require(not result.exists(), "Confirmed CSV result was not removed")
-    _require(neighbor.read_bytes() == b"preserve\r\n", "CSV cleanup globbed a neighbor")
+    _require(
+        neighbor.read_bytes() == b"preserve\r\n",
+        "CSV cleanup globbed a neighbor",
+    )
 
 
 def main():

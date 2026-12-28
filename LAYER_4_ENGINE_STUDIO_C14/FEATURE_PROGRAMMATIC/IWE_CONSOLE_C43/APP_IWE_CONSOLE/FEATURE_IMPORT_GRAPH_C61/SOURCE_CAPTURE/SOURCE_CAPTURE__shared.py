@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
-from hashlib import sha256
 import os
 import stat
 import sys
+from collections.abc import Iterable, Mapping
+from contextlib import suppress
+from hashlib import sha256
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Mapping
 
 from dulwich.errors import NotGitRepository
 from dulwich.ignore import (
@@ -17,20 +17,23 @@ from dulwich.ignore import (
     default_user_ignore_filter_path,
 )
 from dulwich.repo import Repo
-
 from FEATURE_PROGRAMMATIC.realization_contracts.realization_sources__shared import (
     NATIVE_DEPENDENCY_LANGUAGES,
     _file_language,
     _suffix_language,
+)
+from FEATURE_PROGRAMMATIC.realization_contracts.realization_sources__shared import (
     ImportSite as ImportSite,
+)
+from FEATURE_PROGRAMMATIC.realization_contracts.realization_sources__shared import (
     Source as Source,
 )
-from .source_parser import _parse
-from .source_parser import _Imports as _Imports
 from FEATURE_PROGRAMMATIC.realization_contracts.realization_sources__shared import (
     excluded_source_path as excluded_source_path,
 )
 
+from .source_parser import _Imports as _Imports
+from .source_parser import _parse
 
 _RESOLUTION_INPUTS = frozenset(
     {
@@ -312,7 +315,7 @@ def capture(
     )
 
     def observe(path):
-        if path not in witnesses:
+        if witnesses is not None and path not in witnesses:
             witnesses[path] = _stat_signature(path)
 
     try:

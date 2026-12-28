@@ -122,7 +122,9 @@ def _call(
         if generated:
             case = stage1_cases.next_case()
             if case is None:
-                raise RuntimeError("Generated Stage 1 trace has no row to invoke")
+                raise RuntimeError(
+                    "Generated Stage 1 trace has no row to invoke"
+                )
             name = stage1_cases.dispatch(case, arguments)
         elif name != "query_run" or read_budget is None:
             raise RuntimeError(
@@ -274,6 +276,16 @@ def _copy_atom(
     return copied
 
 
+def _settle_copy_effect(settle, expected, live_files):
+    if live_files is None:
+        settle(expected)
+    else:
+        live_files.finish(
+            settle_present=lambda ids: settle(expected, ids=ids),
+            settle_absent=lambda ids: settle([], ids=ids),
+        )
+
+
 def check_atom_effects(
     root, request, *, component="C14", live_files=None, stage1_cases=None
 ):
@@ -303,46 +315,93 @@ def check_atom_effects(
             with effect("create"):
                 created, old_path = draft(
                     root,
-                    call(CREATE, {"header": {"atom_family": "SPEC", "container": {"component": component}, "tier": 1, "context": {"template": "decision", "viewpoint": "SPEC"}}, "summary": marker, "content": f"## Decision\n\n{marker}\n\n## Details\n\nTemporary release probe.\n"}, generated=stage1_cases is not None),
-                    marker, version=1, live_files=live_files, component=component,
+                    call(
+                        CREATE,
+                        {
+                            "header": {
+                                "atom_family": "SPEC",
+                                "container": {"component": component},
+                                "tier": 1,
+                                "context": {
+                                    "template": "decision",
+                                    "viewpoint": "SPEC",
+                                },
+                            },
+                            "summary": marker,
+                            "content": f"## Decision\n\n{marker}\n\n## Details\n\nTemporary release probe.\n",
+                        },
+                        generated=stage1_cases is not None,
+                    ),
+                    marker,
+                    version=1,
+                    live_files=live_files,
+                    component=component,
                 )
             state.update(atom_id=created["atom_id"], old_path=old_path)
             settle([[state["atom_id"], 1, "draft"]])
         elif variant == "status.change":
-            state["ready"], state["ready_path"], state["ready_bytes"] = _change_status(
-                root, call, effect, state["atom_id"], state["old_path"], marker,
-                component=component, live_files=live_files, stage1_cases=stage1_cases,
+            state["ready"], state["ready_path"], state["ready_bytes"] = (
+                _change_status(
+                    root,
+                    call,
+                    effect,
+                    state["atom_id"],
+                    state["old_path"],
+                    marker,
+                    component=component,
+                    live_files=live_files,
+                    stage1_cases=stage1_cases,
+                )
             )
             state["original"] = [state["atom_id"], 1, "ready"]
             settle([state["original"]])
         elif variant == "authoring.derived_revision":
             state["revised_path"] = _revise_atom(
-                root, call, effect, state["atom_id"], state["ready"], state["ready_path"],
-                state["ready_bytes"], marker, component=component, live_files=live_files,
+                root,
+                call,
+                effect,
+                state["atom_id"],
+                state["ready"],
+                state["ready_path"],
+                state["ready_bytes"],
+                marker,
+                component=component,
+                live_files=live_files,
                 stage1_cases=stage1_cases,
             )
             settle([state["original"], [state["atom_id"], 2, "draft"]])
         elif variant == "authoring.derived_copy":
             state["copied"] = _copy_atom(
-                root, call, effect, state["atom_id"], state["ready"], state["ready_path"],
-                state["ready_bytes"], state["revised_path"], marker, component=component,
-                live_files=live_files, stage1_cases=stage1_cases,
+                root,
+                call,
+                effect,
+                state["atom_id"],
+                state["ready"],
+                state["ready_path"],
+                state["ready_bytes"],
+                state["revised_path"],
+                marker,
+                component=component,
+                live_files=live_files,
+                stage1_cases=stage1_cases,
             )
-            expected = [state["original"], [state["atom_id"], 2, "draft"], [state["copied"]["atom_id"], 1, "draft"]]
-            if live_files is None:
-                settle(expected)
-            else:
-                live_files.finish(
-                    settle_present=lambda ids, expected=expected: settle(expected, ids=ids),
-                    settle_absent=lambda ids: settle([], ids=ids),
-                )
+            expected = [
+                state["original"],
+                [state["atom_id"], 2, "draft"],
+                [state["copied"]["atom_id"], 1, "draft"],
+            ]
+            _settle_copy_effect(settle, expected, live_files)
         else:
-            raise RuntimeError(f"No lifecycle oracle for generated variant: {variant}")
+            raise RuntimeError(
+                f"No lifecycle oracle for generated variant: {variant}"
+            )
         if stage1_cases is not None:
             stage1_cases.verified_effect()
         if stage1_cases is None:
             break
     if "copied" not in state:
-        raise RuntimeError("Generated Stage 1 lifecycle trace omitted the copy receipt")
+        raise RuntimeError(
+            "Generated Stage 1 lifecycle trace omitted the copy receipt"
+        )
     print("PASS Studio MCP generated lifecycle effects and publication")
     return frozenset((state["atom_id"], state["copied"]["atom_id"]))

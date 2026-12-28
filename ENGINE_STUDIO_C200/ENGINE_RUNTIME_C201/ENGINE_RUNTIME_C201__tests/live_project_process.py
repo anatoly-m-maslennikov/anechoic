@@ -10,11 +10,17 @@ from uuid import uuid4
 from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     DatabaseCallError,
 )
+from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.test_support.native_source_watcher__pub import (
+    ObservedWatcher,
+)
 
-from ..live_project_owner import LiveProjectOwner, ServerUnavailable
+from ..test_support.live_owner.live_project_owner__shared import (
+    LiveProjectOwner,
+    ServerUnavailable,
+)
 from ._live_fixture import selected
 from ._owner_receipt_control import check_foreign_setup_receipt
-from .runtime_staging_process import ObservedWatcher, reader
+from .native_fixture import reader
 
 
 def expect(error_type, action, code=None):
@@ -34,8 +40,10 @@ def _check_fresh(admission, grants, calls, watch, watchers):
         assert (
             reply.result
             and calls == ["fresh"]
+            and owner.process is not None
             and owner.process.poll() is None
         )
+        assert owner.staging is not None
         assert len(watchers) == 1 and owner.staging.status.generation == "g1"
         expect(RuntimeError, lambda: owner.start("fresh", "again", "g2"))
         rows = reader(owner._adapter, grants)
@@ -47,7 +55,9 @@ def _check_fresh(admission, grants, calls, watch, watchers):
         status = owner.stop()
     assert (
         watchers[0].settled
+        and status is not None
         and not status.active
+        and owner.process is not None
         and owner.process.poll() is not None
     )
     assert owner.stop() == status and admission.database_path.is_file()
@@ -67,7 +77,7 @@ def _check_occupied(binary, root, admission, watch, watchers):
         assert occupied_calls == [] and len(watchers) == 1
     finally:
         refused.stop()
-    assert refused.process.poll() is not None
+    assert refused.process is not None and refused.process.poll() is not None
 
 
 def _check_reopen(binary, root, admission, grants, watch):
@@ -94,7 +104,7 @@ def _check_reopen(binary, root, admission, grants, watch):
         )
     finally:
         resumed.stop()
-    assert resumed.process.poll() is not None
+    assert resumed.process is not None and resumed.process.poll() is not None
 
 
 def check_fresh_reopen(binary):
@@ -159,7 +169,7 @@ def check_missing_reopen_and_scope(binary):
             )
         finally:
             owner.stop()
-        assert owner.process.poll() is not None
+        assert owner.process is not None and owner.process.poll() is not None
         expect(
             ValueError,
             lambda: LiveProjectOwner(
@@ -246,16 +256,20 @@ def check_exit_after_staging(binary):
         owner = LiveProjectOwner(admission, watcher_factory=watch)
         try:
             assert owner.start("fresh", "baseline", "g1").result
-            owner.process.kill()
-            owner.process.wait(timeout=8)
+            process = owner.process
+            assert process is not None
+            process.kill()
+            process.wait(timeout=8)
             expect(
                 ServerUnavailable, lambda: owner.poll("not-dispatched", "g2")
             )
-            assert owner.staging.status.generation == "g1"
-            assert owner.staging.status.pending is None
+            staging = owner.staging
+            assert staging is not None
+            assert staging.status.generation == "g1"
+            assert staging.status.pending is None
         finally:
             status = owner.stop()
-        assert not status.active and watchers[0].settled
+        assert status is not None and not status.active and watchers[0].settled
 
 
 def main():

@@ -301,7 +301,7 @@ def _boundary_scope(modes, *, studio_only=False):
 
 def _studio_boundary_inputs():
     args = []
-    for name in ("model", "model-sha256", "carriers", "declarations"):
+    for name in ("model", "model-sha256", "carriers", "realization"):
         variable = "STUDIO_BOUNDARY_" + name.upper().replace("-", "_")
         if value := os.environ.get(variable):
             args.extend(("--studio-boundary-" + name, value))
@@ -314,6 +314,8 @@ def _studio_import_scope():
     )
     return (
         *roots,
+        # The mandatory Studio Manifest stage checks exact C214 ownership.
+        "--_studio-stage-one-grouping",
         "--python-root",
         ".",
         "--python-root",

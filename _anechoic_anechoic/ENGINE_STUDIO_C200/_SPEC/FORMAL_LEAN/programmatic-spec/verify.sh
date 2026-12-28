@@ -58,7 +58,7 @@ for module in $foundation; do
 done
 printf '%s\n' 'PASS exact foundation import chain'
 
-modules="DatabaseFailure $foundation EnabledProjects DatabaseAuthority DataRoles FormalActivationInputs RuntimeReceipts Runtime Resources Processing FormalWorkHashes Intake FormalAttemptHistory FormalProcessorReceipts Services FileAuthority Manifest MethodStandards HashChecks RuntimeChecks"
+modules="DatabaseFailure $foundation EnabledProjects DatabaseAuthority DataRoles FormalActivationInputs RuntimeStartupBasis RuntimeReceipts RuntimeState Runtime Resources Processing FormalWorkHashes Intake FormalAttemptHistory FormalProcessorReceipts Services FileAuthority Manifest MethodStandards HashChecks RuntimeFixtures RuntimeChecks"
 checks='AtomModelChecks FormalQueueChronologyChecks FormalActivationChecks ResourceSettingsChecks ServingOwnership TopologyChecks BoundaryChecks IntakeChecks RuntimeChildChecks FormalProcessorChecks ProcessingChecks PipelineRootChecks ServiceChecks'
 # Parser support, not an addition to the authored source roster below.
 "$lean" -o "$scratch/FormalStatementCap.olean" FormalStatementCap.lean

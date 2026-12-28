@@ -1,11 +1,11 @@
 #!/bin/sh
-# Run from the repo root. Static and the host tool/effect gate precede Docker.
+# Run from the repo root. Static and the host effect gate precede image build.
 set -eu
 unset ANECHOIC_STUDIO_INCLUDE_DRAFTS ANECHOIC_STUDIO_READY_REVIEW
 unset ANECHOIC_DB_SETTLEMENT_CASES ANECHOIC_C211_LOAD_CASES
 unset ANECHOIC_STAGE1_EFFECT_CASES ANECHOIC_STUDIO_STATEMENT_EVIDENCE
 unset STAGE_ONE_SQL_RECEIPT STAGE_ONE_SQL_PROJECTION_RECEIPT
-[ "$#" -eq 4 ] || { echo 'Usage: sh build_studio_candidate.sh HOST_PACKAGE LINUX_CANON_CONTEXT IMAGE EVIDENCE_DIRECTORY' >&2; exit 2; }
+[ "$#" -eq 4 ] || { echo 'Usage: sh build_studio_candidate.sh HOST_PACKAGE LINUX_LEAN IMAGE EVIDENCE_DIRECTORY' >&2; exit 2; }
 studio=LAYER_4_ENGINE_STUDIO_C14
 runtime=ENGINE_STUDIO_C200
 root=$(pwd -P)
@@ -16,7 +16,8 @@ changes=$(git status --porcelain --untracked-files=normal)
 engine_python=$(command -v "${ENGINE_PYTHON:-"$root/$studio/.venv-dev/bin/python"}")
 case "$engine_python" in /*) ;; *) engine_python="$root/$engine_python" ;; esac
 host_package=$(cd "$1" && pwd -P)
-context=$(cd "$2" && pwd -P)
+linux_lean=$(cd "$2" && pwd -P)
+linux_base='python:3.14.7-slim@sha256:51dafde81dbdb6ebde285137a295cf18a47ca95234fe388a343719cb97305b3d'
 mkdir "$4"
 evidence=$(cd "$4" && pwd -P)
 printf '%s\n' "$revision" > "$evidence/source.revision"
@@ -46,6 +47,37 @@ record_elapsed() {
 verify_source_tree
 rc=0
 static_started=$(monotonic_ms)
+prerequisites="$evidence/linux-prerequisites"
+mkdir "$prerequisites"
+stage_linux_prerequisites() {
+    if ! "$engine_python" -B "$runtime/ENGINE_RUNTIME_C201/_linux_canon_requirements.py" \
+        LAYER_3_DEVOPS_C80/LAYER_1_ENVIRONMENTS_C72/engine/uv.lock \
+        > "$prerequisites/requirements.txt"; then
+        return 2
+    fi
+    if ! docker --context orbstack run --rm --pull never --platform linux/arm64 --network none \
+        -v "$linux_lean:/lean:ro" --entrypoint /lean/bin/lean "$linux_base" --version \
+        > "$prerequisites/lean.version"; then
+        return 2
+    fi
+    if ! grep -Eq '^Lean \(version [^,]+, aarch64-unknown-linux-gnu, commit [0-9a-f]+, Release\)$' \
+        "$prerequisites/lean.version"; then
+        echo 'Expected a Linux ARM64 Lean release executable.' >&2
+        return 2
+    fi
+    docker --context orbstack run --rm --pull never --platform linux/arm64 \
+        -v "$prerequisites:/prerequisites" "$linux_base" python3 -B -m pip --isolated \
+        install --no-index --require-hashes --no-deps --no-compile --no-cache-dir --retries 0 \
+        --target /prerequisites/python -r /prerequisites/requirements.txt
+}
+(
+    prerequisites_rc=0
+    stage_linux_prerequisites > "$evidence/linux-prerequisites.log" 2>&1 || prerequisites_rc=$?
+    printf '%s\n' "$prerequisites_rc" > "$evidence/linux-prerequisites.exit"
+    exit "$prerequisites_rc"
+) &
+prerequisites_pid=$!
+trap 'wait "$prerequisites_pid" || :' EXIT
 PYTHONPATH="$PWD/LAYER_5_QUALITY_ASSURANCE_C223" \
     "$engine_python" -B -m LAYER_1_TEST_GATES_C96.language_checks.studio_resource_caps \
     > "$evidence/static-resource-caps.log" 2>&1 || rc=$?
@@ -83,6 +115,9 @@ if [ "$rc" -ne 0 ]; then
     echo "Studio Static carrier capture failed; see $evidence/static-carrier-capture.log" >&2
     exit "$rc"
 fi
+carrier_pins_digest=$("$engine_python" -B -c \
+    'from hashlib import sha256; from pathlib import Path; import sys; print(sha256(Path(sys.argv[1]).read_bytes()).hexdigest())' \
+    "$carrier_pins")
 static_model="$evidence/static-model.json"
 PYTHONPATH="$PWD" "$engine_python" -B - "$host_package" "$static_model" \
     > "$evidence/static-model.log" 2>&1 <<'PY' || rc=$?
@@ -92,7 +127,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.prepare_container_canon import BLUEPRINT
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.linux_canon.prepare_container_canon__shared import BLUEPRINT
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.model_build_receipt__shared import require_model_build
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.verify import (
     CANONICAL_SOURCE_PINS, canonical_source_receipt,
@@ -124,29 +159,46 @@ if [ "$rc" -ne 0 ]; then
     exit "$rc"
 fi
 IFS= read -r static_model_digest < "$evidence/static-model.sha256"
-case "${STUDIO_BOUNDARY_DECLARATIONS-}" in
-    "") echo 'Set STUDIO_BOUNDARY_DECLARATIONS to a tracked ownership declaration.' >&2; exit 2 ;;
-    "$root"/*) declaration=${STUDIO_BOUNDARY_DECLARATIONS#"$root"/} ;;
-    /*) echo 'Studio ownership declaration must be in the source checkout.' >&2; exit 2 ;;
-    *) declaration=$STUDIO_BOUNDARY_DECLARATIONS ;;
-esac
-if [ ! -f "$declaration" ] || ! git --literal-pathspecs ls-files --error-unmatch -- "$declaration" >/dev/null 2>&1; then
-    echo 'Studio ownership declaration is not a file in the frozen candidate.' >&2
-    exit 2
+realization="$evidence/static-realization.json"
+PYTHONPATH="$PWD:$PWD/$studio:$PWD/$runtime/PROCESSORS_C204" \
+    "$engine_python" -B - "$static_model" "$static_model_digest" "$carrier_pins" "$realization" \
+    > "$evidence/static-realization.log" 2>&1 <<'PY' || rc=$?
+import json
+import sys
+from pathlib import Path
+
+from LAYER_5_QUALITY_ASSURANCE_C223.LAYER_1_TEST_GATES_C96.studio_boundary_inputs import generate_realization
+
+model, digest, carriers, destination = sys.argv[1:]
+result = generate_realization(Path.cwd(), Path(model), digest, Path(carriers))
+with Path(destination).open("x", encoding="utf-8") as output:
+    json.dump(result, output, sort_keys=True)
+    output.write("\n")
+PY
+printf '%s\n' "$rc" > "$evidence/static-realization.exit"
+if [ "$rc" -ne 0 ]; then
+    echo "Studio Static realization generation failed; see $evidence/static-realization.log" >&2
+    exit "$rc"
 fi
-printf '%s\n' "$declaration" > "$evidence/static-boundary-declaration.path"
 PYTHONPATH="$PWD:$PWD/$studio:$PWD/LAYER_5_QUALITY_ASSURANCE_C223:$PWD/LAYER_6_RELEASE_C27" \
     STUDIO_BOUNDARY_MODEL="$static_model" STUDIO_BOUNDARY_MODEL_SHA256="$static_model_digest" \
-    STUDIO_BOUNDARY_DECLARATIONS="$PWD/$declaration" STUDIO_BOUNDARY_CARRIERS="$carrier_pins" \
+    STUDIO_BOUNDARY_REALIZATION="$realization" STUDIO_BOUNDARY_CARRIERS="$carrier_pins" \
     C46_FORMAL_PYTHON="$engine_python" \
     "$engine_python" -B -m LAYER_1_TEST_GATES_C96.test_suite__pub --phase static --studio-source-scope \
     > "$evidence/static.log" 2>&1 || rc=$?
 printf '%s\n' "$rc" > "$evidence/static.exit"
 record_elapsed static "$static_started"
+prerequisites_rc=0
+wait "$prerequisites_pid" || prerequisites_rc=$?
+trap - EXIT
+if [ "$prerequisites_rc" -ne 0 ]; then
+    echo "Linux prerequisite staging failed; see $evidence/linux-prerequisites.log" >&2
+fi
 if [ "$rc" -ne 0 ]; then
     printf '%s\n' "Studio Static gate failed; image build not started. See $evidence/static.log" >&2
     exit "$rc"
 fi
+[ "$prerequisites_rc" -eq 0 ] || exit "$prerequisites_rc"
 formal_endpoints="$PWD/_anechoic_anechoic/$runtime/_SPEC/FORMAL_LEAN/programmatic-endpoints"
 verify_source_tree
 effect_cases="$evidence/stage1-effect-cases.json"
@@ -239,23 +291,60 @@ then
     exit 2
 fi
 verify_source_tree
+linux_output="$evidence/linux-build"
+mkdir "$linux_output"
+linux_rc=0
+docker --context orbstack run --rm -i --pull never --platform linux/arm64 --network none \
+    -v "$PWD:/frozen:ro" -v "$linux_lean:/lean:ro" -v "$evidence:/evidence:ro" \
+    -v "$linux_output:/output" -w /frozen \
+    -e PYTHONPATH=/frozen:/frozen/ENGINE_STUDIO_C200/PROCESSORS_C204:/evidence/linux-prerequisites/python \
+    "$linux_base" python3 -B - "$revision" "$static_model_digest" "$carrier_pins_digest" \
+    > "$evidence/linux-canon.log" 2>&1 <<'PY' || linux_rc=$?
+import subprocess
+import sys
+from pathlib import Path
+
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.linux_canon.prepare_container_canon__shared import prepare
+
+revision, model_digest, carrier_digest = sys.argv[1:]
+try:
+    prepare(
+        Path('/frozen'), Path('/lean'), Path('/output/canon'), Path('/output/compiler-work'),
+        architecture=dict(evidence=Path('/evidence'), revision=revision,
+                          model_digest=model_digest, carrier_pins_digest=carrier_digest),
+    )
+except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    sys.exit(f'Linux Canon preparation failed: {error}')
+PY
+printf '%s\n' "$linux_rc" > "$evidence/linux-canon.exit"
+if [ "$linux_rc" -ne 0 ]; then
+    echo "Linux Canon preparation failed; image build not started. See $evidence/linux-canon.log" >&2
+    exit "$linux_rc"
+fi
+context="$linux_output/canon"
+verify_source_tree
 if ! cmp -s "$static_model" "$context/model.json"; then
     echo 'Linux Canon Model differs from the Model checked by the frozen candidate gates.' >&2
     exit 2
 fi
 if ! PYTHONPATH="$PWD" "$engine_python" -B - "$context" "$host_package/lean/bin/lean" \
-    "$evidence/static-model.source-pins.json" > "$evidence/linux-canon-inventory.sha256" <<'PY'
+    "$evidence/static-model.source-pins.json" "$revision" "$static_model_digest" "$carrier_pins_digest" \
+    > "$evidence/linux-canon-inventory.sha256" <<'PY'
 import subprocess
 import sys
 from pathlib import Path
 
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.prepare_container_canon import require_inventory_entry, verify_canon_context
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.linux_canon.prepare_container_canon__shared import require_inventory_entry, verify_canon_context
 from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.lean_engine.verify import CANONICAL_SOURCE_PINS
 from hashlib import sha256
 
 try:
-    context, lean, source_pins = map(Path, sys.argv[1:])
-    digest = verify_canon_context(Path('_anechoic_anechoic/ENGINE_STUDIO_C200'), context, lean)
+    context, lean, source_pins = map(Path, sys.argv[1:4])
+    revision, model_digest, carrier_pins_digest = sys.argv[4:]
+    digest = verify_canon_context(
+        Path('_anechoic_anechoic/ENGINE_STUDIO_C200'), context, lean,
+        revision=revision, model_digest=model_digest, carrier_pins_digest=carrier_pins_digest,
+    )
     inventory = (context / "SHA256SUMS").read_bytes()
     if sha256(inventory).hexdigest() != digest:
         raise ValueError("Linux Canon inventory changed before Model verification")

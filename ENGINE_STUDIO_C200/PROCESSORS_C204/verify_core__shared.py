@@ -23,8 +23,7 @@ AUTOFORM = (
     / "verification/core_generated_translation.py"
 )
 RUST = (
-    HERE.parent
-    / "DB_SERVER_C202/DB_KERNEL_C115/verification/core_generated_rust__shared.py"
+    HERE.parent / "DB_SERVER_C202/verification/core_generated_rust__shared.py"
 )
 
 
@@ -79,6 +78,35 @@ class Reports:
         print(f"{status.upper()} {name}: {reason}", flush=True)
 
 
+def _verify_model_build_pair(reports, basis, model, package, lean, env):
+    pairing = reports.directory / "model-build-pair.json"
+    model_ready = reports.run(
+        "model_build_pair",
+        [
+            sys.executable,
+            "-B",
+            HERE / "core_model_pair_checks.py",
+            model,
+            package,
+            pairing,
+            "--lean",
+            lean,
+        ],
+        env=env,
+        evidence=pairing,
+    )
+    if model_ready:
+        try:
+            basis.update(
+                json.loads(pairing.read_text(encoding="utf-8"))["basis"]
+            )
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            raise ValueError(
+                f"Invalid C213 pairing evidence {pairing}: {error}"
+            ) from error
+    return model_ready
+
+
 def verify(args, reports, scratch):
     lean = args.lean.resolve(strict=True)
     env = {
@@ -120,27 +148,9 @@ def verify(args, reports, scratch):
         )
     basis = {"origin": origin}
     if model_ready:
-        pairing = reports.directory / "model-build-pair.json"
-        model_ready = reports.run(
-            "model_build_pair",
-            [
-                sys.executable,
-                "-B",
-                HERE / "core_model_pair_checks.py",
-                model,
-                package,
-                pairing,
-                "--lean",
-                lean,
-            ],
-            env=env,
-            evidence=pairing,
+        model_ready = _verify_model_build_pair(
+            reports, basis, model, package, lean, env
         )
-        if model_ready:
-            try:
-                basis.update(json.loads(pairing.read_text(encoding="utf-8"))["basis"])
-            except (OSError, ValueError, TypeError, KeyError) as error:
-                raise ValueError(f"Invalid C213 pairing evidence {pairing}: {error}") from error
     if model_ready:
         model_env = {**env, "LEAN_PATH": str(package)}
         model_report = reports.directory / "model-generated.json"

@@ -36,14 +36,14 @@ def require_alive(process):
 
 
 def await_health(process, socket_path, server_instance, runtime_token):
+    """Wait for the C202 listener, then submit exactly one health exchange."""
     connection = _HealthHTTP(socket_path)
     try:
-        # Wait only for the listener; never resubmit a health exchange.
         while True:
             require_alive(process)
             try:
                 connection.connect()
-            except (FileNotFoundError, ConnectionRefusedError):
+            except FileNotFoundError, ConnectionRefusedError:
                 time.sleep(0.03)
             else:
                 break
@@ -71,9 +71,13 @@ def await_health(process, socket_path, server_instance, runtime_token):
             or payload["ready"] is not True
             or payload["server_instance"] != server_instance
         ):
-            raise ServerUnavailable("C202 health instance or readiness mismatch")
+            raise ServerUnavailable(
+                "C202 health instance or readiness mismatch"
+            )
     except (OSError, http.client.HTTPException) as error:
-        raise ServerUnavailable("C202 health exchange did not settle") from error
+        raise ServerUnavailable(
+            "C202 health exchange did not settle"
+        ) from error
     finally:
         connection.close()
     require_alive(process)

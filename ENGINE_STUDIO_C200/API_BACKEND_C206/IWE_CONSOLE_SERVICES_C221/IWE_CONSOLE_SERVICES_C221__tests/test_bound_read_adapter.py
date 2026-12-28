@@ -1,9 +1,10 @@
 """Deterministic C221 binding and C209 failure translation controls."""
 
-from threading import RLock
-from types import SimpleNamespace
+from _thread import RLock
 from unittest import TestCase
 from unittest.mock import Mock
+
+from pydantic import BaseModel, ConfigDict
 
 from ENGINE_STUDIO_C200.API_BACKEND_C206.IWE_CONSOLE_SERVICES_C221.query_run__shared import (
     QueryPort,
@@ -20,14 +21,32 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.read_only.read_only__shared im
 )
 
 
+class _QueryOwner(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    lifecycle: RLock
+    readiness: object
+
+    @property
+    def _lifecycle(self):
+        return self.lifecycle
+
+
+class _SuccessfulOutcome(BaseModel):
+    data: dict[str, list]
+    failure: None
+
+
+class _FailedOutcome(BaseModel):
+    failure: str
+
+
 class BoundReadAdapterTests(TestCase):
     def setUp(self):
         self.adapter = Mock()
         self.handle = object()
         self.context = object()
-        self.reader = BoundReadAdapter(
-            self.adapter, self.handle, self.context
-        )
+        self.reader = BoundReadAdapter(self.adapter, self.handle, self.context)
 
     def test_binding_retains_open_handle_and_issued_context(self):
         data = {"column_names": ["n"], "rows": [[1]]}
@@ -36,7 +55,9 @@ class BoundReadAdapterTests(TestCase):
             "data": data,
         }
 
-        self.assertEqual(self.reader.read("exchange", "SELECT 1"), ReadOutcome(data))
+        self.assertEqual(
+            self.reader.read("exchange", "SELECT 1"), ReadOutcome(data)
+        )
         self.adapter.read_sql.assert_called_once_with(
             self.handle, "exchange", "SELECT 1", context=self.context
         )
@@ -108,11 +129,11 @@ class BoundReadAdapterTests(TestCase):
 
 class QueryPortTests(TestCase):
     def make_port(self, outcome):
-        owner = SimpleNamespace(_lifecycle=RLock(), readiness=object())
+        owner = _QueryOwner(lifecycle=RLock(), readiness=object())
         return QueryPort(owner, lambda _exchange, _sql: outcome)
 
     def test_structural_outcome_keeps_inline_success_shape(self):
-        outcome = SimpleNamespace(
+        outcome = _SuccessfulOutcome(
             data={"column_names": ["n"], "rows": [[1]]}, failure=None
         )
         status, body = self.make_port(outcome).invoke(
@@ -142,10 +163,14 @@ class QueryPortTests(TestCase):
 
     def test_failure_and_malformed_outcomes_keep_public_statuses(self):
         cases = (
-            (SimpleNamespace(failure="sql"), 422, "sql"),
-            (SimpleNamespace(failure="io"), 503, "io"),
-            (SimpleNamespace(failure="outcome_unknown"), 502, "outcome_unknown"),
-            (SimpleNamespace(failure="unexpected"), 502, "outcome_unknown"),
+            (_FailedOutcome(failure="sql"), 422, "sql"),
+            (_FailedOutcome(failure="io"), 503, "io"),
+            (
+                _FailedOutcome(failure="outcome_unknown"),
+                502,
+                "outcome_unknown",
+            ),
+            (_FailedOutcome(failure="unexpected"), 502, "outcome_unknown"),
             (object(), 502, "outcome_unknown"),
         )
         for outcome, status, error in cases:

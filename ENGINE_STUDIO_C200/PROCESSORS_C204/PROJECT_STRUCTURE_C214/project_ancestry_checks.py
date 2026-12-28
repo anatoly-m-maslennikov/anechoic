@@ -109,7 +109,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
     try:
-        model = json.loads(parser.parse_args().model.read_text(encoding="utf-8"))
+        model = json.loads(
+            parser.parse_args().model.read_text(encoding="utf-8")
+        )
     except (OSError, json.JSONDecodeError) as error:
         parser.error(str(error))
     check(model)

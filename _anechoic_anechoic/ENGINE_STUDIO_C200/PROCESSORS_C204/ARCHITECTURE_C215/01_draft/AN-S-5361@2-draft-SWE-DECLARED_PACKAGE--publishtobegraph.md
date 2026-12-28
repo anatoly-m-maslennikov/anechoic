@@ -29,15 +29,20 @@ public tools. This Draft also does not admit a legacy/manual rebuild path.
 
 Each call runs the existing C215 builder once against the exact checked basis:
 the committed C213 Model, the committed C214 Structure derived from that
-Model, and the applicable checked Policy and Behavior Trait templates. The
-builder must reject a missing, mixed, or unchecked basis and must obtain the
+Model, and the applicable checked Policy and Behavior Trait templates. On
+reopen, unchanged Structure can be verified by C214 through its bound read
+handle on the same Project and server; do not rewrite it or manufacture a
+fresh C214 commit. C215 checks the exact retained Structure content and
+basis through its own reader. The builder must reject a missing, mixed, or unchecked basis and must obtain the
 Formal Access, Contract, and Solution declarations from the admitted Active
 snapshot, including those on Component Declarations. C214 consumes only
 Formal Identity from a Component Declaration; C215 checks its other Formal
 sections against the committed Structure. Do not select these inputs only
-from sources that define an Endpoint. Record applied hashes only for the
-sections actually checked; a checked Component Declaration does not create
-a synthetic Endpoint spec. C215 owns the DDL, `canon.mrt_formal_spec` publication, and
+from sources that define an Endpoint. Include Import Declarations attached
+by C214 to the committed Project or Component. Their matching Formal Identity
+supplies compile context, not a C215 applied hash. Check their Formal Access,
+Contract, and Solution without creating a synthetic Endpoint spec. Record
+applied hashes only for the sections actually checked. C215 owns the DDL, `canon.mrt_formal_spec` publication, and
 `canon.ops_formal_spec_applied` receipt rows. C215 submits its owner batch
 through C209, and C202 settles the native transaction. A publication replaces
 the Formal Spec and applied hashes together only after the builder succeeds.

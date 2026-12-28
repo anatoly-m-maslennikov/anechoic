@@ -2,8 +2,6 @@
 
 import duckdb
 
-from stage_one_ddl import STAGE_ONE_OWNERS, definitions
-
 
 def _execute(database, statement):
     return database.execute(statement["sql"], statement["params"]).fetchall()
@@ -85,8 +83,11 @@ def _prepare_database(
     newer,
     before_transaction,
 ):
-    for schema in STAGE_ONE_OWNERS:
-        database.execute(f"CREATE SCHEMA {schema}")
+    database.execute("""
+        CREATE SCHEMA anechoic_loader;
+        CREATE SCHEMA atom_processor;
+        CREATE SCHEMA canon;
+    """)
     for _, _, _, sql in fixed:
         database.execute(sql)
     basis = "extended" if mode == "replace" else "canonical"
@@ -181,11 +182,24 @@ def _check_transaction(
     return observed
 
 
-def check_projection(receipt, project):
+def _fixture_catalog(project, stage_one_ddl):
+    if set(stage_one_ddl.STAGE_ONE_OWNERS) != {
+        "anechoic_loader",
+        "atom_processor",
+        "canon",
+    }:
+        raise ValueError(
+            "Stage 1 projection fixture requires its exact schema roster"
+        )
+    fixed = sorted(stage_one_ddl.definitions(project))
+    (hash_view,) = stage_one_ddl.definitions(project, projection=True)
+    return fixed, hash_view
+
+
+def check_projection(receipt, project, *, stage_one_ddl):
     """Verify projection outcomes and native abort against the emitted SQL plan."""
     coverage = receipt["coverage"]
-    fixed = sorted(definitions(project))
-    (hash_view,) = definitions(project, projection=True)
+    fixed, hash_view = _fixture_catalog(project, stage_one_ddl)
     a, b, removed = "atoms/a.md", "atoms/b.md", "atoms/removed.md"
     results = {}
 

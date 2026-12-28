@@ -14,6 +14,9 @@ from watchdog.events import (
 from watchdog.observers.api import BaseObserver, EventEmitter
 
 from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210 import file_adapter__shared
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._capture import (
+    capture_carriers,
+)
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._watcher import (
     ObservedBatch,
     ProjectWatcher,
@@ -21,6 +24,7 @@ from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._watcher import
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     Change,
     Scope,
+    StagedAtom,
     WatcherAdmission,
 )
 
@@ -34,7 +38,9 @@ class _ControlledObserver(BaseObserver):
     def run(self) -> None:
         self.stopped_event.wait()
 
-    def deliver(self, directory: Path, recursive: bool, event: FileSystemEvent) -> None:
+    def deliver(
+        self, directory: Path, recursive: bool, event: FileSystemEvent
+    ) -> None:
         (watch,) = (
             emitter.watch
             for emitter in self.emitters
@@ -62,11 +68,15 @@ class ProjectWatcherTests(unittest.TestCase):
             root.mkdir(parents=True)
         self.declaration = self.a.parent / "declaration.md"
         self.declaration.touch()
-        self.admit_a = self.admission("A", self.a, declaration=self.declaration)
+        self.admit_a = self.admission(
+            "A", self.a, declaration=self.declaration
+        )
         self.admit_b = self.admission("B", self.b)
         self.backend = _ControlledObserver(_IdleEmitter)
         factory = self.enterContext(
-            patch.object(file_adapter__shared, "Observer", return_value=self.backend)
+            patch.object(
+                file_adapter__shared, "Observer", return_value=self.backend
+            )
         )
         self.watcher = ProjectWatcher("studio-watcher")
         self.addCleanup(self.watcher.close)
@@ -88,7 +98,11 @@ class ProjectWatcherTests(unittest.TestCase):
         b = self.watcher.register(self.admit_b)
         self.assertEqual(
             self.backend.scheduled(),
-            {(str(self.a), True), (str(self.a.parent), False), (str(self.b), True)},
+            {
+                (str(self.a), True),
+                (str(self.a.parent), False),
+                (str(self.b), True),
+            },
         )
         for path in (
             self.declaration.parent / "sibling.md",
@@ -98,10 +112,14 @@ class ProjectWatcherTests(unittest.TestCase):
                 self.a.parent, False, FileCreatedEvent(os.fsencode(path))
             )
         self.backend.deliver(
-            self.a.parent, False, FileModifiedEvent(os.fsencode(self.declaration))
+            self.a.parent,
+            False,
+            FileModifiedEvent(os.fsencode(self.declaration)),
         )
         self.backend.deliver(
-            self.a, True, DirCreatedEvent(os.fsencode(self.a / "not-a-carrier.md"))
+            self.a,
+            True,
+            DirCreatedEvent(os.fsencode(self.a / "not-a-carrier.md")),
         )
         raw = os.fsencode(self.b) + b"/bad-\xff.md"
         self.backend.deliver(self.b, True, FileCreatedEvent(raw))
@@ -116,7 +134,9 @@ class ProjectWatcherTests(unittest.TestCase):
     def test_remove_fences_queued_events_and_does_not_stop_peer(self) -> None:
         a = self.watcher.register(self.admit_a)
         b = self.watcher.register(self.admit_b)
-        self.backend.deliver(self.a, True, FileCreatedEvent(str(self.a / "old.md")))
+        self.backend.deliver(
+            self.a, True, FileCreatedEvent(str(self.a / "old.md"))
+        )
         self.backend.deliver(
             self.a.parent, False, FileModifiedEvent(str(self.declaration))
         )
@@ -137,33 +157,47 @@ class ProjectWatcherTests(unittest.TestCase):
         self.assertEqual(
             self.watcher.drain(),
             (
-                ObservedBatch(b, (Change("created", before), Change("created", after))),
+                ObservedBatch(
+                    b, (Change("created", before), Change("created", after))
+                ),
                 ObservedBatch(new_a, (Change("created", fresh),)),
             ),
         )
 
-    def test_move_within_and_between_projects_and_out_of_exact_slot(self) -> None:
+    def test_move_within_and_between_projects_and_out_of_exact_slot(
+        self,
+    ) -> None:
         additional = self.a.parent / "additional"
         additional.mkdir()
         a = self.watcher.register(
-            self.admission("A", self.a, additional, declaration=self.declaration)
+            self.admission(
+                "A", self.a, additional, declaration=self.declaration
+            )
         )
         b = self.watcher.register(self.admit_b)
-        internal_from, internal_to = str(self.a / "one.md"), str(additional / "one.md")
+        internal_from, internal_to = (
+            str(self.a / "one.md"),
+            str(additional / "one.md"),
+        )
         peer_from, peer_to = str(self.a / "two.md"), str(self.b / "two.md")
         self.backend.deliver(self.a, True, FileModifiedEvent(peer_from))
-        self.backend.deliver(self.a, True, FileMovedEvent(internal_from, internal_to))
+        self.backend.deliver(
+            self.a, True, FileMovedEvent(internal_from, internal_to)
+        )
         self.backend.deliver(self.a, True, FileMovedEvent(peer_from, peer_to))
         self.backend.deliver(self.b, True, FileMovedEvent(peer_from, peer_to))
         became_carrier = str(self.b / "three.md")
         self.backend.deliver(
-            self.a, True, FileMovedEvent(str(self.a / "three.tmp"), became_carrier)
+            self.a,
+            True,
+            FileMovedEvent(str(self.a / "three.tmp"), became_carrier),
         )
         self.backend.deliver(
             self.a.parent,
             False,
             FileMovedEvent(
-                str(self.declaration), str(self.declaration.with_name("sibling.md"))
+                str(self.declaration),
+                str(self.declaration.with_name("sibling.md")),
             ),
         )
         self.assertEqual(
@@ -178,12 +212,79 @@ class ProjectWatcherTests(unittest.TestCase):
                     ),
                 ),
                 ObservedBatch(
-                    b, (Change("created", peer_to), Change("created", became_carrier))
+                    b,
+                    (
+                        Change("created", peer_to),
+                        Change("created", became_carrier),
+                    ),
                 ),
             ),
         )
 
-    def test_ambiguous_effect_does_not_become_admitted_on_removal(self) -> None:
+    def test_update_then_move_captures_final_destination_once(self) -> None:
+        a = self.watcher.register(self.admit_a)
+        draft, ready = self.a / "draft.md", self.a / "ready.md"
+        draft.write_text(
+            """---
+atom_family: SPEC
+atom_id: AN-S-12
+container: {component: C14}
+tier: 1
+context: {template: decision, viewpoint: SPEC}
+state: {status: ready, version: 1}
+---
+
+## Summary
+
+Move completed
+""",
+            encoding="utf-8",
+        )
+        self.backend.deliver(self.a, True, FileModifiedEvent(str(draft)))
+        draft.rename(ready)
+        self.backend.deliver(
+            self.a, True, FileMovedEvent(str(draft), str(ready))
+        )
+        (batch,) = self.watcher.drain()
+        self.assertEqual(
+            batch,
+            ObservedBatch(a, (Change("renamed", str(draft), str(ready)),)),
+        )
+        reads = []
+
+        def read(path):
+            reads.append(path)
+            return Path(path).read_bytes()
+
+        result = capture_carriers(batch, read)
+        self.assertEqual(reads, [str(ready)])
+        (captured,) = result.changes
+        self.assertIsInstance(captured.carrier, StagedAtom)
+
+    def test_move_chain_keeps_the_unsuperseded_sides(self) -> None:
+        a = self.watcher.register(self.admit_a)
+        first, middle, last = (
+            str(self.a / name) for name in ("a.md", "b.md", "c.md")
+        )
+        self.backend.deliver(self.a, True, FileMovedEvent(first, middle))
+        self.backend.deliver(self.a, True, FileMovedEvent(middle, last))
+        self.backend.deliver(self.a, True, FileCreatedEvent(first))
+        self.assertEqual(
+            self.watcher.drain(),
+            (
+                ObservedBatch(
+                    a,
+                    (
+                        Change("renamed", middle, last),
+                        Change("created", first),
+                    ),
+                ),
+            ),
+        )
+
+    def test_ambiguous_effect_does_not_become_admitted_on_removal(
+        self,
+    ) -> None:
         a = self.watcher.register(self.admission("A", self.base))
         b = self.watcher.register(self.admit_b)
         path = str(self.b / "ambiguous.md")
@@ -193,16 +294,20 @@ class ProjectWatcherTests(unittest.TestCase):
         self.assertEqual(self.watcher.drain(), ())
         self.backend.deliver(self.base, True, FileCreatedEvent(path))
         self.assertEqual(
-            self.watcher.drain(), (ObservedBatch(a, (Change("created", path),)),)
+            self.watcher.drain(),
+            (ObservedBatch(a, (Change("created", path),)),),
         )
 
-    def test_partial_schedule_failure_does_not_rollback_or_activate(self) -> None:
+    def test_partial_schedule_failure_does_not_rollback_or_activate(
+        self,
+    ) -> None:
         self.watcher.register(self.admit_b)
         failing = self.admission("A", self.a, self.a.parent / "missing")
         with self.assertRaises(FileNotFoundError):
             self.watcher.register(failing)
         self.assertEqual(
-            self.backend.scheduled(), {(str(self.a), True), (str(self.b), True)}
+            self.backend.scheduled(),
+            {(str(self.a), True), (str(self.b), True)},
         )
         self.backend.deliver(
             self.a, True, FileCreatedEvent(str(self.a / "unconfirmed.md"))
@@ -211,7 +316,9 @@ class ProjectWatcherTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.watcher.register(self.admit_a)
 
-    def test_unschedule_error_is_terminal_and_fences_registration(self) -> None:
+    def test_unschedule_error_is_terminal_and_fences_registration(
+        self,
+    ) -> None:
         a = self.watcher.register(self.admit_a)
         b = self.watcher.register(self.admit_b)
         queued = str(self.a / "queued.md")
@@ -228,7 +335,8 @@ class ProjectWatcherTests(unittest.TestCase):
         peer = str(self.b / "peer.md")
         self.backend.deliver(self.b, True, FileCreatedEvent(peer))
         self.assertEqual(
-            self.watcher.drain(), (ObservedBatch(b, (Change("created", peer),)),)
+            self.watcher.drain(),
+            (ObservedBatch(b, (Change("created", peer),)),),
         )
 
 

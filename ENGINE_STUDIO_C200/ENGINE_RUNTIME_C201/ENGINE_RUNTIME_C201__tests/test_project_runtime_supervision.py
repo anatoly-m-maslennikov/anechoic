@@ -2,12 +2,13 @@
 
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from types import SimpleNamespace
 from typing import cast
 from unittest import TestCase
 from unittest.mock import patch
 
-from ..foreground_projection import ForegroundStart
+from pydantic import BaseModel
+
+from .._loader_replies import LoaderStart
 from ..project_discovery import ProjectSelection
 from ..project_runtime_supervision import (
     ProjectRuntime,
@@ -15,34 +16,73 @@ from ..project_runtime_supervision import (
 )
 
 
+class _ProjectScope(BaseModel):
+    instance_id: str
+
+
+class _ProjectAdmission(BaseModel):
+    project_root: Path
+    control_root: Path
+    project_declaration: Path
+    database_path: Path
+    socket_path: Path
+    server_instance: str
+    scope: _ProjectScope
+
+
 class FakeProject:
     def __init__(self, selected, instance, events, *, ready=True):
-        self.admission = SimpleNamespace(
+        self.admission = _ProjectAdmission(
             project_root=selected.root,
             control_root=selected.control,
             project_declaration=selected.declaration,
             database_path=Path(f"/private/{instance}.duckdb"),
             socket_path=Path(f"/private/{instance}.sock"),
             server_instance=f"server-{instance}",
-            scope=SimpleNamespace(instance_id=instance),
+            scope=_ProjectScope(instance_id=instance),
         )
         self.readiness = object() if ready else None
         self._events = events
         self.instance = instance
 
+    def start(self):
+        self._events.append(("start", self.instance))
+        return LoaderStart(
+            {}, {} if self.readiness is not None else None, None
+        )
+
+    def bind_lifecycle(self):
+        return object()
+
     def stop(self):
         self._events.append(("stop", self.instance))
+
+
+@contextmanager
+def residents(owners):
+    try:
+        yield owners
+    finally:
+        for owner in reversed(owners):
+            owner.stop()
 
 
 def selected(name):
     root = Path(f"/Projects/{name}")
     return ProjectSelection(
-        root, root / "_anechoic_project", root / "project.md", name, "AN", "0" * 64
+        root,
+        root / "_anechoic_project",
+        root / "project.md",
+        name,
+        "AN",
+        "0" * 64,
     )
 
 
 class ProjectRuntimeSupervisionTests(TestCase):
-    def test_projects_settle_before_one_shared_launch_and_stop_in_reverse(self):
+    def test_projects_settle_before_one_shared_launch_and_stop_in_reverse(
+        self,
+    ):
         events = []
         selections = (selected("one"), selected("two"))
         owners = tuple(
@@ -61,11 +101,9 @@ class ProjectRuntimeSupervisionTests(TestCase):
         def prepare(selected_projects):
             self.assertEqual(selected_projects, selections)
             events.append(("admit_all",))
-            return tuple(cast(ProjectRuntime, owner) for owner in owners), database()
-
-        def start(owner: ProjectRuntime) -> ForegroundStart:
-            events.append(("start", cast(FakeProject, owner).instance))
-            return cast(ForegroundStart, object())
+            return tuple(
+                cast(ProjectRuntime, owner) for owner in owners
+            ), database()
 
         @contextmanager
         def launch(owner, **kwargs):
@@ -73,7 +111,10 @@ class ProjectRuntimeSupervisionTests(TestCase):
                 (
                     "launch",
                     owner.instance,
-                    tuple(project.instance for project, _ in kwargs["project_bindings"]),
+                    tuple(
+                        project.instance
+                        for project, _ in kwargs["project_bindings"]
+                    ),
                 )
             )
             yield ("backend", "mcp")
@@ -84,15 +125,10 @@ class ProjectRuntimeSupervisionTests(TestCase):
                 "project_runtime_supervision.discover_enabled_projects",
                 return_value=selections,
             ),
-            patch(
-                "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201."
-                "project_runtime_supervision.foreground_start_failure",
-                side_effect=lambda step, *, ready: None if step and ready else "not ready",
-            ),
             supervise_enabled_projects(
                 object(),
                 prepare_projects=prepare,
-                start_project=start,
+                launch_residents=residents,
                 launch_services=launch,
             ) as (returned, bindings, children, server),
         ):
@@ -110,7 +146,14 @@ class ProjectRuntimeSupervisionTests(TestCase):
                     ("launch", "instance-1", ("instance-1", "instance-2")),
                 ],
             )
-        self.assertEqual(events[-3:], [("stop", "instance-2"), ("stop", "instance-1"), ("stop_database",)])
+        self.assertEqual(
+            events[-3:],
+            [
+                ("stop", "instance-2"),
+                ("stop", "instance-1"),
+                ("stop_database",),
+            ],
+        )
 
     def test_refused_ready_settlement_never_launches_shared_services(self):
         events = []
@@ -123,18 +166,20 @@ class ProjectRuntimeSupervisionTests(TestCase):
                 "project_runtime_supervision.discover_enabled_projects",
                 return_value=(selection,),
             ),
-            patch(
-                "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201."
-                "project_runtime_supervision.foreground_start_failure",
-                return_value="foreground readiness unavailable",
-            ),
             self.assertRaisesRegex(RuntimeError, "did not confirm readiness"),
             supervise_enabled_projects(
                 object(),
-                prepare_projects=lambda _selections: ((cast(ProjectRuntime, owner),), nullcontext()),
-                start_project=lambda _owner: cast(ForegroundStart, object()),
-                launch_services=lambda *_args, **_kwargs: self.fail("must not launch"),
+                prepare_projects=lambda _selections: (
+                    (cast(ProjectRuntime, owner),),
+                    nullcontext(),
+                ),
+                launch_residents=residents,
+                launch_services=lambda *_args, **_kwargs: self.fail(
+                    "must not launch"
+                ),
             ),
         ):
             self.fail("refused settlement entered the context")
-        self.assertEqual(events, [("stop", "instance-1")])
+        self.assertEqual(
+            events, [("start", "instance-1"), ("stop", "instance-1")]
+        )

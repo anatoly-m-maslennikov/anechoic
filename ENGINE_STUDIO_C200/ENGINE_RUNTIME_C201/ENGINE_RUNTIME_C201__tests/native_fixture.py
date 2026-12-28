@@ -8,7 +8,6 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
 from uuid import uuid4
 
 from pydantic import ConfigDict
@@ -25,9 +24,6 @@ from ...LIBRARIES.schema_setup.schema_setup__shared import (
     OwnerSetup,
     prepare_owned_schema,
 )
-from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.ANECHOIC_LOADER_C211__tests.c211_process import (
-    DropRelay,
-)
 from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     Scope,
 )
@@ -42,6 +38,32 @@ ATOM_ROOT = (
 
 def owned_loader_catalog():
     return owner_catalog(ATOM_ROOT, "C211")
+
+
+def prepare_source(root):
+    project = root / "project"
+    atoms = project / "_anechoic"
+    atoms.mkdir(parents=True)
+    artifact = (
+        ATOM_ROOT
+        / "SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211/_SWE"
+        / "AN-S-5352-SWE-DECLARED_PACKAGE--load-anechoic.md"
+    )
+    source = atoms / artifact.name
+    source.write_bytes(artifact.read_bytes())
+    return project, atoms, source
+
+
+def reader(adapter, grants):
+    db = adapter(grants.reader)
+    handle = db.open_read("inspect-open")
+
+    def rows(sql):
+        return db.read_sql(
+            handle, f"read-{uuid4().hex}", sql, context=grants.read
+        )["data"]["rows"]
+
+    return rows
 
 
 @dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
@@ -125,19 +147,29 @@ def prepare_catalog(adapter, grants):
     )
 
 
-@contextmanager
-def drop_relay(path, upstream, invocation):
-    relay = DropRelay(path, upstream, invocation)
-    thread = Thread(
-        target=relay.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+def next_committed_generation(rows, prior_generations):
+    """Read the next watcher commit without dispatching another Loader call."""
+    deadline = time.monotonic() + 8
+    expected = [
+        ["done", generation, index]
+        for index, generation in enumerate(prior_generations, 1)
+    ]
+    while time.monotonic() < deadline:
+        attempts = rows(
+            "SELECT status, generation, generation_no FROM "
+            "anechoic_loader.stg_ops_load_attempts ORDER BY generation_no NULLS LAST"
+        )
+        if len(attempts) == len(expected) + 1 and attempts[-1][0] == "done":
+            assert attempts[:-1] == expected, attempts
+            _, generation, index = attempts[-1]
+            assert generation not in prior_generations and index == len(
+                attempts
+            )
+            return generation
+        time.sleep(0.05)
+    raise AssertionError(
+        "The resident watcher did not commit the next generation"
     )
-    thread.start()
-    try:
-        yield relay
-    finally:
-        relay.shutdown()
-        relay.server_close()
-        thread.join(timeout=8)
 
 
 @contextmanager

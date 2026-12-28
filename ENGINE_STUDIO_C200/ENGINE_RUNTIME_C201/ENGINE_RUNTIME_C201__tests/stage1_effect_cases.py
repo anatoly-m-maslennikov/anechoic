@@ -7,11 +7,11 @@ parallel list of cases or invocation variants.
 
 import json
 import re
-from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
 import yaml
+from pydantic import BaseModel, Field
 
 _SCHEMA = "stage1-mcp-effect-cases/v1"
 _REQUIRED_SOURCES = {
@@ -73,18 +73,32 @@ def _validate_carrier(carrier, role, binding, case_id):
         "backend": binding["backend_component"],
         "provider": binding["provider_component"],
     }[role]
-    if carrier["component"] != component or not isinstance(carrier["endpoint"], str) or not carrier["endpoint"]:
+    if (
+        carrier["component"] != component
+        or not isinstance(carrier["endpoint"], str)
+        or not carrier["endpoint"]
+    ):
         _fail(f"{case_id} {role} carrier disagrees with the checked route")
     if role != "mcp" and carrier["endpoint"] != binding[f"{role}_endpoint"]:
-        _fail(f"{case_id} {role} carrier endpoint disagrees with the checked route")
+        _fail(
+            f"{case_id} {role} carrier endpoint disagrees with the checked route"
+        )
     path = carrier["path"]
-    if not isinstance(path, str) or not path or path.startswith("/") or "\\" in path:
+    if (
+        not isinstance(path, str)
+        or not path
+        or path.startswith("/")
+        or "\\" in path
+    ):
         _fail(f"{case_id} {role} carrier path is invalid")
     parsed = PurePosixPath(path)
     if (
         parsed.name == "."
         or parsed.suffix != ".md"
-        or any(part in {".", "..", "01_draft", "02_ready", "09_archived"} for part in parsed.parts)
+        or any(
+            part in {".", "..", "01_draft", "02_ready", "09_archived"}
+            for part in parsed.parts
+        )
     ):
         _fail(f"{case_id} {role} carrier path is non-current")
     atom_id, revision, digest = (
@@ -107,7 +121,9 @@ def _validate_carrier(carrier, role, binding, case_id):
 
 def _validate_provenance(provenance, binding, case_id):
     if not isinstance(provenance, dict) or set(provenance) != {
-        "mcp", "backend", "provider"
+        "mcp",
+        "backend",
+        "provider",
     }:
         _fail(f"{case_id} carrier provenance shape is not exact")
     for role in ("mcp", "backend", "provider"):
@@ -132,7 +148,9 @@ def _validate_binding(binding, case_id):
     }
     if not isinstance(binding, dict) or set(binding) != fields:
         _fail(f"{case_id} binding shape is not exact")
-    if any(not isinstance(value, str) or not value for value in binding.values()):
+    if any(
+        not isinstance(value, str) or not value for value in binding.values()
+    ):
         _fail(f"{case_id} binding contains an invalid value")
     if (
         binding["mcp_component"],
@@ -162,7 +180,9 @@ def _validate_case(case, preceding_ids):
         if not isinstance(case[name], str) or not case[name]:
             _fail(f"case {name} is invalid")
     case_id = case["case_id"]
-    predecessors = _string_list(case["prior_receipts"], f"{case_id} prior receipts")
+    predecessors = _string_list(
+        case["prior_receipts"], f"{case_id} prior receipts"
+    )
     arguments = _string_list(case["argument_fields"], f"{case_id} arguments")
     if any(predecessor not in preceding_ids for predecessor in predecessors):
         _fail(f"{case_id} has a missing or forward prior receipt")
@@ -171,7 +191,9 @@ def _validate_case(case, preceding_ids):
         case["input_variant"] != "query.inline_read_only"
     ):
         _fail(f"{case_id} is not a Stage 1 inline query case")
-    _validate_provenance(case["carrier_provenance"], case["endpoint_binding"], case_id)
+    _validate_provenance(
+        case["carrier_provenance"], case["endpoint_binding"], case_id
+    )
     shape = case["input_shape"]
     if not isinstance(shape, dict) or set(shape) != {"required", "optional"}:
         _fail(f"{case_id} input shape is not exact")
@@ -213,14 +235,18 @@ def _verify_carrier_bytes(path, root, pin):
             _fail(f"carrier is not a direct checkout file: {pin['path']}")
         raw = path.read_bytes()
         if sha256(raw).hexdigest() != pin["sha256"]:
-            _fail(f"carrier bytes differ from the checked export: {pin['path']}")
+            _fail(
+                f"carrier bytes differ from the checked export: {pin['path']}"
+            )
         prefix, opening, remainder = raw.decode("utf-8").partition("---\n")
         header, closing, _ = remainder.partition("\n---\n")
         if prefix or not opening or not closing:
             _fail(f"carrier has no authored header: {pin['path']}")
         metadata = yaml.safe_load(header)
     except (OSError, UnicodeError, yaml.YAMLError) as error:
-        raise ValueError(f"Cannot verify generated carrier: {pin['path']}") from error
+        raise ValueError(
+            f"Cannot verify generated carrier: {pin['path']}"
+        ) from error
     state = metadata.get("state") if isinstance(metadata, dict) else None
     if (
         not isinstance(state, dict)
@@ -232,19 +258,18 @@ def _verify_carrier_bytes(path, root, pin):
         _fail(f"carrier is not the checked Active revision: {pin['path']}")
 
 
-@dataclass
-class Stage1EffectCases:
+class Stage1EffectCases(BaseModel, strict=True, extra="forbid"):
     """Validated generated plan; effects are receipted in generated order."""
 
-    cases: dict
+    cases: dict[str, dict]
     plan_sha256: str
-    dispatched: list = field(default_factory=list)
-    verified: list = field(default_factory=list)
+    dispatched: list[str] = Field(default_factory=list)
+    verified: list[str] = Field(default_factory=list)
 
     @classmethod
     def load(cls, path):
         payload, digest = _load_payload(path)
-        return cls(_validate_payload(payload), digest)
+        return cls(cases=_validate_payload(payload), plan_sha256=digest)
 
     def verify_current_carriers(self, studio_atoms):
         """Check the generated route provenance against a frozen Studio Atom tree."""
@@ -267,15 +292,22 @@ class Stage1EffectCases:
             return None
         case_id = tuple(self.cases)[len(self.dispatched)]
         case = self.cases[case_id]
-        if any(predecessor not in self.verified for predecessor in case["prior_receipts"]):
-            raise RuntimeError(f"Generated Stage 1 prior receipt is absent: {case_id}")
+        if any(
+            predecessor not in self.verified
+            for predecessor in case["prior_receipts"]
+        ):
+            raise RuntimeError(
+                f"Generated Stage 1 prior receipt is absent: {case_id}"
+            )
         return case
 
     def dispatch(self, case, arguments):
         """Invoke exactly the selected generated row and no authored substitute."""
         selected = self.next_case()
         if case is not selected:
-            raise RuntimeError("Generated Stage 1 invocation did not use its selected row")
+            raise RuntimeError(
+                "Generated Stage 1 invocation did not use its selected row"
+            )
         binding = case["endpoint_binding"]
         if not isinstance(arguments, dict) or set(arguments) != set(
             case["argument_fields"]
@@ -295,12 +327,16 @@ class Stage1EffectCases:
             or case_id in self.verified
             or case_id != self.dispatched[len(self.verified)]
         ):
-            raise RuntimeError("Generated Stage 1 case was not independently verified")
+            raise RuntimeError(
+                "Generated Stage 1 case was not independently verified"
+            )
         self.verified.append(case_id)
 
     def complete(self):
         if self.verified != list(self.cases):
-            raise RuntimeError("Generated Stage 1 cases were not all verified in order")
+            raise RuntimeError(
+                "Generated Stage 1 cases were not all verified in order"
+            )
 
     def receipt(self):
         self.complete()

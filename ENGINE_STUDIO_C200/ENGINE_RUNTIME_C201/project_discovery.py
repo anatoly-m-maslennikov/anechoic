@@ -130,7 +130,9 @@ def declaration_selection(root):
     if not canonical_directory(control):
         raise ValueError("Expected the declared Project control directory")
     verify_project_declaration(root, control, path)
-    return ProjectSelection(root, control, path, key, prefix, sha256(raw).hexdigest())
+    return ProjectSelection(
+        root, control, path, key, prefix, sha256(raw).hexdigest()
+    )
 
 
 def discover_enabled_projects(settings_file):

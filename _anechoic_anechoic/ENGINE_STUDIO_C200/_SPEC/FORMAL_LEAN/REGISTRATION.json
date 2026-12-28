@@ -189,7 +189,7 @@
       "layer": 3,
       "folder": "_anechoic_anechoic/ENGINE_STUDIO_C200/TOOLS_C205/ATOM_REVISION_LIFECYCLE_TOOLS_C218",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/TOOLS_C205/_SWE/AN-S-5325-SWE-COMPONENT_DECLARATION--declare-atom-revision-lifecycle-tools.md",
-      "ref": "AN-S-5325@5"
+      "ref": "AN-S-5325@6"
     },
     {
       "key": "componentLifecycle",
@@ -239,8 +239,8 @@
       "kind": "endpoint",
       "purpose": "Start the Project and publish bootstrap readiness.",
       "group": null,
-      "ref": "AN-S-5330@2-draft",
-      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/01_draft/AN-S-5330@2-draft-SPEC-DECLARED_PACKAGE_MANIFEST--start-project.md",
+      "ref": "AN-S-5330@2",
+      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/_SWE/AN-S-5330-SWE-DECLARED_PACKAGE--start-project.md",
       "owner_id": "C201"
     },
     {
@@ -249,8 +249,8 @@
       "kind": "endpoint",
       "purpose": "Settle shutdown of the admitted serving Runtime.",
       "group": null,
-      "ref": "AN-S-5331@2-draft",
-      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/01_draft/AN-S-5331@2-draft-SPEC-DECLARED_PACKAGE_MANIFEST--stop-project.md",
+      "ref": "AN-S-5331@2",
+      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/_SWE/AN-S-5331-SWE-DECLARED_PACKAGE--stop-project.md",
       "owner_id": "C201"
     },
     {
@@ -469,8 +469,8 @@
       "kind": "endpoint",
       "purpose": "Capture and stage ANECHOIC source and format parse issues.",
       "group": null,
-      "ref": "AN-S-5352@2-draft",
-      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211/01_draft/AN-S-5352@2-draft-SPEC-DECLARED_PACKAGE_MANIFEST--load-anechoic.md",
+      "ref": "AN-S-5352@3",
+      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211/_SWE/AN-S-5352-SWE-DECLARED_PACKAGE--load-anechoic.md",
       "owner_id": "C211"
     },
     {
@@ -609,7 +609,7 @@
       "kind": "endpoint",
       "purpose": "Create or edit the requested Atom revision.",
       "group": null,
-      "ref": "AN-S-5366@6",
+      "ref": "AN-S-5366@7",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/TOOLS_C205/ATOM_REVISION_LIFECYCLE_TOOLS_C218/_SWE/AN-S-5366-SWE-DECLARED_PACKAGE--atom-lifecycle-create-update-atom.md",
       "owner_id": "C218"
     },
@@ -619,7 +619,7 @@
       "kind": "endpoint",
       "purpose": "Apply the admitted Atom status transition.",
       "group": null,
-      "ref": "AN-S-5367@5",
+      "ref": "AN-S-5367@6",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/TOOLS_C205/ATOM_REVISION_LIFECYCLE_TOOLS_C218/_SWE/AN-S-5367-SWE-DECLARED_PACKAGE--atom-lifecycle-change-atom-status.md",
       "owner_id": "C218"
     },
@@ -1078,8 +1078,8 @@
       "name": "bootstrap_model",
       "kind": "seed",
       "purpose": "Supply the default Model for the first usable Project generation.",
-      "ref": "AN-S-5416@2-draft",
-      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/PROCESSORS_C204/PROJECT_MODEL_C213/01_draft/AN-S-5416@2-draft-SPEC-DECLARED_PACKAGE_MANIFEST--bootstrap-model.md",
+      "ref": "AN-S-5416@2",
+      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/PROCESSORS_C204/PROJECT_MODEL_C213/_SWE/AN-S-5416-SWE-DECLARED_PACKAGE--bootstrap-model.md",
       "owner_id": "C213"
     }
   ],

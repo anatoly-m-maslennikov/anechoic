@@ -6,7 +6,7 @@ from secrets import token_urlsafe
 from typing import Protocol, TypeVar
 from uuid import uuid4
 
-from .foreground_projection import ForegroundStart, foreground_start_failure
+from ._loader_replies import LoaderStart
 from .project_discovery import ProjectSelection, discover_enabled_projects
 
 
@@ -32,17 +32,22 @@ class ProjectAdmission(Protocol):
     def scope(self) -> ProjectScope: ...
 
 
-class ProjectRuntime(Protocol):
+class AdmittedProject(Protocol):
     @property
     def admission(self) -> ProjectAdmission: ...
 
+
+class ProjectRuntime(AdmittedProject, Protocol):
     @property
     def readiness(self) -> object: ...
 
-    def stop(self) -> object: ...
+    def start(self) -> LoaderStart: ...
+
+    def bind_lifecycle(self) -> object: ...
 
 
-ProjectOwner = TypeVar("ProjectOwner", bound=ProjectRuntime)
+ProjectOwner = TypeVar("ProjectOwner", bound=AdmittedProject)
+Resident = TypeVar("Resident", bound=ProjectRuntime)
 Database = TypeVar("Database")
 ServiceLauncher = Callable[..., AbstractContextManager]
 
@@ -50,7 +55,9 @@ ServiceLauncher = Callable[..., AbstractContextManager]
 def check_project_bindings(selections, owners) -> None:
     """Require each issued Runtime to retain its exact discovered identity."""
     if len(selections) != len(owners):
-        raise ValueError("Every discovered Project requires one Runtime admission")
+        raise ValueError(
+            "Every discovered Project requires one Runtime admission"
+        )
     identities = {
         (selected.root, selected.control, selected.declaration)
         for selected in selections
@@ -67,7 +74,9 @@ def check_project_bindings(selections, owners) -> None:
             raise ValueError(
                 "Issued Runtime admission does not match the discovered Project"
             )
-    if len({admission.database_path for admission in admissions}) != len(admissions):
+    if len({admission.database_path for admission in admissions}) != len(
+        admissions
+    ):
         raise ValueError("Enabled Projects require distinct databases")
     if len({admission.scope.instance_id for admission in admissions}) != len(
         admissions
@@ -83,11 +92,13 @@ def supervise_enabled_projects(
         [tuple[ProjectSelection, ...]],
         tuple[tuple[ProjectOwner, ...], AbstractContextManager[Database]],
     ],
-    start_project: Callable[[ProjectOwner], ForegroundStart],
+    launch_residents: Callable[
+        [tuple[ProjectOwner, ...]],
+        AbstractContextManager[tuple[Resident, ...]],
+    ],
     launch_services: ServiceLauncher,
     mcp_host="127.0.0.1",
     mcp_port=0,
-    bind_tools: Callable[[ProjectOwner], object | None] | None = None,
 ):
     """Start each admitted Project to Ready, then launch shared services once."""
     from .startup_diagnostics import startup_step
@@ -104,35 +115,39 @@ def supervise_enabled_projects(
     with ExitStack() as stack:
         with startup_step("start_database", run_id):
             database = stack.enter_context(launch_database)
+        with startup_step("start_loader", run_id):
+            residents = stack.enter_context(launch_residents(owners))
+            check_project_bindings(selections, residents)
         tools = {}
         for ordinal, (selected, owner) in enumerate(
-            zip(selections, owners, strict=True), 1
+            zip(selections, residents, strict=True), 1
         ):
-            stack.callback(owner.stop)
             with startup_step(
                 "start_project",
                 run_id,
                 project_prefix=selected.prefix,
                 project_ordinal=ordinal,
             ):
-                started = start_project(owner)
-                if failure := foreground_start_failure(
-                    started, ready=owner.readiness is not None
-                ):
-                    raise RuntimeError(
-                        f"Enabled Project startup did not confirm readiness: {failure}"
+                started = owner.start()
+                if started.stage is None or owner.readiness is None:
+                    code = (started.error or {}).get(
+                        "code", "foreground_not_ready"
                     )
-                if bind_tools is not None and (port := bind_tools(owner)) is not None:
-                    tools[owner.admission.scope.instance_id] = port
+                    raise RuntimeError(
+                        f"Enabled Project startup did not confirm readiness: {code}"
+                    )
+                tools[owner.admission.scope.instance_id] = (
+                    owner.bind_lifecycle()
+                )
         with startup_step("start_shared_services", run_id):
-            bindings = tuple((owner, token_urlsafe(32)) for owner in owners)
+            bindings = tuple((owner, token_urlsafe(32)) for owner in residents)
             children = stack.enter_context(
                 launch_services(
-                    owners[0],
+                    residents[0],
                     project_bindings=bindings,
                     mcp_host=mcp_host,
                     mcp_port=mcp_port,
                     tools=tools,
                 )
             )
-        yield owners, bindings, children, database
+        yield residents, bindings, children, database

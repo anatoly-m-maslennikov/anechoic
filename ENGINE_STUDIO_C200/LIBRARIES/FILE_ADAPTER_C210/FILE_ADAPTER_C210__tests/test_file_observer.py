@@ -32,7 +32,8 @@ class _ControlledObserver(BaseObserver):
 def test_exact_registration_and_final_close(tmp_path, monkeypatch):
     backend = _ControlledObserver(_IdleEmitter)
     start, stop, join = (
-        Mock(wraps=method) for method in (backend.start, backend.stop, backend.join)
+        Mock(wraps=method)
+        for method in (backend.start, backend.stop, backend.join)
     )
     monkeypatch.setattr(backend, "start", start)
     monkeypatch.setattr(backend, "stop", stop)
@@ -43,20 +44,29 @@ def test_exact_registration_and_final_close(tmp_path, monkeypatch):
     observer = FileObserver()
     try:
         handle = observer.schedule(tmp_path, first.append, recursive=True)
-        peer = observer.schedule(os.fsencode(tmp_path), same.append, recursive=True)
+        peer = observer.schedule(
+            os.fsencode(tmp_path), same.append, recursive=True
+        )
         other = observer.schedule(tmp_path, shallow.append, recursive=False)
         watches = {
-            emitter.watch.is_recursive: emitter.watch for emitter in backend.emitters
+            emitter.watch.is_recursive: emitter.watch
+            for emitter in backend.emitters
         }
         assert len(backend.emitters) == 2
-        assert all(watch.path == os.fspath(tmp_path) for watch in watches.values())
+        assert all(
+            watch.path == os.fspath(tmp_path) for watch in watches.values()
+        )
 
         move = FileMovedEvent(b"/from-\xff", b"/to-\xfe", is_synthetic=True)
         backend.deliver(move, watches[True])
         backend.deliver(FileCreatedEvent("/direct"), watches[False])
-        raw_move = RawFileEvent("moved", b"/from-\xff", b"/to-\xfe", False, True)
+        raw_move = RawFileEvent(
+            "moved", b"/from-\xff", b"/to-\xfe", False, True
+        )
         assert first == same == [raw_move]
-        assert shallow == [RawFileEvent("created", b"/direct", b"", False, False)]
+        assert shallow == [
+            RawFileEvent("created", b"/direct", b"", False, False)
+        ]
 
         observer.unschedule(handle)
         with pytest.raises(KeyError):
@@ -67,7 +77,9 @@ def test_exact_registration_and_final_close(tmp_path, monkeypatch):
         assert same == [raw_move, raw_move]
 
         observer.unschedule(peer)
-        assert {emitter.watch for emitter in backend.emitters} == {watches[False]}
+        assert {emitter.watch for emitter in backend.emitters} == {
+            watches[False]
+        }
         observer.unschedule(other)
         assert not backend.emitters
         assert backend.is_alive()
@@ -110,9 +122,10 @@ def test_schedule_failure_propagates_without_retry(tmp_path, monkeypatch):
         observer.close()
 
 
-def _await_create(events: Queue[RawFileEvent], directory: Path, label: str) -> None:
-    # Some native emitters establish their subscription asynchronously. Create
-    # disposable probes until one is observed, with a fixed deadline.
+def _await_create(
+    events: Queue[RawFileEvent], directory: Path, label: str
+) -> None:
+    """Probe asynchronous native subscriptions within a fixed test budget."""
     deadline = monotonic() + 5
     index = 0
     prefix = os.fsencode(directory / label)
@@ -125,7 +138,9 @@ def _await_create(events: Queue[RawFileEvent], directory: Path, label: str) -> N
                 event = events.get(timeout=remaining)
             except Empty:
                 break
-            if event.event_type == "created" and event.src_path.startswith(prefix):
+            if event.event_type == "created" and event.src_path.startswith(
+                prefix
+            ):
                 return
     pytest.fail(f"No native create event for probes at {prefix!r}")
 
@@ -155,7 +170,11 @@ def test_native_observer_keeps_disposable_peer_after_unschedule(tmp_path):
     finally:
         observer.close()
     while not recursive_events.empty():
-        assert recursive_events.get_nowait().src_path != os.fsencode(removed_file)
+        assert recursive_events.get_nowait().src_path != os.fsencode(
+            removed_file
+        )
     while not shallow_events.empty():
         event = shallow_events.get_nowait()
-        assert not event.src_path.startswith(os.fsencode(shallow_nested) + b"/")
+        assert not event.src_path.startswith(
+            os.fsencode(shallow_nested) + b"/"
+        )

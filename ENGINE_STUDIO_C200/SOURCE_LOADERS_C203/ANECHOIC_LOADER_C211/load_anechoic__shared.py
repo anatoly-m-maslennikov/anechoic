@@ -199,7 +199,11 @@ def _attempt_write(adapter, writer, statement_grant, request, suffix, sql):
     return _commit(
         transaction,
         lambda: adapter.write_sql(
-            writer, transaction, transaction, sql, [request.attempt_id],
+            writer,
+            transaction,
+            transaction,
+            sql,
+            [request.attempt_id],
             context=statement_grant,
         ),
     )
@@ -208,49 +212,92 @@ def _attempt_write(adapter, writer, statement_grant, request, suffix, sql):
 def _atomic_failure(started, error, fail_attempt):
     confirmed = (started, *error.confirmed_effects)
     additional = error.additional_errors
-    if fail_attempt is not None and not error.is_unknown and not error.confirmed_effects:
+    if (
+        fail_attempt is not None
+        and not error.is_unknown
+        and not error.confirmed_effects
+    ):
         try:
             confirmed += (fail_attempt(),)
         except LoadError as marker_error:
             additional += (marker_error,)
-    return LoadError(error.code, cause=error.cause, confirmed_effects=confirmed, additional_errors=additional)
+    return LoadError(
+        error.code,
+        cause=error.cause,
+        confirmed_effects=confirmed,
+        additional_errors=additional,
+    )
 
 
 def _load_anechoic_atomic(
-    adapter, writer, watcher, request, capture=None, *, statement_grant, batch_grant,
-    server_instance, projection_basis, checked_projection,
+    adapter,
+    writer,
+    watcher,
+    request,
+    capture=None,
+    *,
+    statement_grant,
+    batch_grant,
+    server_instance,
+    projection_basis,
+    checked_projection,
 ):
     """Run the reviewed atomic load with its exact pre-bound C217 program."""
     if not _admitted(watcher.scope, watcher, request) or not _writer_admitted(
-        writer, statement_grant, batch_grant, request.scope,
+        writer,
+        statement_grant,
+        batch_grant,
+        request.scope,
     ):
         raise LoadError("invalid_input")
-    require_projection_basis(request, writer, server_instance, projection_basis, checked_projection)
-    started = _attempt_write(adapter, writer, statement_grant, request, "start", START_ATTEMPT)
+    require_projection_basis(
+        request, writer, server_instance, projection_basis, checked_projection
+    )
+    started = _attempt_write(
+        adapter, writer, statement_grant, request, "start", START_ATTEMPT
+    )
 
     def fail_attempt():
-        return _attempt_write(adapter, writer, statement_grant, request, "failed", FAIL_ATTEMPT)
+        return _attempt_write(
+            adapter, writer, statement_grant, request, "failed", FAIL_ATTEMPT
+        )
 
     try:
         captured = _capture_exact(watcher, request, capture)
     except LoadError as error:
         raise _atomic_failure(started, error, fail_attempt) from error
     try:
-        issued = issue_atomic_load(request, captured.changes, writer, server_instance, projection_basis, checked_projection)
+        issued = issue_atomic_load(
+            request,
+            captured.changes,
+            writer,
+            server_instance,
+            projection_basis,
+            checked_projection,
+        )
     except LoadError as error:
         raise _atomic_failure(started, error, None) from error
     except (ValueError, TypeError) as error:
-        raise _atomic_failure(started, LoadError("invalid_capture", cause=error), fail_attempt) from error
+        raise _atomic_failure(
+            started, LoadError("invalid_capture", cause=error), fail_attempt
+        ) from error
     try:
-        reply = _write_reply(lambda: adapter.write_sql(
-            writer, issued.transaction_id, issued.transaction_id, statements=issued.statements,
-            batch_context=batch_grant,
-        ))
+        reply = _write_reply(
+            lambda: adapter.write_sql(
+                writer,
+                issued.transaction_id,
+                issued.transaction_id,
+                statements=issued.statements,
+                batch_context=batch_grant,
+            )
+        )
         committed = confirm_atomic_load(issued, reply)
     except LoadError as error:
         marker = fail_attempt if error.code == "transaction_aborted" else None
         raise _atomic_failure(started, error, marker) from error
-    return replace(committed, confirmed_effects=(started, *committed.confirmed_effects))
+    return replace(
+        committed, confirmed_effects=(started, *committed.confirmed_effects)
+    )
 
 
 def _load_anechoic(
@@ -273,7 +320,9 @@ def _load_anechoic(
 
         capture = FileCapture(watcher)
 
-    started = _attempt_write(adapter, writer, statement_grant, request, "start", START_ATTEMPT)
+    started = _attempt_write(
+        adapter, writer, statement_grant, request, "start", START_ATTEMPT
+    )
     try:
         captured = _capture_exact(watcher, request, capture)
         transaction = f"{request.attempt_id}/stage"
@@ -296,7 +345,16 @@ def _load_anechoic(
         additional = ()
         if not err.is_unknown:
             try:
-                confirmed += (_attempt_write(adapter, writer, statement_grant, request, "failed", FAIL_ATTEMPT),)
+                confirmed += (
+                    _attempt_write(
+                        adapter,
+                        writer,
+                        statement_grant,
+                        request,
+                        "failed",
+                        FAIL_ATTEMPT,
+                    ),
+                )
             except LoadError as marker_error:
                 additional = (marker_error,)
         raise LoadError(

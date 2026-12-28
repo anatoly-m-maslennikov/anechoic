@@ -13,19 +13,17 @@ from uuid import uuid4
 
 from bootstrap_validation_process import populate
 
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201 import foreground_projection
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.native_fixture import (
-    drop_relay,
-)
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.runtime_staging_process import (
-    ObservedWatcher,
-)
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.foreground_projection import (
-    ProjectingRuntime,
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._project_startup_basis import (
     ProjectionStartup,
 )
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.live_project_owner import (
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.test_support.live_owner.live_project_owner__shared import (
     LiveProjectAdmission,
+)
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.test_support.projection import (
+    foreground_projection__shared as foreground_projection,
+)
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.test_support.projection.foreground_projection__shared import (
+    ProjectingRuntime,
 )
 from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     C209Adapter,
@@ -50,6 +48,12 @@ from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publis
 )
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
     Scope,
+)
+from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.test_support.native_commit_relay__pub import (
+    drop_relay,
+)
+from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.test_support.native_source_watcher__pub import (
+    ObservedWatcher,
 )
 
 

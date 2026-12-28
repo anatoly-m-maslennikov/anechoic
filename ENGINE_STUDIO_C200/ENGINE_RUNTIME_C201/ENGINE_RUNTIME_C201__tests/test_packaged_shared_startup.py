@@ -1,27 +1,34 @@
 """Focused checks of fixed-path packaged preflight and Engine C202 ownership."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from stat import S_IMODE
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
+
+from pydantic import BaseModel
 
 from ...LIBRARIES.schema_setup.schema_setup__shared import OwnerCatalog
 from ...PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relations__shared import (
     ImageBasis,
-    ProjectionCommit,
     PublishedLayout,
 )
 from .. import _c202_process, _resident_staging, packaged_admission
-from .._loader_launch import project_launch_row
+from .._atomic_resident import AtomicPublication, AtomicResidentProject
+from .._loader_launch import LoaderChild, project_launch_row
 from ..packaged_admission import (
     InstalledStartup,
     PackagedProject,
     RetainedStartupUnavailable,
 )
 from ..project_discovery import ProjectSelection
+
+
+class _VerifiedImage(BaseModel):
+    basis: str
+    recheck: Callable[[], None]
 
 
 class PackagedSharedStartupTests(TestCase):
@@ -48,10 +55,14 @@ class PackagedSharedStartupTests(TestCase):
             patch.object(
                 ImageBasis,
                 "verify",
-                return_value=SimpleNamespace(basis="test-model", recheck=Mock()),
+                return_value=_VerifiedImage(
+                    basis="test-model", recheck=Mock()
+                ),
             )
         )
-        self.selections = tuple(self._project(root / name) for name in ("one", "two"))
+        self.selections = tuple(
+            self._project(root / name) for name in ("one", "two")
+        )
 
     @staticmethod
     def _project(root):
@@ -59,7 +70,9 @@ class PackagedSharedStartupTests(TestCase):
         control.mkdir(parents=True)
         declaration = root / "AN-S-1-SWE-PROJECT_DECLARATION--project.md"
         declaration.touch()
-        return ProjectSelection(root, control, declaration, root.name, "AN", "0" * 64)
+        return ProjectSelection(
+            root, control, declaration, root.name, "AN", "0" * 64
+        )
 
     def test_shared_health_and_project_stop_or_loss_do_not_relaunch(self):
         with (
@@ -68,16 +81,26 @@ class PackagedSharedStartupTests(TestCase):
         ):
             child = launch.return_value
             child.poll.return_value = None
-            (a, b), running = self.startup.prepare_projects(self.selections, self.state)
-            assert isinstance(a, PackagedProject) and isinstance(b, PackagedProject)
+            (a, b), running = self.startup.prepare_projects(
+                self.selections, self.state
+            )
+            assert isinstance(a, PackagedProject) and isinstance(
+                b, PackagedProject
+            )
             launch.assert_not_called()
             grants_path = self.state / "c202-grants.json"
             config = json.loads(grants_path.read_text(encoding="utf-8"))
-            self.assertEqual(list(self.state.rglob("*grants.json")), [grants_path])
+            self.assertEqual(
+                list(self.state.rglob("*grants.json")), [grants_path]
+            )
             self.assertEqual(S_IMODE(grants_path.stat().st_mode), 0o600)
-            self.assertEqual(a.admission.server_instance, b.admission.server_instance)
+            self.assertEqual(
+                a.admission.server_instance, b.admission.server_instance
+            )
             self.assertEqual(a.admission.socket_path, b.admission.socket_path)
-            self.assertEqual(a.admission.server_instance, config["server_instance"])
+            self.assertEqual(
+                a.admission.server_instance, config["server_instance"]
+            )
             for selected, owner in zip(self.selections, (a, b), strict=True):
                 target = selected.root / ".anechoic_runtime/project.duckdb"
                 self.assertEqual(owner.admission.database_path, target)
@@ -85,10 +108,14 @@ class PackagedSharedStartupTests(TestCase):
                 self.assertFalse(target.exists())
                 row = project_launch_row(selected, owner.admission)
                 self.assertEqual(row["manifest"], selected.manifest_sha256)
-                self.assertEqual(row["project_declaration"], str(selected.declaration))
+                self.assertEqual(
+                    row["project_declaration"], str(selected.declaration)
+                )
                 self.assertEqual(row["opening"], vars(owner.admission.writer))
                 self.assertEqual(row["batch"], vars(owner.admission.batch))
-            with self.assertRaisesRegex(ValueError, "differs from startup admission"):
+            with self.assertRaisesRegex(
+                ValueError, "differs from startup admission"
+            ):
                 project_launch_row(self.selections[1], a.admission)
             self.assertEqual(list(self.state.iterdir()), [grants_path])
             for key in ("path", "instance_id", "storage_id", "bearer"):
@@ -107,29 +134,40 @@ class PackagedSharedStartupTests(TestCase):
                         a.admission.server_instance,
                     ),
                 )
-                ready_a, ready_b = (
-                    Mock(spec=ProjectionCommit),
-                    Mock(spec=ProjectionCommit),
+                resident_a, resident_b = (
+                    AtomicResidentProject(owner, Mock(), {})
+                    for owner in (a, b)
                 )
-                a._ready, b._ready = ready_a, ready_b
-                self.assertIs(a.readiness, ready_a)
-                self.assertIs(b.readiness, ready_b)
-                a.stop()
-                self.assertIsNone(a.readiness)
-                self.assertIs(b.readiness, ready_b)
+                for resident in (resident_a, resident_b):
+                    resident.staging.stop.return_value = None
+                ready_a, ready_b = (
+                    Mock(spec=AtomicPublication),
+                    Mock(spec=AtomicPublication),
+                )
+                resident_a._publication, resident_b._publication = (
+                    ready_a,
+                    ready_b,
+                )
+                self.assertIs(resident_a.readiness, ready_a)
+                self.assertIs(resident_b.readiness, ready_b)
+                resident_a.stop()
+                self.assertIsNone(resident_a.readiness)
+                self.assertIs(resident_b.readiness, ready_b)
                 child.terminate.assert_not_called()
                 child.poll.return_value = 1
                 with self.assertRaises(_c202_process.ServerUnavailable):
                     server.require_ready()
-                self.assertIsNone(b.readiness)
-                b.stop()
+                self.assertIsNone(resident_b.readiness)
+                resident_b.stop()
             launch.assert_called_once()
             child.terminate.assert_not_called()
             child.wait.assert_called_once()
 
     def test_duplicate_selection_fails_before_allocating_project_state(self):
         same = (self.selections[0], self.selections[0])
-        with self.assertRaisesRegex(ValueError, "distinct exact Project selections"):
+        with self.assertRaisesRegex(
+            ValueError, "distinct exact Project selections"
+        ):
             self.startup.prepare_projects(same, self.state)
         self.assertEqual(list(self.state.iterdir()), [])
 
@@ -137,7 +175,9 @@ class PackagedSharedStartupTests(TestCase):
         self.selections[1].declaration.unlink()
         with (
             patch.object(_c202_process, "launch") as launch,
-            self.assertRaisesRegex(ValueError, "canonical Project Declaration"),
+            self.assertRaisesRegex(
+                ValueError, "canonical Project Declaration"
+            ),
         ):
             self.startup.prepare_projects(self.selections, self.state)
         launch.assert_not_called()
@@ -156,12 +196,15 @@ class PackagedSharedStartupTests(TestCase):
         (retained, fresh), running = self.startup.prepare_projects(
             self.selections, self.state
         )
+        assert isinstance(retained, packaged_admission._RetainedProject)
         config = json.loads((self.state / "c202-grants.json").read_bytes())
         self.assertEqual(
             [r["path"] for r in config["create_database"]],
             [str(fresh.admission.database_path)],
         )
-        opened = [r for r in config["open_database"] if r["path"] == str(target)]
+        opened = [
+            r for r in config["open_database"] if r["path"] == str(target)
+        ]
         self.assertEqual(
             {r["original_component"] for r in opened}, {"C211", "C217", "C213"}
         )
@@ -172,7 +215,9 @@ class PackagedSharedStartupTests(TestCase):
                 row["expected_file_identity"],
                 {"device": pin.st_dev, "inode": pin.st_ino},
             )
-            self.assertEqual(row["instance_id"], retained.admission.scope.instance_id)
+            self.assertEqual(
+                row["instance_id"], retained.admission.scope.instance_id
+            )
         reads = [
             r
             for r in config["execute_query"]
@@ -181,10 +226,16 @@ class PackagedSharedStartupTests(TestCase):
         self.assertEqual(len(reads), 3)
         for row in opened:
             (read,) = [
-                r for r in reads if r["open_authority_ref"] == row["authority_ref"]
+                r
+                for r in reads
+                if r["open_authority_ref"] == row["authority_ref"]
             ]
-            self.assertEqual(read["original_component"], row["original_component"])
-            self.assertEqual((read["operation"], read["mode"]), ("read_sql", "RO"))
+            self.assertEqual(
+                read["original_component"], row["original_component"]
+            )
+            self.assertEqual(
+                (read["operation"], read["mode"]), ("read_sql", "RO")
+            )
         with (
             patch.object(_c202_process, "launch") as launch,
             patch.object(_c202_process, "await_health"),
@@ -215,13 +266,17 @@ class PackagedSharedStartupTests(TestCase):
             basis.assert_called_once()
         self.assertEqual(target.read_bytes(), b"retained database fixture")
 
-    def test_mixed_resident_roster_uses_only_issued_pinned_retained_grants(self):
+    def test_mixed_resident_roster_uses_only_issued_pinned_retained_grants(
+        self,
+    ):
         target = self._retained(self.selections[0])
         pin = target.stat()
         (retained, fresh), running = self.startup.prepare_projects(
             self.selections, self.state, resident_staging=True
         )
-        assert isinstance(retained, packaged_admission._ResidentRetainedProject)
+        assert isinstance(
+            retained, packaged_admission._ResidentRetainedProject
+        )
         assert isinstance(fresh, PackagedProject)
         config = json.loads((self.state / "c202-grants.json").read_bytes())
         self.assertEqual(
@@ -275,13 +330,17 @@ class PackagedSharedStartupTests(TestCase):
                 return_value=layout,
             ) as verify_layout,
             patch.object(
-                fresh, "prepare_resident_loader", return_value=(fresh_row, None)
+                fresh,
+                "prepare_resident_loader",
+                return_value=(fresh_row, None),
             ),
             patch.object(_resident_staging, "launch_loader") as launch_loader,
         ):
             launch_db.return_value.poll.return_value = None
-            child = launch_loader.return_value.__enter__.return_value
-            child.writer_ids = ("retained-writer", "fresh-writer")
+            launch_loader.return_value.__enter__.return_value = Mock(
+                spec=LoaderChild,
+                writer_ids=("retained-writer", "fresh-writer"),
+            )
 
             def check_before_launch(*_):
                 verify_layout.assert_called_once()
@@ -301,7 +360,9 @@ class PackagedSharedStartupTests(TestCase):
                 self.assertEqual(
                     roster["projects"],
                     [
-                        project_launch_row(self.selections[0], retained.admission),
+                        project_launch_row(
+                            self.selections[0], retained.admission
+                        ),
                         fresh_row,
                     ],
                 )
@@ -310,7 +371,8 @@ class PackagedSharedStartupTests(TestCase):
                     str(self.selections[0].declaration),
                 )
                 self.assertEqual(
-                    one.staging.binding["server_instance"], config["server_instance"]
+                    one.staging.binding["server_instance"],
+                    config["server_instance"],
                 )
         self.assertEqual(target.read_bytes(), b"retained database fixture")
 
@@ -319,6 +381,7 @@ class PackagedSharedStartupTests(TestCase):
         (retained,), running = self.startup.prepare_projects(
             self.selections[:1], self.state
         )
+        assert isinstance(retained, packaged_admission._RetainedProject)
         with (
             patch.object(_c202_process, "launch") as launch,
             patch.object(_c202_process, "await_health"),
@@ -333,7 +396,9 @@ class PackagedSharedStartupTests(TestCase):
         ):
             launch.return_value.poll.return_value = None
             with running:
-                with self.assertRaisesRegex(ValueError, "wrong committed Model"):
+                with self.assertRaisesRegex(
+                    ValueError, "wrong committed Model"
+                ):
                     retained.start_selected()
                 with self.assertRaisesRegex(RuntimeError, "single-use"):
                     retained.start_selected()
@@ -342,12 +407,16 @@ class PackagedSharedStartupTests(TestCase):
             layout.assert_not_called()
         self.assertEqual(target.read_bytes(), b"retained database fixture")
 
-    def test_resident_layout_refusal_never_launches_c211_or_retries_preflight(self):
+    def test_resident_layout_refusal_never_launches_c211_or_retries_preflight(
+        self,
+    ):
         self._retained(self.selections[0])
         (retained,), running = self.startup.prepare_projects(
             self.selections[:1], self.state, resident_staging=True
         )
-        assert isinstance(retained, packaged_admission._ResidentRetainedProject)
+        assert isinstance(
+            retained, packaged_admission._ResidentRetainedProject
+        )
         with (
             patch.object(_c202_process, "launch") as launch_db,
             patch.object(_c202_process, "await_health"),
@@ -393,7 +462,9 @@ class PackagedSharedStartupTests(TestCase):
         ):
             child = launch.return_value
             child.poll.return_value = None
-            _, running = self.startup.prepare_projects(self.selections, self.state)
+            _, running = self.startup.prepare_projects(
+                self.selections, self.state
+            )
             with (
                 self.assertRaisesRegex(
                     _c202_process.ServerUnavailable, "wrong instance"

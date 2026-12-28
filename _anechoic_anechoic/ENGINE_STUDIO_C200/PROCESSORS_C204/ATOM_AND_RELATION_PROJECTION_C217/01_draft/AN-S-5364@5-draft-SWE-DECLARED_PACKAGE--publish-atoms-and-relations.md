@@ -25,9 +25,10 @@ publish_atoms_and_relations
 
 Publish the validated Atom projection from staged carriers in DuckDB.
 
-The Stage 1 target is **SQL-only carrier validation and projection**, as
-described in the trigger-backed section below. Lean execution belongs to the
-Model, Structure and Architecture builders and the Code-to-Lean comparison
+The Stage 1 target is **SQL-only carrier validation and projection** in the
+same native batch transaction as C211 staging. No trigger starts projection.
+Lean execution belongs to the Model, Structure and Architecture builders and
+the Code-to-Lean comparison
 against Formal Spec. It is not part of C211 intake, C202 transactions or C217
 projection. Authored Formal sections are data on those paths, not executable
 inputs. Lean may still express and check the Formal Spec for these components.
@@ -162,11 +163,21 @@ retained Project/Component containment. Require exactly one outcome for each
 candidate in the checked scope before publication. Route accepted rows to the
 stored Atom and Relation intermediates and then to `mrt_atoms`. Route rejected
 rows and their explicit reasons to `ops_parse_atom_issues`, removing stale
-current projections. Do not define `mrt_no` or derive issues from a row's
+current projections. A retained Ticket counts once as outside the projection,
+not as an invalid Atom. It stays in staging, creates no published Atom,
+Relation or Model/parse issue, and does not block Model input selection
+simply by being a Ticket. This does not suppress a Loader file/format error
+or a genuine projection rejection. Do not define `mrt_no` or derive issues from a row's
 absence in `mrt_atoms`. C211 file/format errors still go to its own staging
-issue table. Preserve the existing terminal errors for unsupported applicable
-rules or incomplete evidence. Refuse an admitted rule that cannot be lowered; do not
-skip it or call Lean. An ordinary edit regenerates no SQL and starts no worker. Reconcile the affected
+issue table. For Stage 1, defer general C213 Header and Property instance
+validation to Stage 2. This does not defer C211 file/format admission,
+required Atom identity and revision fields used to store rows, exact
+retained Project/Component identity and containment, current-Template
+selection, or required section checks. Deferral does not authorize legacy
+headers or aliases, defaulting missing storage facts, or reporting complete
+Model instance validation. Preserve explicit errors for unsupported rules
+in the Stage 1 scope or incomplete evidence. An ordinary edit does not call
+Lean, regenerate SQL, or start a worker. Reconcile the affected
 stored parsed Atom and Relation rows, parsed issues and `mrt_atoms` within the
 staging transaction. Remove superseded current rows and stale Relations;
 preserve retained staging history. Keep the same Atom revision identity on a
@@ -183,7 +194,8 @@ independent writer commits or use a readable `done` row as settlement evidence.
   the same checked projection SQL. Do not recreate the table or view. Reconcile a
   newly admitted foreground scan against retained staging, including changes
   made while stopped; require fresh correlated settlement before Ready.
-- **Confirmed Model change:** pin the exact retained generation and new basis;
+- **Online Model change (deferred beyond the Stage 1 local release):** pin
+  the exact retained generation and new basis;
   revalidate the full retained set even if the physical layout is unchanged.
   Keep the physical table if its definition is identical. Replace it and its
   dependent view only if their definitions require replacement. The new
@@ -192,17 +204,19 @@ independent writer commits or use a readable `done` row as settlement evidence.
 
 This decision supersedes the trigger-backed, Lean callback and C202 validator-hook
 proposals. No generated projection SQL is admitted until lowering and exact
-ownership are checked. Compare accepted rows, rejected carriers and their issues, and
-terminal errors against the existing model-derived rules on the full admitted
-scope, not just fixture carriers. The Formal blocks below still describe the
+ownership are checked. Compare accepted rows, rejected carriers and their issues,
+and terminal errors on the admitted current-format Stage 1 scope against the
+retained rules above, not just fixture carriers. Do not require parity for
+the Header and Property instance rules deferred to Stage 2. The Formal blocks below still describe the
 existing foreground path and are not an executable contract for the new one.
 
 ### Existing separate-process foreground handoff (comparison only)
 
-For Stage 1 C201 calls this internal endpoint only after matching the
-confirmed registration and first staging commit to its independently
-admitted Project and C211 writer. A registration retained after a failed
-stage does not authorize publication.
+In the separate-publication diagnostic, C201 calls this internal endpoint
+only after matching the confirmed registration and first staging commit to
+its independently admitted Project and C211 writer. A registration retained
+after a failed stage does not authorize publication. The packaged Stage 1
+path does not make this separate publication call.
 
 C217 receives the Project, Runtime, instance, attempt, and generation as an
 exact read selector, plus the observed staging receipts as data. No C211

@@ -11,9 +11,15 @@ from ...LIBRARIES.schema_setup.schema_setup__shared import (
 from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
     Scope,
 )
-from ..live_project_owner import LiveProjectAdmission
-from .native_fixture import contexts, owned_loader_catalog, write_grants
-from .runtime_staging_process import prepare_source
+from ..test_support.live_owner.live_project_owner__shared import (
+    LiveProjectAdmission,
+)
+from .native_fixture import (
+    contexts,
+    owned_loader_catalog,
+    prepare_source,
+    write_grants,
+)
 
 
 def fixture_catalog(grants, definitions, calls):

@@ -1,13 +1,9 @@
 """Build Static-only C30 inputs from pinned C214 inputs, not a published graph.
 
-The carrier input is a checkout-relative pathname-to-SHA-256 JSON map. The
-checkout must contain a version-1 declaration with ordered ``python_roots``
-and ``components`` keyed by C214 ID. Each record declares its realized ``path``
-and, unless literal Access already exists, the Studio Component's ``code``
-policy. New policy uses closed exact ``imports.only`` and exact ``exports``;
-nonempty exports can name only marked entrypoints and specific consumers.
-This file is never loaded by Runtime, and typed Runtime Access is not policy
-input for the Static gate.
+The carrier input pins Active source bytes. The generated realization input
+records C214 Component and Endpoint identities against captured source folders.
+Neither input supplies policy: use authored Code Access in the Active
+carriers and the checker's existing Package defaults.
 """
 
 import json
@@ -42,6 +38,10 @@ from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.FEATURE_TOOLS.ADAPTERS_C30.s
 )
 
 STUDIO_PATH = "ENGINE_STUDIO_C200"
+_STAGE_ONE_GROUPS = {
+    "C200": (STUDIO_PATH, "C00"),
+    "C205": (f"{STUDIO_PATH}/TOOLS_C205", "C200"),
+}
 _MARKERS = {
     "PROJECT_DECLARATION": "project_declaration",
     "COMPONENT_DECLARATION": "component_declaration",
@@ -53,8 +53,6 @@ _MARKERS = {
 }
 _FILENAME = re.compile(r"-(" + "|".join(_MARKERS) + r")--")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-_SELECTOR = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", re.ASCII)
-_COMPONENT = re.compile(r"C[0-9]+")
 
 
 @dataclass(frozen=True)
@@ -317,81 +315,13 @@ def _component_fields(cid, compiled, carrier):
     return fields
 
 
-def _exact_selector(value):
-    return (
-        isinstance(value, str)
-        and _SELECTOR.fullmatch(value)
-        and value not in {"parent", "siblings"}
-        and not _COMPONENT.fullmatch(value)
-    )
-
-
-def _static_code(code, cid, components):
-    if not isinstance(code, dict) or set(code) - {
-        "imports",
-        "exports",
-        "peer_access",
-    }:
-        raise ValueError(f"Invalid Static-only code policy: {cid}")
-    imports, exports = code.get("imports"), code.get("exports")
-    if (
-        not isinstance(imports, dict)
-        or set(imports) != {"only"}
-        or not isinstance(imports["only"], list)
-        or not all(map(_exact_selector, imports["only"]))
-        or not isinstance(exports, dict)
-    ):
-        raise ValueError(
-            f"Static-only {cid} policy needs exact imports.only and exports"
-        )
-    for name, rule in exports.items():
-        # C61's shared/public modes grant visibility beyond the named list.
-        if (
-            not _exact_selector(name)
-            or not any(
-                part.endswith(("__shared", "__public"))
-                for part in name.split(".")[-2:]
-            )
-            or any(part.startswith("_") for part in name.split("."))
-            or not isinstance(rule, dict)
-            or set(rule) != {"private"}
-        ):
-            raise ValueError(
-                f"Static-only {cid} exports need an explicit entry and exact consumers"
-            )
-        consumers = rule["private"]
-        if (
-            not isinstance(consumers, list)
-            or not consumers
-            or any(
-                not isinstance(consumer, str) or consumer not in components
-                for consumer in consumers
-            )
-        ):
-            raise ValueError(
-                f"Static-only {cid} export needs known Component consumers"
-            )
-    parse_code_access({"code": code})
-    return code
-
-
-def _config(root, parameters, declarations):
-    if (
-        not isinstance(declarations, dict)
-        or set(declarations) != {"version", "python_roots", "components"}
-        or type(declarations["version"]) is not int
-        or declarations["version"] != 1
-        or not isinstance(declarations["components"], dict)
-    ):
-        raise ValueError(
-            "Invalid Studio Static declarations schema (expected version 1)"
-        )
+def _config(root, parameters):
     runtime = parameters.get("runtime", {})
     authored = runtime.get("iwe_console", runtime.get("workbench", {}))
     config = authored.get("import_graph", {})
     if not isinstance(config, dict):
         raise ValueError("Studio Static requires enabled import graph options")
-    roots = declarations["python_roots"]
+    roots = config.get("python_roots", [".", f"{STUDIO_PATH}/PROCESSORS_C204"])
     if (
         not isinstance(roots, list)
         or not all(isinstance(path, str) for path in roots)
@@ -403,10 +333,6 @@ def _config(root, parameters, declarations):
         )
     for path in roots:
         _local(root, path, directory=True)
-    if "python_roots" in config and config["python_roots"] != roots:
-        raise ValueError(
-            "Studio Static Python roots conflict with authored Project options"
-        )
     config = {**config, "python_roots": roots}
     realization_options(root, {"import_graph": config})
     return config
@@ -425,61 +351,53 @@ def _studio_scope(components):
         scope.update(descendants)
 
 
-def _add_static_code(cid, components, policy, required):
-    fields = components[cid]["fields"]
-    if "code" in policy:
-        boundaries = fields.setdefault("boundaries", {})
-        if "code" in boundaries:
-            raise ValueError(f"Cannot replace authored Code Access for {cid}")
-        boundaries["code"] = _static_code(policy["code"], cid, components)
-    if required and not (fields.get("boundaries") or {}).get("code"):
-        raise ValueError(f"Missing authored Static-only Code Access for {cid}")
-
-
-def _apply_declarations(root, components, declarations):
+def _resolve_bindings(root, inputs, folders):
+    structure = inputs["structure"]
+    components = structure["components"]
     scope = _studio_scope(components)
     policy_owners = {
         cid
         for cid, item in components.items()
         if "code" in item["fields"].get("boundaries", {})
     }
-    if missing := (scope | policy_owners) - declarations.keys():
+    snapshot = parse_structure(json.dumps(structure).encode())
+    owners = realization_component_paths(
+        root, inputs["control_root"], snapshot, folders
+    )
+    required = scope | policy_owners
+    bindings = {path: cid for path, cid in owners.items() if cid in required}
+    if missing := required.difference(bindings.values()):
         raise ValueError(
-            f"Missing Studio Static declarations: {', '.join(sorted(missing))}"
+            f"Missing Studio Component realization: {', '.join(sorted(missing))}"
         )
-    if declarations.keys() - components.keys():
-        raise ValueError("Studio Static declarations name unknown Components")
-    bindings = {}
-    for cid, policy in sorted(declarations.items()):
-        if not isinstance(policy, dict) or set(policy) not in (
-            {"path"},
-            {"path", "code"},
-        ):
-            raise ValueError(
-                f"Invalid Studio Static Component declaration: {cid}"
-            )
-        relative = policy["path"]
-        if isinstance(relative, str) and (root / relative).is_file():
-            raise ValueError(
-                f"C30 cannot represent file-owned Component {cid}: {relative}"
-            )
-        path = _local(root, relative, directory=True).relative_to(root)
-        if (cid in scope) != path.is_relative_to(STUDIO_PATH) or (
-            cid == "C200" and path.as_posix() != STUDIO_PATH
+    for path, cid in sorted(bindings.items()):
+        if (cid in scope) != PurePosixPath(path).is_relative_to(STUDIO_PATH) or (
+            cid == "C200" and path != STUDIO_PATH
         ):
             raise ValueError(
                 f"Studio Static Component path is out of scope: {cid} {path}"
             )
-        _add_static_code(cid, components, policy, cid in scope)
-        if path.as_posix() in bindings:
-            raise ValueError(
-                f"Duplicated Studio Static Component realization: {path}"
-            )
-        bindings[path.as_posix()] = cid
     return bindings
 
 
-def prepare(root, model_path, model_digest, carrier_path, declaration_path):
+def _grouping_endpoints(components, bindings, endpoints):
+    # AN-S-4837@7: C61 can defer an empty folder; only C214 knows whether
+    # the folder owns a direct endpoint. Bind the exact ID, path, and parent.
+    direct = {}
+    for cid, (path, parent) in _STAGE_ONE_GROUPS.items():
+        if bindings.get(path) != cid or components[cid]["parent"] != parent:
+            raise ValueError(
+                f"C214 did not bind Studio grouping {cid} to {path}"
+            )
+        owned = sorted(
+            eid for eid, row in endpoints.items() if row["owner"] == cid
+        )
+        if owned:
+            direct[path] = owned
+    return direct
+
+
+def prepare(root, model_path, model_digest, carrier_path):
     """Compile the pinned Active declarations and validate the resulting C30 input."""
     model_bytes = model_path.read_bytes()
     if (
@@ -517,12 +435,7 @@ def prepare(root, model_path, model_digest, carrier_path, declaration_path):
             .relative_to(control)
             .as_posix(),
         }
-    # A policy must be authored in the checkout, not supplied by a caller elsewhere.
-    relative = declaration_path.absolute().relative_to(root).as_posix()
-    policy_bytes = _local(root, relative).read_bytes()
-    policy = _json(policy_bytes)
-    config = _config(root, parameters, policy)
-    bindings = _apply_declarations(root, components, policy["components"])
+    config = _config(root, parameters)
     layout = (
         {"project": {"folder_layout": parameters["folder_layout"]}}
         if "folder_layout" in parameters
@@ -537,19 +450,13 @@ def prepare(root, model_path, model_digest, carrier_path, declaration_path):
     serialized = json.dumps(
         structure, sort_keys=True, separators=(",", ":")
     ).encode()
-    snapshot = parse_structure(serialized)
-    owners = realization_component_paths(root, control, snapshot, bindings)
-    for path, cid in bindings.items():
-        if owners.get(path) != cid:
-            raise ValueError(f"C30 ownership does not bind {cid} to {path}")
     return {
         "control_root": str(control),
         "structure": structure,
         "config": config,
-        "bindings": bindings,
+        "_endpoints": endpoints,
         "evidence": {
             "model_sha256": model_digest,
-            "declarations_sha256": _sha(policy_bytes),
             "carrier_inventory_sha256": _sha(
                 json.dumps(
                     {
@@ -570,8 +477,26 @@ def prepare(root, model_path, model_digest, carrier_path, declaration_path):
     }
 
 
-def _coverage(root, inputs):
-    """Verify C61's actual capture and resolver, not just on-disk owner paths."""
+def _grouping_entry_failures(sources, direct_endpoints):
+    failed = False
+    for folder, endpoints in direct_endpoints.items():
+        directory = PurePosixPath(folder)
+        count = sum(
+            path.parent == directory
+            and path.stem.endswith(("__shared", "__public"))
+            for path in map(PurePosixPath, sources)
+        )
+        if count != 1:
+            print(
+                f"Expected one __shared or __public entry in {folder}, found {count}; "
+                f"direct C214 endpoints: {', '.join(endpoints)}",
+                file=sys.stderr,
+            )
+            failed = True
+    return failed
+
+
+def _capture(root, config):
     from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.IWE_CONSOLE_C43.APP_IWE_CONSOLE.FEATURE_IMPORT_GRAPH_C61.RESOLUTION.code_access_occurrences import (
         code_access_occurrences,
     )
@@ -579,7 +504,6 @@ def _coverage(root, inputs):
         capture,
     )
 
-    config = inputs["config"]
     sources = capture(root, None, tuple(config.get("include", ())))
     packages, occurrences = code_access_occurrences(
         root,
@@ -588,15 +512,38 @@ def _coverage(root, inputs):
         python_image_imports=config.get("python_image_imports"),
     )
     folders = {PurePosixPath(path).parent for path in sources} | packages
-    snapshot = parse_structure(json.dumps(inputs["structure"]).encode())
-    owners = realization_component_paths(
-        root, inputs["control_root"], snapshot, folders
+    return sources, folders, occurrences
+
+
+def _realization(root, inputs, folders):
+    return {
+        "schema": "studio-static-realization/v1",
+        "structure_sha256": inputs["evidence"]["structure_sha256"],
+        "carrier_inventory_sha256": inputs["evidence"]["carrier_inventory_sha256"],
+        "bindings": _resolve_bindings(root, inputs, folders),
+        "endpoints": inputs["_endpoints"],
+    }
+
+
+def generate_realization(root, model_path, model_digest, carrier_path):
+    inputs = prepare(root, model_path, model_digest, carrier_path)
+    _, folders, _ = _capture(root, inputs["config"])
+    return _realization(root, inputs, folders)
+
+
+def _coverage(root, inputs, realization_path):
+    sources, folders, occurrences = _capture(root, inputs["config"])
+    captured = _realization(root, inputs, folders)
+    realization_bytes = realization_path.read_bytes()
+    if _json(realization_bytes) != captured:
+        raise ValueError(
+            "Generated Studio realization differs from current Active declarations or source"
+        )
+    inputs["evidence"]["realization_sha256"] = _sha(realization_bytes)
+    direct = _grouping_endpoints(
+        inputs["structure"]["components"], captured["bindings"], inputs.pop("_endpoints")
     )
-    for path, cid in inputs["bindings"].items():
-        if owners.get(path) != cid:
-            raise ValueError(
-                f"Captured sources do not bind Component {cid}: {path}"
-            )
+    entry_failed = _grouping_entry_failures(sources, direct)
     scoped = [
         site
         for site in occurrences
@@ -618,7 +565,7 @@ def _coverage(root, inputs):
                 file=sys.stderr,
             )
             unresolved += 1
-    inputs["incomplete"] = bool(unresolved)
+    inputs["incomplete"] = entry_failed or bool(unresolved)
     inputs["evidence"].update(
         {
             "scoped_imports": len(scoped),
@@ -635,11 +582,9 @@ def main():
         try:
             request = _json(line)
             root = Path(request["root"]).resolve(strict=True)
-            model, digest, carriers, declarations = request["inputs"]
-            inputs = prepare(
-                root, Path(model), digest, Path(carriers), Path(declarations)
-            )
-            _coverage(root, inputs)
+            model, digest, carriers, realization = request["inputs"]
+            inputs = prepare(root, Path(model), digest, Path(carriers))
+            _coverage(root, inputs, Path(realization))
             response = {"result": inputs}
         except (
             OSError,

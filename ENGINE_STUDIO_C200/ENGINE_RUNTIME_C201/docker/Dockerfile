@@ -10,12 +10,12 @@ ARG TARGETARCH
 WORKDIR /db-kernel
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates g++ \
     && rm -rf /var/lib/apt/lists/*
-COPY ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/Cargo.toml \
-    ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/Cargo.lock \
-    ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/rust-toolchain.toml \
-    ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/build__shared.rs ./
-COPY ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/src ./src
-COPY ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/native ./native
+COPY ENGINE_STUDIO_C200/DB_SERVER_C202/Cargo.toml \
+    ENGINE_STUDIO_C200/DB_SERVER_C202/Cargo.lock \
+    ENGINE_STUDIO_C200/DB_SERVER_C202/rust-toolchain.toml \
+    ENGINE_STUDIO_C200/DB_SERVER_C202/build__shared.rs ./
+COPY ENGINE_STUDIO_C200/DB_SERVER_C202/src ./src
+COPY ENGINE_STUDIO_C200/DB_SERVER_C202/native ./native
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=anechoic-c202-target-${TARGETARCH},target=/db-kernel/target,sharing=locked \
     cargo fetch --locked \
@@ -72,7 +72,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY --from=studio_canon --exclude=.DS_Store --exclude=**/.DS_Store / /opt/anechoic/
 COPY --from=studio_db_kernel /anechoic-db-kernel /opt/anechoic/bin/anechoic-db-kernel
 COPY --from=studio_db_kernel /usr/local/lib/libduckdb.so /usr/local/lib/libduckdb.so
-COPY --exclude=DB_SERVER_C202/DB_KERNEL_C115 \
+COPY --exclude=DB_SERVER_C202 \
     --exclude=PROCESSORS_C204/c202_c209_rust_ast \
     --exclude=PROCESSORS_C204/c202_c209_source_extractor.py \
     --exclude=PROCESSORS_C204/verify_core__shared.py \

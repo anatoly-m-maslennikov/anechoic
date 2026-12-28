@@ -141,7 +141,11 @@ def check(binary, image, carriers):
         ) as (owner, projection, boot, endpoint),
     ):
         store = open_store(
-            scope, adapter, "C213", "build_model", model_build__shared.ModelStore
+            scope,
+            adapter,
+            "C213",
+            "build_model",
+            model_build__shared.ModelStore,
         )
         basis = boot.job.model_basis
         initial = state(store)
@@ -166,7 +170,9 @@ def check(binary, image, carriers):
             return artifact
 
         with patch.object(
-            model_build__shared, "compiled_publication", side_effect=intervening_edit
+            model_build__shared,
+            "compiled_publication",
+            side_effect=intervening_edit,
         ):
             try:
                 model_build__shared.publish_model(

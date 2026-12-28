@@ -9,16 +9,20 @@ from typing import cast
 
 class _LoaderRequest(socketserver.StreamRequestHandler):
     def handle(self) -> None:
+        """Dispatch only complete JSON object records while the owner accepts calls.
+
+        A lost reply does not undo dispatch or cause the call to be replayed.
+        """
         try:
             line = self.rfile.readline()
         except ConnectionError:
-            return  # The disconnected peer submitted no complete call.
+            return
         if not line.endswith(b"\n"):
-            return  # No complete request was received; do not dispatch it.
+            return
         try:
             message = json.loads(line.decode("utf-8"))
-        except (UnicodeError, ValueError):
-            return  # A non-record cannot carry the typed endpoint request.
+        except UnicodeError, ValueError:
+            return
         if not isinstance(message, dict):
             return
         server = cast("LoaderSocketServer", self.server)
@@ -29,7 +33,7 @@ class _LoaderRequest(socketserver.StreamRequestHandler):
         try:
             self.wfile.write(record.encode("utf-8"))
         except ConnectionError:
-            return  # The owner has dispatched; never replay a lost reply.
+            return
 
 
 class LoaderSocketServer(socketserver.UnixStreamServer):

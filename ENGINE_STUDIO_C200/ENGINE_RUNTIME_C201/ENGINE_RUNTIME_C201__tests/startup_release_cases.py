@@ -62,7 +62,9 @@ def _active(path: Path, atom_id: str, version: int) -> None:
         or type(state.get("version")) is not int
         or state["version"] != version
     ):
-        raise ValueError(f"Expected current Active authority {atom_id}@{version}: {path}")
+        raise ValueError(
+            f"Expected current Active authority {atom_id}@{version}: {path}"
+        )
 
 
 def _binding_authority(root: Path, component: str, pin: str) -> dict[str, str]:
@@ -71,7 +73,10 @@ def _binding_authority(root: Path, component: str, pin: str) -> dict[str, str]:
     active = []
     for path in sorted(scope.rglob(f"{atom_id}[-@]*.md")):
         header = _header(path)
-        if header.get("atom_id") == atom_id and header["state"]["status"] == "active":
+        if (
+            header.get("atom_id") == atom_id
+            and header["state"]["status"] == "active"
+        ):
             active.append(path)
     if len(active) != 1:
         raise ValueError(f"Expected exactly one Active carrier for {pin}")
@@ -86,7 +91,9 @@ def _owner_roster(path: Path) -> list[str]:
         text,
     )
     if match is None:
-        raise ValueError("The checked Lean schema-owner contract has no closed roster")
+        raise ValueError(
+            "The checked Lean schema-owner contract has no closed roster"
+        )
     owners = match.group("owners").split('", "')
     if len(set(owners)) != len(owners):
         raise ValueError("The checked Lean schema-owner roster is not unique")
@@ -100,11 +107,13 @@ def _sidecar_bindings(root: Path, path: Path) -> list[dict]:
     )
     rows = pattern.findall(text)
     if len(rows) != 9 or len(set(rows)) != 9:
-        raise ValueError("The checked Lean C202/C209 contract is not exactly nine bindings")
+        raise ValueError(
+            "The checked Lean C202/C209 contract is not exactly nine bindings"
+        )
     bindings = []
     for component, name, endpoint_id, pin in rows:
         component_root = root / (
-            "ENGINE_STUDIO_C200/DB_SERVER_C202/DB_KERNEL_C115/src/c202"
+            "ENGINE_STUDIO_C200/DB_SERVER_C202/src/c202"
             if component == "dbServer"
             else "ENGINE_STUDIO_C200/LIBRARIES/DB_ADAPTER_C209"
         )
@@ -117,10 +126,14 @@ def _sidecar_bindings(root: Path, path: Path) -> list[dict]:
             raise ValueError(f"Expected one checked binding carrier for {pin}")
         binding = candidates[0]
         expected_source = binding.parent / (
-            f"{name}__shared.rs" if component == "dbServer" else f"{name}__shared.py"
+            f"{name}__shared.rs"
+            if component == "dbServer"
+            else f"{name}__shared.py"
         )
         if not expected_source.is_file():
-            raise ValueError(f"Checked carrier source is unavailable: {expected_source}")
+            raise ValueError(
+                f"Checked carrier source is unavailable: {expected_source}"
+            )
         bindings.append(
             {
                 "component": "C202" if component == "dbServer" else "C209",
@@ -129,7 +142,9 @@ def _sidecar_bindings(root: Path, path: Path) -> list[dict]:
                 "pin": pin,
                 "active_authority": _binding_authority(
                     root,
-                    "DB_SERVER_C202" if component == "dbServer" else "DB_ADAPTER_C209",
+                    "DB_SERVER_C202"
+                    if component == "dbServer"
+                    else "DB_ADAPTER_C209",
                     pin,
                 ),
                 "binding_path": str(binding.relative_to(root)),
@@ -152,10 +167,14 @@ def generate(root: Path) -> dict:
     sidecar_contract = root / _SIDECAR_CONTRACT
     owners = _owner_roster(owner_contract)
     if owners != ["C211", "C217", "C213"]:
-        raise ValueError("Active C201 startup order disagrees with the checked Lean owner contract")
+        raise ValueError(
+            "Active C201 startup order disagrees with the checked Lean owner contract"
+        )
     runtime_text = runtime.read_text(encoding="utf-8")
     if 'setups.map (·.owner) != ["C211", "C217", "C213"]' not in runtime_text:
-        raise ValueError("Active C201 authority does not preserve the checked owner roster")
+        raise ValueError(
+            "Active C201 authority does not preserve the checked owner roster"
+        )
     return {
         "schema": _SCHEMA,
         "cases": [

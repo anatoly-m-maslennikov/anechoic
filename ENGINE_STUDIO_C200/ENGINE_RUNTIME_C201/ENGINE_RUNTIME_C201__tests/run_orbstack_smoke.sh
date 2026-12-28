@@ -41,12 +41,45 @@ monotonic_ms() {
 }
 started=$(monotonic_ms)
 if [ "$require_tools" = true ]; then
-    "$engine_python" -B - "$effect_cases" <<'PY'
+    root=$(pwd -P)
+    if [ "$(git rev-parse --show-toplevel)" != "$root" ]; then
+        echo 'Run tool-effect smoke from the source checkout root' >&2
+        exit 2
+    fi
+    revision=$("$engine_python" -E -B - "$image" "$effect_cases" "$0" <<'PY'
 import sys
+from pathlib import Path
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.live_canary_receipts import (
+    CanaryReceiptError, _exact_text, _require_checkout_revision,
+    _require_clean_checkout, _source_revision, _stage1_receipt,
+)
 from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.stage1_effect_cases import Stage1EffectCases
 
-Stage1EffectCases.load(sys.argv[1])
+try:
+    image, supplied, runner = sys.argv[1:]
+    source = Path.cwd()
+    expected_runner = source / (
+        "ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/ENGINE_RUNTIME_C201__tests/run_orbstack_smoke.sh"
+    )
+    if Path(runner).resolve(strict=True) != expected_runner:
+        raise ValueError("run the smoke script from the invoking source checkout")
+    plan = Path(supplied).resolve(strict=True)
+    if plan.name != "stage1-effect-cases.json":
+        raise ValueError("expected the candidate build's stage1-effect-cases.json")
+    build = plan.parent
+    revision = _source_revision(build)
+    _require_checkout_revision(source, revision, "invoking source checkout")
+    _require_clean_checkout(source, "invoking source checkout")
+    if (_exact_text(build / "image.id", "build image.id") != image or
+            _exact_text(build / "build.iid", "build IID") != image):
+        raise ValueError("effect cases belong to a different immutable image ID")
+    _stage1_receipt(Stage1EffectCases.load(plan),
+                    build / "local-tools/verified-effect-cases.json", "local effect receipt")
+    print(revision)
+except (OSError, ValueError, CanaryReceiptError) as error:
+    sys.exit(f"Invalid Studio tool-effect smoke input: {error}")
 PY
+    )
 fi
 name="anechoic-studio-smoke-$$"
 mkdir "$out"
@@ -109,7 +142,7 @@ orb exec "$name" sh -ec '
     test ! -e /workspace/LAYER_4_ENGINE_STUDIO_C14/FEATURE_PROGRAMMATIC/IWE_CONSOLE_C43
 '
 if [ "$require_tools" = true ]; then
-    "$engine_python" -B -m "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.orbstack_mcp_smoke" \
+    "$engine_python" -E -B -m "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.orbstack_mcp_smoke" \
         "$name" "http://127.0.0.1:$port" --fixture "$fixture" \
         --require-tools --effect-cases "$effect_cases" \
         --effect-receipt "$out/verified-effect-cases.json" > "$out/smoke.log" 2>&1
@@ -127,8 +160,9 @@ cat "$out/smoke.log"
 finished=$(monotonic_ms)
 printf '%s\n' "$((finished - started))" > "$out/smoke.elapsed-ms"
 if [ "$require_tools" = true ]; then
-    printf '%s\n' 'PASS exact Studio image, generated Stage 1 effects, one published MCP port, and clean OrbStack shutdown'
+    printf '%s\n' "$revision" > "$out/stage1-smoke.source.revision"
     printf '%s\n' "$image_id" > "$out/stage1-smoke.image"
+    printf '%s\n' 'PASS exact Studio image, generated Stage 1 effects, one published MCP port, and clean OrbStack shutdown'
 else
     printf '%s\n' 'DIAGNOSTIC PASS exact Studio image, one published MCP port, and clean OrbStack shutdown; this is not a Stage 1 effect acceptance'
 fi

@@ -15,7 +15,7 @@ from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     Scope,
     StagingCommit,
 )
-from ..foreground_projection import (
+from ..test_support.projection.foreground_projection__shared import (
     ForegroundProjectionError,
     ForegroundStart,
     ProjectingRuntime,

@@ -6,11 +6,10 @@ import os
 import stat
 import time
 from collections.abc import Callable
-from dataclasses import dataclass as _plain_dataclass
 from dataclasses import field
 from pathlib import Path
 from threading import Lock
-from typing import Any, NamedTuple, overload
+from typing import Any, overload
 
 from pydantic import (
     ConfigDict,
@@ -61,7 +60,9 @@ CEILINGS = {
 }
 
 
-@_plain_dataclass(frozen=True, slots=True)
+@dataclass(
+    frozen=True, slots=True, config=ConfigDict(strict=True, extra="forbid")
+)
 class RawFileEvent:
     """A backend notification with filesystem-encoded paths, not Project paths.
 
@@ -102,7 +103,9 @@ class FileObserver:
 
     def __init__(self) -> None:
         self._observer = Observer()
-        self._registrations: dict[object, tuple[ObservedWatch, _RawEventHandler]] = {}
+        self._registrations: dict[
+            object, tuple[ObservedWatch, _RawEventHandler]
+        ] = {}
         self._closed = False
         try:
             self._observer.start()
@@ -119,7 +122,11 @@ class FileObserver:
         *,
         recursive: bool,
     ) -> object:
-        """Watch a directory as supplied and return an opaque registration handle."""
+        """Watch a directory as supplied and return an opaque registration handle.
+
+        On failure, silence the handler: Watchdog can attach it before the
+        emitter starts.
+        """
         if self._closed:
             raise RuntimeError("File observer is closed")
         path = os.fsdecode(directory)
@@ -131,7 +138,6 @@ class FileObserver:
                 )
             watch = self._observer.schedule(handler, path, recursive=recursive)
         except BaseException:
-            # Watchdog can attach the handler before the emitter fails to start.
             handler.emit = None
             raise
         registration = object()
@@ -139,10 +145,11 @@ class FileObserver:
         return registration
 
     def unschedule(self, registration: object) -> None:
-        """Remove only this registration; an unknown handle raises KeyError."""
+        """Remove one registration; an unknown handle raises KeyError.
+
+        For equal watches, detach only this handler from the shared emitter.
+        """
         watch, handler = self._registrations[registration]
-        # Watchdog shares an emitter for equal watches. Removing that watch
-        # would detach every associated handler, not just this registration.
         if any(
             other_watch == watch and other_handle is not registration
             for other_handle, (other_watch, _) in self._registrations.items()
@@ -167,7 +174,10 @@ _DATABASE_NAME = "project.duckdb"
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
-class ProjectDatabaseFileIdentity(NamedTuple):
+@dataclass(
+    frozen=True, slots=True, config=ConfigDict(strict=True, extra="forbid")
+)
+class ProjectDatabaseFileIdentity:
     device: int
     inode: int
 
@@ -191,7 +201,9 @@ def observe_fixed_project_database(
         except FileNotFoundError:
             return target, None
         try:
-            info = os.stat(_DATABASE_NAME, dir_fd=state_fd, follow_symlinks=False)
+            info = os.stat(
+                _DATABASE_NAME, dir_fd=state_fd, follow_symlinks=False
+            )
         except FileNotFoundError:
             return target, None
         finally:

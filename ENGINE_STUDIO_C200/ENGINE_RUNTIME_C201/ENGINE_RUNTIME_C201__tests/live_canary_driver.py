@@ -21,7 +21,11 @@ from uuid import uuid4
 from .live_canary_cleanup import CanaryFiles, Evidence
 from .live_canary_receipts import verify_receipts
 from .local_mcp_atom_effects import check_atom_effects
-from .orbstack_mcp_smoke import check_session, rpc_result
+from .orbstack_mcp_smoke import (
+    check_session,
+    require_atomic_foreground,
+    rpc_result,
+)
 from .stage1_effect_cases import Stage1EffectCases
 
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
@@ -41,7 +45,9 @@ def _canonical_directory(value, label):
             f"{label} is not an existing directory: {path}"
         ) from error
     if not path.is_dir() or not path.is_absolute():
-        raise CanaryDriverError(f"{label} is not a canonical directory: {path}")
+        raise CanaryDriverError(
+            f"{label} is not a canonical directory: {path}"
+        )
     return path
 
 
@@ -49,7 +55,9 @@ def _contained(child, parent, label):
     try:
         child.relative_to(parent)
     except ValueError as error:
-        raise CanaryDriverError(f"{label} is outside its declared parent") from error
+        raise CanaryDriverError(
+            f"{label} is outside its declared parent"
+        ) from error
     return child
 
 
@@ -57,7 +65,9 @@ def _port(value, label):
     try:
         port = int(value)
     except (TypeError, ValueError) as error:
-        raise CanaryDriverError(f"{label} is not an integer TCP port") from error
+        raise CanaryDriverError(
+            f"{label} is not an integer TCP port"
+        ) from error
     if not 1 <= port <= 65535:
         raise CanaryDriverError(f"{label} must be between 1 and 65535")
     return port
@@ -65,7 +75,9 @@ def _port(value, label):
 
 def _exact_iid(value):
     if not _IMAGE_ID.fullmatch(value):
-        raise CanaryDriverError("Verified candidate is not a full immutable IID")
+        raise CanaryDriverError(
+            "Verified candidate is not a full immutable IID"
+        )
     return value
 
 
@@ -94,11 +106,16 @@ def _inspect_candidate(image_id):
 def _database_mountpoint(project):
     path = project / ".anechoic_runtime"
     if path.is_symlink() or not path.is_dir():
-        raise CanaryDriverError(f"Expected an existing Project database mountpoint: {path}")
+        raise CanaryDriverError(
+            f"Expected an existing Project database mountpoint: {path}"
+        )
     return path
 
 
-def _launch_command(container, image_id, project, settings, state, database_home, port):
+def _launch_command(
+    container, image_id, project, settings, state, database_home, port
+):
+    """Let C207 accept Docker forwarding while exposing only host loopback."""
     return (
         "run",
         "-d",
@@ -118,8 +135,6 @@ def _launch_command(container, image_id, project, settings, state, database_home
         "--settings",
         "/etc/anechoic/settings.toml",
         "--listen",
-        # C207 must accept the Docker port-forward inside this isolated
-        # container; only the explicit host mapping above is externally bound.
         str(IPv4Address(0)),
     )
 
@@ -136,13 +151,23 @@ def _session(state, child, timeout=120):
                     "Candidate wrote malformed session evidence"
                 ) from error
             if not isinstance(payload, dict):
-                raise CanaryDriverError("Candidate session evidence is not an object")
+                raise CanaryDriverError(
+                    "Candidate session evidence is not an object"
+                )
             return payload
         if (
-            _docker("inspect", "--format", "{{.State.Running}}", child, capture=True)
+            _docker(
+                "inspect",
+                "--format",
+                "{{.State.Running}}",
+                child,
+                capture=True,
+            )
             != "true"
         ):
-            raise CanaryDriverError("Candidate exited before full Project readiness")
+            raise CanaryDriverError(
+                "Candidate exited before full Project readiness"
+            )
         sleep(0.1)
     raise CanaryDriverError("Candidate did not publish full Project readiness")
 
@@ -150,7 +175,9 @@ def _session(state, child, timeout=120):
 def _selected_binding(session):
     projects = session.get("projects") if isinstance(session, dict) else None
     if not isinstance(projects, list) or len(projects) != 1:
-        raise CanaryDriverError("Candidate did not stage exactly the selected Project")
+        raise CanaryDriverError(
+            "Candidate did not stage exactly the selected Project"
+        )
     binding = projects[0]
     if (
         not isinstance(binding, dict)
@@ -159,16 +186,16 @@ def _selected_binding(session):
         or not binding["instance"]
         or not isinstance(binding.get("token"), str)
         or not binding["token"]
-        or not isinstance(binding.get("model_basis"), str)
-        or not binding["model_basis"]
-        or not isinstance(binding.get("staging_commit"), str)
-        or not binding["staging_commit"]
-        or not isinstance(binding.get("projection_commit"), str)
-        or not binding["projection_commit"]
     ):
         raise CanaryDriverError(
             "Candidate session lacks complete selected Project readiness"
         )
+    try:
+        require_atomic_foreground(binding)
+    except RuntimeError as error:
+        raise CanaryDriverError(
+            "Candidate session lacks matching atomic foreground evidence"
+        ) from error
     return binding
 
 
@@ -177,10 +204,16 @@ def _teardown_candidate(container, *, required):
     errors = []
     try:
         running = _docker(
-            "inspect", "--format", "{{.State.Running}}", container, capture=True
+            "inspect",
+            "--format",
+            "{{.State.Running}}",
+            container,
+            capture=True,
         )
         if running != "true":
-            raise CanaryDriverError("Canary container stopped before required teardown")
+            raise CanaryDriverError(
+                "Canary container stopped before required teardown"
+            )
         _docker("stop", "--time", "20", container)
     except (CanaryDriverError, OSError, subprocess.SubprocessError) as error:
         errors.append(error)
@@ -189,18 +222,19 @@ def _teardown_candidate(container, *, required):
     except (OSError, subprocess.SubprocessError) as error:
         errors.append(error)
     if errors and required:
-        raise CanaryDriverError("Canary container teardown did not settle") from errors[
-            0
-        ]
+        raise CanaryDriverError(
+            "Canary container teardown did not settle"
+        ) from errors[0]
 
 
 def _verify_admitted_component(
     request, binding, project, component, component_id, files
 ):
-    """Bind one explicit component directory to its published C214 placement."""
-    # check_project_query already binds this MCP session to binding.model_basis.
-    # Check only the admitted C214 Component against the published Model.
-    # Listing the entire Structure could spill a query result during preflight.
+    """Bind one Component directory to its published C214 placement.
+
+    The session already checks the expected Model basis. Query only the
+    admitted Component so preflight cannot spill the full Structure.
+    """
     if not re.fullmatch(r"C[0-9]+", component_id):
         raise CanaryDriverError("Expected an explicit Component ID")
     sql = (
@@ -229,14 +263,18 @@ def _verify_admitted_component(
         or payload.get("column_count") != 2
         or not isinstance(payload.get("rows"), list)
     ):
-        raise CanaryDriverError("Published C214 Component placement did not settle")
+        raise CanaryDriverError(
+            "Published C214 Component placement did not settle"
+        )
     rows = [
         row
         for row in payload["rows"]
         if isinstance(row, list) and len(row) == 2 and row[0] == component_id
     ]
     if len(rows) != 1 or not isinstance(rows[0][1], str):
-        raise CanaryDriverError("Selected Component is not exactly published by C214")
+        raise CanaryDriverError(
+            "Selected Component is not exactly published by C214"
+        )
     try:
         published = Path(rows[0][1]).relative_to("/project")
     except ValueError as error:
@@ -310,7 +348,11 @@ def run(
     candidate_port,
     production_port,
 ):
-    """Perform one canary attempt; any error leaves uncertain writes untouched."""
+    """Run one canary attempt without touching uncertain writes on error.
+
+    Success requires the effects check to verify query-published absence.
+    Earlier failures get best-effort teardown; strict teardown never repeats.
+    """
     started_ns = monotonic_ns()
     receipts = verify_receipts(build_evidence, smoke_evidence, source_root)
     image_id = _exact_iid(receipts.image_id)
@@ -319,46 +361,63 @@ def run(
     )
     _database_mountpoint(project)
     if not re.fullmatch(r"C[0-9]+", component_id):
-        raise CanaryDriverError("Admitted Component must be an explicit Component ID")
+        raise CanaryDriverError(
+            "Admitted Component must be an explicit Component ID"
+        )
     candidate_port = _port(candidate_port, "candidate port")
     production_port = _port(production_port, "production port")
     if candidate_port == production_port:
         raise CanaryDriverError(
             "Candidate port must differ from the explicit production port"
         )
-    cases = Stage1EffectCases.load(Path(build_evidence) / "stage1-effect-cases.json")
+    cases = Stage1EffectCases.load(
+        Path(build_evidence) / "stage1-effect-cases.json"
+    )
     if cases.plan_sha256 != receipts.stage1_cases_sha256:
         raise CanaryDriverError(
             "Generated effect plan changed after receipt verification"
         )
 
     container = f"studio-live-canary-{uuid4().hex}"
-    if not _CONTAINER_ID.fullmatch(container):  # Defensive future-proofing.
+    if not _CONTAINER_ID.fullmatch(container):
         raise AssertionError("Generated invalid Docker container identifier")
     _inspect_candidate(image_id)
     with TemporaryDirectory(prefix="studio-live-canary-") as scratch:
         scratch = Path(scratch).resolve(strict=True)
         settings, state = scratch / "settings.toml", scratch / "state"
         state.mkdir(mode=0o700)
-        settings.write_text('enabled_projects = ["/project"]\n', encoding="utf-8")
+        settings.write_text(
+            'enabled_projects = ["/project"]\n', encoding="utf-8"
+        )
         _database_mountpoint(project)
-        database_home = Path(mkdtemp(prefix="studio-live-canary-db-")).resolve(strict=True)
+        database_home = Path(mkdtemp(prefix="studio-live-canary-db-")).resolve(
+            strict=True
+        )
         teardown_attempted = False
         try:
             child = _docker(
                 *_launch_command(
-                    container, image_id, project, settings, state, database_home,
+                    container,
+                    image_id,
+                    project,
+                    settings,
+                    state,
+                    database_home,
                     candidate_port,
                 ),
                 capture=True,
             )
             if not child:
-                raise CanaryDriverError("Docker did not return a canary container ID")
+                raise CanaryDriverError(
+                    "Docker did not return a canary container ID"
+                )
             binding = _selected_binding(_session(state, child))
             with Evidence(
                 Path(source_root).resolve(strict=True), uuid4().hex
             ) as evidence:
-                files = CanaryFiles(project, control, component_directory, evidence)
+                files = CanaryFiles(
+                    project, control, component_directory, evidence
+                )
                 check_session(
                     binding,
                     f"http://127.0.0.1:{candidate_port}",
@@ -375,14 +434,14 @@ def run(
                     stage1_cases=cases,
                     project_host_path=project,
                 )
-                # check_atom_effects calls CanaryFiles.finish, which verifies
-                # query-published absence before this success is returned.
                 cases.complete()
                 teardown_attempted = True
                 _teardown_candidate(container, required=True)
                 shutil.rmtree(database_home)
                 if database_home.exists():
-                    raise CanaryDriverError("Disposable canary database cleanup was not verified")
+                    raise CanaryDriverError(
+                        "Disposable canary database cleanup was not verified"
+                    )
                 evidence.record(
                     "canary_complete",
                     source_revision=receipts.source_revision,
@@ -394,7 +453,9 @@ def run(
                     component_id=component_id,
                     container_id=child,
                     candidate_port=candidate_port,
-                    **receipts.suite_timing((monotonic_ns() - started_ns) // 1_000_000),
+                    **receipts.suite_timing(
+                        (monotonic_ns() - started_ns) // 1_000_000
+                    ),
                 )
         except Exception as error:
             if database_home.exists():
@@ -403,7 +464,6 @@ def run(
                 ) from error
             raise
         finally:
-            # Dispose once on earlier failures; never repeat strict teardown.
             if not teardown_attempted:
                 _teardown_candidate(container, required=False)
 
@@ -417,7 +477,9 @@ def main():
         "project", type=Path, help="Explicit canonical live Project root"
     )
     parser.add_argument(
-        "control", type=Path, help="Explicit declared Project control directory"
+        "control",
+        type=Path,
+        help="Explicit declared Project control directory",
     )
     parser.add_argument("component_id", help="Explicit admitted Component ID")
     parser.add_argument(

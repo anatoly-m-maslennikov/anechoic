@@ -23,7 +23,8 @@ STUDIO_SPEC = (
     / ("ENGINE_STUDIO_C200/_SPEC/FORMAL_LEAN")
 )
 sys.path.insert(0, str(STUDIO_SPEC / "programmatic-endpoints"))
-definitions = import_module("stage_one_ddl").definitions
+stage_one_ddl = import_module("stage_one_ddl")
+definitions = stage_one_ddl.definitions
 check_projection = import_module("projection_regression").check_projection
 
 
@@ -61,10 +62,24 @@ def compare_contracts(
     if package is not None:
         command.append(package)
     env = {**os.environ, "STAGE_ONE_SQL_PROJECTION_RECEIPT": str(projection)}
-    subprocess.run(command, check=True, env=env)
-    compiled = json.loads(report.read_text())
+    try:
+        subprocess.run(command, check=True, env=env)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(
+            f"Formal Contract verifier failed: {verifier}"
+        ) from error
+    try:
+        compiled = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError("Invalid generated Formal Contract report") from error
+    try:
+        projection_receipt = json.loads(projection.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(
+            "Invalid generated Stage 1 projection receipt"
+        ) from error
     projection_controls = check_projection(
-        json.loads(projection.read_text()), STUDIO_SPEC.parents[1]
+        projection_receipt, STUDIO_SPEC.parents[1], stage_one_ddl=stage_one_ddl
     )
 
     with duckdb.connect(str(database)) as connection:

@@ -7,7 +7,10 @@ separately authorized, settled write before Lean starts.
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
+
+from pydantic import ConfigDict
+from pydantic.dataclasses import dataclass
 
 from .lean_engine.project_declarations import PreparedProjectDeclarations
 from .project_config_inputs import PublishedDeclaration
@@ -15,20 +18,20 @@ from .project_config_inputs import PublishedDeclaration
 _FORMAL_BLOCK_TYPE = "Formal Declaration"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
 class AtomPin:
     atom_id: str
     version: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
 class FormalSource:
     atom_id: str
     block_type: str
     bytes: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
 class ProjectModelAttemptInputs:
     """The exact selected Project Config Formal blocks passed to Lean."""
 
@@ -56,7 +59,9 @@ def _pin(atom_ref: str) -> tuple[str, int]:
         or not revision.isdecimal()
         or int(revision) <= 0
     ):
-        raise ValueError("Project Model source must have an Atom ID and version")
+        raise ValueError(
+            "Project Model source must have an Atom ID and version"
+        )
     return atom_id, int(revision)
 
 
@@ -81,7 +86,9 @@ def capture_project_model_attempt_inputs(
 ) -> ProjectModelAttemptInputs:
     """Capture C213's actual typed selection before it is rendered for Lean."""
     if not declarations:
-        raise ValueError("Project Model attempt requires selected declarations")
+        raise ValueError(
+            "Project Model attempt requires selected declarations"
+        )
     selected_atoms = []
     selected_formal_blocks = []
     for declaration in declarations:
@@ -110,7 +117,9 @@ def compiler_attempt_basis(
     except (ValueError, KeyError, TypeError) as error:
         raise ValueError("Invalid prepared C213 compiler request") from error
     if not isinstance(request, list) or len(request) != len(declarations):
-        raise ValueError("Prepared C213 compiler request differs from selected inputs")
+        raise ValueError(
+            "Prepared C213 compiler request differs from selected inputs"
+        )
     modules = []
     for declaration, row in zip(declarations, request, strict=True):
         if (
@@ -123,13 +132,17 @@ def compiler_attempt_basis(
             or not isinstance(row.get("module_name"), str)
             or row["module_name"] not in prepared.modules
         ):
-            raise ValueError("Prepared C213 compiler declaration differs from selected input")
-        modules.append({
-            "source": vars(declaration.source).copy(),
-            "module_name": row["module_name"],
-            "template_id": declaration.template_id,
-            "viewpoint": declaration.viewpoint,
-        })
+            raise ValueError(
+                "Prepared C213 compiler declaration differs from selected input"
+            )
+        modules.append(
+            {
+                "source": vars(declaration.source).copy(),
+                "module_name": row["module_name"],
+                "template_id": declaration.template_id,
+                "viewpoint": declaration.viewpoint,
+            }
+        )
     if len({item["module_name"] for item in modules}) != len(modules):
         raise ValueError("Prepared C213 compiler modules are not distinct")
     return {

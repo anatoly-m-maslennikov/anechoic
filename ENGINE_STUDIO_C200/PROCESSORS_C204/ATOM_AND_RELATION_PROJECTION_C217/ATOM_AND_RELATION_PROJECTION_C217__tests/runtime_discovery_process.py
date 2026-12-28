@@ -18,7 +18,9 @@ from runtime_shared_routing_process import check_wire
 from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.project_runtime_supervision import (
     supervise_enabled_projects,
 )
-from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.service_children import start_services
+from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.service_children import (
+    start_services,
+)
 from ENGINE_STUDIO_C200.PROCESSORS_C204.ARCHITECTURE_C215.local_lean_compiler import (
     LocalLeanCompiler,
 )

@@ -1,12 +1,12 @@
 """Transport for Studio contracts backed by a private child process."""
 
-from contextlib import suppress
 import json
 import os
-from pathlib import Path
 import socket
 import subprocess
 import sys
+from contextlib import suppress
+from pathlib import Path
 from threading import Lock
 
 _ENGINE = Path(__file__).resolve().parents[2]
@@ -96,30 +96,37 @@ class JsonLineClient:
                 raise
 
     def _send_request(self, request, json_default, records):
-        self._connection.sendall(
+        connection = self._connection
+        if connection is None:
+            raise self._unavailable()
+        connection.sendall(
             json.dumps(request, default=json_default).encode("utf-8") + b"\n"
         )
         if records is not None:
             for record in records:
-                self._connection.sendall(
-                    json.dumps(record).encode("utf-8") + b"\n"
-                )
-            self._connection.sendall(b"null\n")
+                connection.sendall(json.dumps(record).encode("utf-8") + b"\n")
+            connection.sendall(b"null\n")
 
     def _read_response(self, read_stream, copy_response):
+        responses = self._responses
+        if responses is None:
+            raise self._unavailable()
         if copy_response is not None:
-            return copy_response(self._responses)
-        line = self._responses.readline()
+            return copy_response(responses)
+        line = responses.readline()
         if not line.endswith(b"\n"):
             raise self._unavailable()
         response = json.loads(line)
         if read_stream is not None:
-            response = read_stream(response, self._responses)
-            self._verify_completion()
+            response = read_stream(response, responses)
+            self._verify_completion(responses)
         return response
 
-    def _verify_completion(self):
-        if self._responses.read(1) or self._process.wait():
+    def _verify_completion(self, responses):
+        process = self._process
+        if process is None:
+            raise self._unavailable()
+        if responses.read(1) or process.wait():
             raise RuntimeError(
                 f"{self._name} service returned incomplete data"
             )
@@ -189,29 +196,28 @@ class JsonLineClient:
         if self._name == "Project capture":
             with self._owner:
                 settled = self._capture_settled
-                report = (
-                    settled is not None
-                    and settled[1] != 0
-                    and not self._capture_wait_reported
+                if (
+                    settled is None
+                    or settled[1] == 0
+                    or self._capture_wait_reported
+                ):
+                    return
+                self._capture_wait_reported = True
+            with suppress(Exception):
+                os.write(
+                    2,
+                    (
+                        "C30_CAPTURE_WAIT "
+                        + json.dumps(
+                            {
+                                "owner_pid": os.getpid(),
+                                "child_pid": settled[0],
+                                "status": settled[1],
+                            }
+                        )
+                        + "\n"
+                    ).encode(),
                 )
-                if report:
-                    self._capture_wait_reported = True
-            if report:
-                with suppress(Exception):
-                    os.write(
-                        2,
-                        (
-                            "C30_CAPTURE_WAIT "
-                            + json.dumps(
-                                {
-                                    "owner_pid": os.getpid(),
-                                    "child_pid": settled[0],
-                                    "status": settled[1],
-                                }
-                            )
-                            + "\n"
-                        ).encode(),
-                    )
 
     def stop(self):
         """Interrupt the exact exchange before waiting for the request lock."""

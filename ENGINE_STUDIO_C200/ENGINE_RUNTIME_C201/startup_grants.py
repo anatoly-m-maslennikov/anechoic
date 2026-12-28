@@ -57,12 +57,15 @@ class _FreshProjectBinding:
 class _RetainedProjectBinding:
     intake: ProjectDatabaseIntake
     scope: Scope
+    lifecycle: bool = False
 
 
 @dataclass(frozen=True)
 class _RetainedResidentGrants:
     loader_write: OwnerGrants
     projection_write: OwnerGrants
+    lifecycle: tuple[OwnerGrants, OwnerGrants, OwnerGrants] | None
+    query: OwnerGrants | None
 
 
 @dataclass(frozen=True)
@@ -108,9 +111,11 @@ def _plan_shared_startup_grants(
     *,
     resident_staging: bool = False,
 ) -> tuple[dict, tuple[_ProjectGrants | _RetainedProjectGrants, ...]]:
-    """Build one config for distinct Projects with already-selected branches."""
+    """Build one config for Projects with already-selected branches.
+
+    Prefix each Project\'s grants because C202 indexes by reference alone.
+    """
     config = _new_config()
-    # C202 indexes grants by reference, not by (Project, reference).
     grants = []
     for index, binding in enumerate(bindings):
         prefix = f"{index}/"
@@ -118,9 +123,16 @@ def _plan_shared_startup_grants(
             issuer = _Issuer.for_existing(
                 binding.intake, binding.scope, config, ref_prefix=prefix
             )
-            grants.append(issuer.plan_retained(resident_staging=resident_staging))
+            grants.append(
+                issuer.plan_retained(
+                    resident_staging=resident_staging,
+                    lifecycle=binding.lifecycle,
+                )
+            )
         else:
-            issuer = _Issuer(binding.database, binding.scope, config, ref_prefix=prefix)
+            issuer = _Issuer(
+                binding.database, binding.scope, config, ref_prefix=prefix
+            )
             grants.append(issuer.plan(lifecycle=binding.lifecycle))
     return config, tuple(grants)
 
@@ -198,7 +210,9 @@ class _Issuer:
         return {**vars(context), "caller": "C209", "bearer": self.bearer}
 
     def owner(self, component, mode, operations):
-        opening = self.context(component, "open_write" if mode == "RW" else "open_read")
+        opening = self.context(
+            component, "open_write" if mode == "RW" else "open_read"
+        )
         row = {**self.row(opening), "mode": mode, "path": str(self.database)}
         if self._expected_file_identity is not None:
             row["expected_file_identity"] = dict(self._expected_file_identity)
@@ -222,16 +236,42 @@ class _Issuer:
         )
         return OwnerGrants(opening, statements)
 
-    def plan_retained(self, *, resident_staging: bool) -> _RetainedProjectGrants:
+    def _tool_grants(self, *, fresh):
+        structure_write = (
+            (("prepare_schema", True), ("compileStructure", True))
+            if fresh
+            else (("compileStructure", True),)
+        )
+        tools = (
+            self.owner("C214", "RW", structure_write),
+            self.owner("C214", "RO", (("read_sql", False),)),
+            self.owner("C218", "RO", (("read_sql", False),)),
+        )
+        return tools, self.owner("C221", "RO", (("read_sql", False),))
+
+    def plan_retained(
+        self, *, resident_staging: bool, lifecycle: bool = False
+    ) -> _RetainedProjectGrants:
         if self._expected_file_identity is None:
-            raise ValueError("Retained preflight requires an identity-pinned database")
+            raise ValueError(
+                "Retained preflight requires an identity-pinned database"
+            )
         resident = None
         if resident_staging:
+            tools, query = (
+                self._tool_grants(fresh=False) if lifecycle else (None, None)
+            )
             resident = _RetainedResidentGrants(
                 self.owner(
-                    "C211", "RW", (("load_anechoic", False), ("load_anechoic", True))
+                    "C211",
+                    "RW",
+                    (("load_anechoic", False), ("load_anechoic", True)),
                 ),
-                self.owner("C217", "RW", (("publish_atoms_and_relations", True),)),
+                self.owner(
+                    "C217", "RW", (("publish_atoms_and_relations", True),)
+                ),
+                tools,
+                query,
             )
         return _RetainedProjectGrants(
             self.bearer,
@@ -266,18 +306,9 @@ class _Issuer:
             (("prepare_schema", True), ("publish_atoms_and_relations", True)),
         )
         projection_read = self.owner("C217", "RO", (("read_sql", False),))
-        tools = query = None
-        if lifecycle:
-            tools = (
-                self.owner(
-                    "C214",
-                    "RW",
-                    (("prepare_schema", True), ("compileStructure", True)),
-                ),
-                self.owner("C214", "RO", (("read_sql", False),)),
-                self.owner("C218", "RO", (("read_sql", False),)),
-            )
-            query = self.owner("C221", "RO", (("read_sql", False),))
+        tools, query = (
+            self._tool_grants(fresh=True) if lifecycle else (None, None)
+        )
         return _ProjectGrants(
             self.bearer,
             create,
