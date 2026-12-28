@@ -148,7 +148,8 @@ if [ "$export_architecture_imports" = 1 ]; then
 else
     "$lean" -o "$scratch/FormalStatementCap.olean" FormalStatementCap.lean
 fi
-for m in compiled_atom_model compiled_model_checks anechoic_model project.compiled_model project.anechoic_model project.anechoic_structure project.anechoic_boundaries project.anechoic_contract project.anechoic_solution EnabledProjects DatabaseAuthority DataRoles FormalActivationInputs RuntimeReceipts Runtime Processing FormalWorkHashes Intake FormalAttemptHistory FormalProcessorReceipts Services FileAuthority Manifest Resources RuntimeChecks ServingOwnership MethodStandards; do
+base_modules='compiled_atom_model compiled_model_checks anechoic_model project.compiled_model project.anechoic_model project.anechoic_structure project.anechoic_boundaries project.anechoic_contract project.anechoic_solution EnabledProjects DatabaseAuthority DataRoles FormalActivationInputs RuntimeStartupBasis RuntimeReceipts RuntimeState Runtime Processing FormalWorkHashes Intake FormalAttemptHistory FormalProcessorReceipts Services FileAuthority Manifest Resources RuntimeFixtures RuntimeChecks ServingOwnership MethodStandards'
+for m in $base_modules; do
     source=$(printf '%s' "$m" | tr . /)
     check_lean -o "$scratch/$source.olean" "$source.lean"
 done
@@ -189,6 +190,10 @@ python3 "$root/stage_one_ddl.py" "$project" --hash-view > "$scratch/CurrentForma
 check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/CurrentFormalHashesDDL.olean" "$scratch/CurrentFormalHashesDDL.lean"
 modules='RebuildTargets RoutePolicy StudioShapes LifecycleFilePlan Processors EngineRuntime LoaderContracts DbServer AnechoicLoader ImplementationLoader ProjectModel ProjectStructure Architecture ImplementationAnalysis AtomProjection AtomRevisionPolicy AtomArchivePolicy EpicLifecyclePolicy AtomLifecycle ComponentLifecycle SpecBindLifecycle ApiBackend Mcp IweConsole DbAdapter FileAdapter FileRouting WorkbenchInputs WorkbenchShapes WorkbenchQuery WorkbenchWorkspace Inventory CurrentBindings SchemaChecks WorkbenchReplySemantics ReplyChecks RebuildDispatch LifecycleFileOutcome LifecycleFileBatch WorkbenchHandoff ServiceRouting CatalogBindings ServiceRoutingChecks OwnerHandoff EpicPromotion WorkbenchViewState ComponentContracts EntryManifest RuntimeEntries PipelineEntries ServiceEntries ConsoleEntries CompleteInventory ErrorPolicy StorageContract ProjectDataCatalog PipelineDataFlow FormalProcessing ToolFileOutcome ResultDelivery EndpointAdmission RuntimeSupervision LifecycleChecks'
 set -- "$base/DatabaseFailure.lean" "$contract_modules"/Policies/*.lean
+for m in $base_modules anechoic_model_types; do
+    source=$(printf '%s' "$m" | tr . /)
+    set -- "$@" "$base/$source.lean"
+done
 for m in $modules ForegroundTransactions AnechoicStageSql AnechoicLoadSolution C211ForegroundCompletion C211AtomicStagePlan PublishedAtomSchema ParsedAtomRows AtomSectionProjection AtomProjectionCommands AtomProjectionSolution AtomProjectionScoped PrepareSchemaSolution CanonOwnedTables OwnedSchemaAdmission OwnedSchemaSolution BootstrapModelSolution DraftC213OwnedBootstrap DraftC213StartupConfig C204 C217 \
     FileAdapterTypes FileAdapterReadSolution FileAdapterWriteSolution C210 CanonAttemptStore CanonAttemptFixtures RuntimeReadiness RuntimeEndpoint LoaderWire LoaderStartOwnerDraft LoaderStopOwnerDraft C211 RuntimeProjectAdmission RuntimeWatcher RuntimeStop RuntimeStart RuntimeHashDiscovery RuntimeFormalDispatch RuntimeManifestReload \
     DraftC201DatabaseStartupEvidence DraftC201StartupModelProjection DraftC201FinalStartupProjection DraftC201MarkerRead DraftC201ReprojectionRead DraftC201ModelOutcomeRead DraftC201StartupConfigRead DraftC201ReadStartupProjection \
