@@ -1,4 +1,4 @@
-"""Generate the closed native C201 startup release case from Active authority."""
+"""Generate the native C201 grant/schema acceptance case, not Project Ready."""
 
 import argparse
 import hashlib
@@ -8,34 +8,61 @@ from pathlib import Path
 
 import yaml
 
+from ...LIBRARIES.schema_setup.declarations import extract
+
 _SCHEMA = "native-startup-release-cases/v1"
-_RUNTIME_SPEC = (
-    "_anechoic_anechoic/ENGINE_STUDIO_C200/_SWE/"
-    "AN-S-5308-SWE-COMPONENT_DECLARATION--declare-engine-runtime.md"
+_STUDIO_ATOMS = Path("_anechoic_anechoic/ENGINE_STUDIO_C200")
+_RUNTIME_SPEC = _STUDIO_ATOMS / (
+    "01_TIER_1_ARCHITECTURE/AN-S-5308-SWE-COMPONENT_DECLARATION--declare-engine-runtime.md"
 )
-_ENDPOINT_SPEC = (
-    "_anechoic_anechoic/ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/_SWE/"
-    "AN-S-5330-SWE-DECLARED_PACKAGE--start-project.md"
+_ENDPOINT_SPEC = _STUDIO_ATOMS / (
+    "ENGINE_RUNTIME_C201/_SWE/AN-S-5330-SWE-DECLARED_PACKAGE--start-project.md"
 )
-_OWNER_CONTRACT = (
-    "_anechoic_anechoic/ENGINE_STUDIO_C200/_SPEC/FORMAL_LEAN/"
-    "programmatic-endpoints/OwnedSchemaSettlementChecks.lean"
+_SCHEMA_SPEC = _STUDIO_ATOMS / (
+    "PROCESSORS_C204/_SWE/AN-S-5354-SWE-DECLARED_PACKAGE--prepare-schema.md"
 )
-_SIDECAR_CONTRACT = (
-    "_anechoic_anechoic/ENGINE_STUDIO_C200/_SPEC/FORMAL_LEAN/"
-    "programmatic-endpoints/C202C209SidecarChecks.lean"
-)
+_FORMAL = _STUDIO_ATOMS / "_SPEC/FORMAL_LEAN/programmatic-endpoints"
+_OWNER_CONTRACT = _FORMAL / "OwnedSchemaSettlementChecks.lean"
+_TABLE_CONTRACT = _FORMAL / "OwnedSchemaAdmissionChecks.lean"
+_OWNER_ADMISSION = _FORMAL / "OwnedSchemaAdmission.lean"
+_SIDECAR_CONTRACT = _FORMAL / "C202C209SidecarChecks.lean"
+
+_STARTUP_DDL = {
+    "C211": (
+        "SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211",
+        {
+            "anechoic_loader.stg_atoms": "AN-S-5853@1",
+            "anechoic_loader.stg_ops_ingestion_issues_atoms": "AN-S-5865@1",
+            "anechoic_loader.stg_ops_load_attempts": "AN-S-5855@2",
+        },
+    ),
+    "C217": (
+        "PROCESSORS_C204/ATOM_AND_RELATION_PROJECTION_C217",
+        {
+            "atom_processor.int_parsed_atoms": "AN-S-5880@1",
+            "atom_processor.int_parsed_atom_relations": "AN-S-5881@1",
+            "atom_processor.ops_parse_atom_issues": "AN-S-5882@1",
+        },
+    ),
+    "C213": (
+        "PROCESSORS_C204/PROJECT_MODEL_C213",
+        {
+            "canon.mrt_model": "AN-S-5884@1",
+            "canon.mrt_resolved_templates": "AN-S-5885@1",
+        },
+    ),
+}
 
 
 def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _source(root: Path, relative: str) -> dict[str, str]:
+def _source(root: Path, relative: Path) -> dict[str, str]:
     path = root / relative
     if not path.is_file():
         raise ValueError(f"Active authority is unavailable: {relative}")
-    return {"path": relative, "sha256": _digest(path)}
+    return {"path": relative.as_posix(), "sha256": _digest(path)}
 
 
 def _header(path: Path) -> dict:
@@ -48,12 +75,18 @@ def _header(path: Path) -> dict:
         value = yaml.safe_load(header)
     except yaml.YAMLError as error:
         raise ValueError(f"Invalid authored carrier header: {path}") from error
-    if not isinstance(value, dict) or not isinstance(value.get("state"), dict):
-        raise ValueError(f"Expected authored carrier state: {path}")
-    return value
+    match value:
+        case {"state": dict()}:
+            return value
+        case _:
+            raise ValueError(f"Expected authored carrier state: {path}")
 
 
 def _active(path: Path, atom_id: str, version: int) -> None:
+    if not path.is_file():
+        raise ValueError(
+            f"Missing Active authority {atom_id}@{version}: {path}"
+        )
     header = _header(path)
     state = header["state"]
     if (
@@ -63,41 +96,95 @@ def _active(path: Path, atom_id: str, version: int) -> None:
         or state["version"] != version
     ):
         raise ValueError(
-            f"Expected current Active authority {atom_id}@{version}: {path}"
+            f"Expected current Active authority {atom_id}@{version}, found "
+            f"{header.get('atom_id')}@{state.get('version')} ({state.get('status')}): {path}"
         )
 
 
-def _binding_authority(root: Path, component: str, pin: str) -> dict[str, str]:
+def _active_authority(root: Path, relative: Path, pin: str) -> dict[str, str]:
     atom_id, version = pin.split("@", 1)
-    scope = root / "_anechoic_anechoic/ENGINE_STUDIO_C200" / component
+    _active(root / relative, atom_id, int(version))
+    return {**_source(root, relative), "pin": pin}
+
+
+def _binding_authority(root: Path, component: str, pin: str) -> dict[str, str]:
+    atom_id, _ = pin.split("@", 1)
+    scope = root / _STUDIO_ATOMS / component
     active = []
     for path in sorted(scope.rglob(f"{atom_id}[-@]*.md")):
         header = _header(path)
         if (
             header.get("atom_id") == atom_id
-            and header["state"]["status"] == "active"
+            and header["state"].get("status") == "active"
         ):
             active.append(path)
     if len(active) != 1:
         raise ValueError(f"Expected exactly one Active carrier for {pin}")
-    _active(active[0], atom_id, int(version))
-    return _source(root, active[0].relative_to(root).as_posix())
+    return _active_authority(root, active[0].relative_to(root), pin)
 
 
 def _owner_roster(path: Path) -> list[str]:
     text = path.read_text(encoding="utf-8")
-    match = re.search(
-        r'#guard \["(?P<owners>C\d+", "C\d+", "C\d+)"\]\.all fun id =>',
-        text,
+    roster = r'\[("C\d+"(?:,\s*"C\d+")*)\]'
+    checked = re.findall(
+        rf"^#guard {roster}\.all fun id =>", text, re.MULTILINE
     )
-    if match is None:
+    installed = re.findall(rf"\({roster}\.flatMap requiredObjects\)", text)
+    owners = list(_STARTUP_DDL)
+    if (
+        len(checked) != 1
+        or len(installed) != 1
+        or re.findall(r'"(C\d+)"', checked[0]) != owners
+        or re.findall(r'"(C\d+)"', installed[0]) != owners
+    ):
         raise ValueError(
-            "The checked Lean schema-owner contract has no closed roster"
+            "The checked Lean schema-owner contract disagrees with the closed roster"
         )
-    owners = match.group("owners").split('", "')
-    if len(set(owners)) != len(owners):
-        raise ValueError("The checked Lean schema-owner roster is not unique")
     return owners
+
+
+def _owner_ddl_authorities(root: Path) -> list[dict[str, str]]:
+    """Bind only fixed startup tables, never regular Canon or effective-Model DDL."""
+    text = (root / _TABLE_CONTRACT).read_text(encoding="utf-8")
+    guards = re.findall(
+        r'^#guard \(requiredObjects "(C\d+)"\)\.map \(·\.qualifiedName\) ==\s*'
+        r"(\[[^\]]*\])",
+        text,
+        re.MULTILINE,
+    )
+    if len(guards) != len(_STARTUP_DDL) or {
+        owner: json.loads(names) for owner, names in guards
+    } != {owner: list(tables) for owner, (_, tables) in _STARTUP_DDL.items()}:
+        raise ValueError(
+            "The checked Lean fixed table roster disagrees with the Active DDL pins"
+        )
+    result = []
+    for owner, (component, tables) in _STARTUP_DDL.items():
+        for table, pin in tables.items():
+            source = _binding_authority(root, component, pin)
+            path = root / source["path"]
+            if (
+                path.parent.name != "_SWE"
+                or "-SWE-TABLE_DDL--" not in path.name
+                or _header(path).get("context", {}).get("template")
+                != "table_ddl"
+                or extract(path, owner, {table}) is None
+            ):
+                raise ValueError(
+                    f"Expected Active Table DDL {pin} for {owner} {table}: {path}"
+                )
+            result.append({**source, "owner": owner, "table": table})
+    return result
+
+
+def _require_clauses(path: Path, *clauses: str) -> None:
+    """Refuse revision-preserving drift in the clauses this case relies on."""
+    text = " ".join(path.read_text(encoding="utf-8").split())
+    for clause in clauses:
+        if clause not in text:
+            raise ValueError(
+                f"Missing native grant/schema authority clause in {path}: {clause}"
+            )
 
 
 def _sidecar_bindings(root: Path, path: Path) -> list[dict]:
@@ -117,14 +204,22 @@ def _sidecar_bindings(root: Path, path: Path) -> list[dict]:
             if component == "dbServer"
             else "ENGINE_STUDIO_C200/LIBRARIES/DB_ADAPTER_C209"
         )
-        candidates = [
-            candidate
-            for candidate in component_root.rglob(f"{name}__spec_bind.yaml")
-            if f"- {pin}" in candidate.read_text(encoding="utf-8")
-        ]
+        candidates = list(component_root.rglob(f"{name}__spec_bind.yaml"))
         if len(candidates) != 1:
             raise ValueError(f"Expected one checked binding carrier for {pin}")
         binding = candidates[0]
+        try:
+            binding_data = yaml.safe_load(binding.read_text(encoding="utf-8"))
+        except yaml.YAMLError as error:
+            raise ValueError(
+                f"Invalid checked binding carrier: {binding}"
+            ) from error
+        if not isinstance(binding_data, dict) or binding_data.get(
+            "implements"
+        ) != [pin]:
+            raise ValueError(
+                f"Expected exact checked binding {pin}: {binding}"
+            )
         expected_source = binding.parent / (
             f"{name}__shared.rs"
             if component == "dbServer"
@@ -159,21 +254,44 @@ def _sidecar_bindings(root: Path, path: Path) -> list[dict]:
 def generate(root: Path) -> dict:
     """Return the only native release case supported by checked Active authority."""
     root = root.resolve(strict=True)
-    runtime = root / _RUNTIME_SPEC
-    endpoint = root / _ENDPOINT_SPEC
-    _active(runtime, "AN-S-5308", 9)
-    _active(endpoint, "AN-S-5330", 2)
-    owner_contract = root / _OWNER_CONTRACT
-    sidecar_contract = root / _SIDECAR_CONTRACT
-    owners = _owner_roster(owner_contract)
-    if owners != ["C211", "C217", "C213"]:
+    active = [
+        _active_authority(root, _RUNTIME_SPEC, "AN-S-5308@10"),
+        _active_authority(root, _ENDPOINT_SPEC, "AN-S-5330@4"),
+        _active_authority(root, _SCHEMA_SPEC, "AN-S-5354@4"),
+    ]
+    _require_clauses(
+        root / _RUNTIME_SPEC,
+        'c201_database_operations (.ok false) "/a" = .ok [.createAt "/a/.anechoic_runtime/project.duckdb", .openAt "/a/.anechoic_runtime/project.duckdb"]',
+        "Only the fresh Project Runtime branch starts the required owners for fixed catalog installation",
+        "Each owner runs its own setup",
+        "The owner supplies its issued writer and exact pinned Table DDL or View DDL declarations",
+        "bind C211's setup and later staging to C211 authority, C217's to C217, and C213 bootstrap installation to C213",
+    )
+    _require_clauses(
+        root / _ENDPOINT_SPEC,
+        "Owner launch and registration are not completion",
+    )
+    _require_clauses(
+        root / _SCHEMA_SPEC,
+        "A schema request identifies one owner, the exact installed catalog basis, the issued owner-scoped writer and the selected Project database",
+        "C211 and C217 retain their fixed startup tables",
+        "Shipping declarations neither changes the bootstrap roster nor authorizes installation under the bootstrap writer",
+        "Anechoic.SchemaInstallation.Owned.prepareFor mode database trusted installed commit trace request",
+    )
+    owners = _owner_roster(root / _OWNER_CONTRACT)
+    ddl = _owner_ddl_authorities(root)
+    bindings = _sidecar_bindings(root, root / _SIDECAR_CONTRACT)
+    provision = [
+        (row["component"], row["endpoint"], row["endpoint_id"], row["pin"])
+        for row in bindings
+        if row["endpoint"] in {"provision_database", "create_database"}
+    ]
+    if provision != [
+        ("C202", "create_database", "EP1", "AN-S-5339@2"),
+        ("C209", "provision_database", "EP5", "AN-S-5346@2"),
+    ]:
         raise ValueError(
-            "Active C201 startup order disagrees with the checked Lean owner contract"
-        )
-    runtime_text = runtime.read_text(encoding="utf-8")
-    if 'setups.map (·.owner) != ["C211", "C217", "C213"]' not in runtime_text:
-        raise ValueError(
-            "Active C201 authority does not preserve the checked owner roster"
+            "The checked sidecar bindings disagree with the native provision pins"
         )
     return {
         "schema": _SCHEMA,
@@ -190,13 +308,15 @@ def generate(root: Path) -> dict:
                 ),
                 "required_artifacts": ["c202_binary", "studio_atoms"],
                 "authorities": [
-                    _source(root, _RUNTIME_SPEC),
-                    _source(root, _ENDPOINT_SPEC),
+                    *active,
                     _source(root, _OWNER_CONTRACT),
+                    _source(root, _OWNER_ADMISSION),
+                    _source(root, _TABLE_CONTRACT),
                     _source(root, _SIDECAR_CONTRACT),
+                    *ddl,
                 ],
                 "owner_roster": owners,
-                "bindings": _sidecar_bindings(root, sidecar_contract),
+                "bindings": bindings,
             }
         ],
     }

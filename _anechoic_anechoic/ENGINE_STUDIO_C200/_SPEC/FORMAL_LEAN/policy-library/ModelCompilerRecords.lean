@@ -9,8 +9,8 @@ structure CompilationIssue where
   attempt_id : String
   detail : ManifestWarning ⊕ CallError BuildFailure
 
--- The Canon Processor owns the operational writes. These rows come from the
--- invocation report. They do not serve as evidence of publication.
+-- Legacy Canon only, not EP25 startup authority. These diagnostic rows come
+-- from the invocation report and never serve as evidence of publication.
 def compile_issues (attempt_id : String)
     (reply : Report (CallError BuildFailure) ManifestWarning) : List CompilationIssue :=
   reply.warnings.map (fun warning => ⟨attempt_id, .inl warning⟩) ++

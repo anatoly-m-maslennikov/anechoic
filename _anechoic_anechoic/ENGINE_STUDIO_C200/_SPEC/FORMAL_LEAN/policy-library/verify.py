@@ -21,15 +21,18 @@ ROOT = Path(__file__).resolve().parent
 BACKEND = "FormalSpecBackend"
 CONTRACT = "ModelEngineContract"
 MANIFEST = "ModelCompilerManifest"
-SOLUTION = "ModelCompilerSolution"
+SOLUTION = "ActiveEP25"
+MODEL_POLICY = "ActiveModelPolicy"
 CHECKS = "SpecConsistency"
 IDEMPOTENCY = "IdempotencyControl"
 ERROR_POLICY = "Policies/classify_invalid_input_and_internal_errors"
 POLICY_FILENAME = re.compile(r".+-(?:[A-Z0-9_]+-)*POLICY--([a-z0-9]+(?:-[a-z0-9]+)*)\.md")
 RULE_FOUNDATION = {"Lean", BACKEND}
 CONTRACT_CHECKS = ("IsolatedContractChecks", "ParentChildContractChecks", "PeerContractChecks", "ReplyTraitChecks")
-CONSUMERS = ("SolutionEntryChecks", "ModelCompilerRecords", SOLUTION, CHECKS, *CONTRACT_CHECKS, "CheckDeclaredBehavior", "PilotGuarantees",
-             "ModelEngineFixtures", "ModelEngineChecks", IDEMPOTENCY, "IdempotencyCounterexample", "FixtureTrait", "ExtensionControl")
+CONSUMERS = ("SolutionEntryChecks", MODEL_POLICY, CHECKS, *CONTRACT_CHECKS, "CheckDeclaredBehavior", "PilotGuarantees",
+             "ActiveModelFixtures", "ActiveModelSettlementFixtures", "ModelEngineChecks", "ActiveModelRefusalChecks",
+             "ModelCompilerRecords", "ModelCompilerSolution", "ModelEngineFixtures",
+             IDEMPOTENCY, "IdempotencyCounterexample", "FixtureTrait", "ExtensionControl")
 
 
 READY_REVIEW = None
@@ -486,6 +489,38 @@ def main_import_manifest_checks(manifests):
             "#guard FormalSpec.import_manifests_valid mainImportManifests\n")
 
 
+def active_ep25_source():
+    registration = READY_REVIEW / "ready-registration.json" if READY_REVIEW is not None else REGISTRATION
+    try:
+        entries = json.loads(registration.read_text())["entries"]
+        entry, = (item for item in entries if item["owner_id"] == "C213" and item["name"] == "build_model")
+    except (OSError, ValueError, KeyError) as error:
+        raise ValueError(f"{registration}: expected one registered EP25 entry") from error
+    atom = STUDIO.parents[1] / entry["path"]
+    path, atom_id, version, digest = active_carrier_provenance(atom, STUDIO)
+    if status(atom) != "active" or atom_id != "AN-S-5359" or entry["ref"] != f"{atom_id}@{version}":
+        raise ValueError(f"{atom}: expected registered Active EP25")
+    identity = lean_section(atom, "Formal Identity")
+    # Only the identity declaration needs project.anechoic_structure. The exact
+    # Formal Access, Contract and Solution blocks need its remaining imports/open scope.
+    header, marker, _ = identity.partition("def endpoint_identity : EndpointIdentity")
+    if not marker or 'def endpoint_id : String := "EP25"' not in identity.splitlines():
+        raise ValueError(f"{atom}: expected EP25 identity")
+    header = header.removeprefix("import project.anechoic_structure\n")
+    imports, sep, scope = header.partition("\n\n")
+    if not sep or not imports or not scope:
+        raise ValueError(f"{atom}: expected imports and scope before EP25 identity")
+    scope = scope.replace("open Anechoic.Programmatic Anechoic.Programmatic.Endpoint\n", "open Anechoic.Programmatic\n")
+    access, contract, solution = (lean_section(atom, f"Formal {heading}") for heading in ("Access", "Contract", "Solution"))
+    return (f"{imports}\n\nnamespace ActiveEP25\n\n{scope}"
+            f"def carrier : String := {json.dumps(path + '#' + entry['ref'] + ':' + digest)}\n\n"
+            f"namespace Contract\n{access}{contract}end Contract\n\n{solution}\n"
+            "-- Expose the authored helpers to the policy proofs, not to Runtime.\n"
+            "abbrev eligible := readyToBuild\nabbrev attemptParameters := parameters\n"
+            "abbrev startupGuard := guardedInputs\nabbrev pendingPlan := pending\n"
+            "abbrev finalPlan := publish\nabbrev settlePlan := settle\n\nend ActiveEP25\n")
+
+
 def compile_sources(lean):
     rules = rule_libraries(lean, trait_sources(), policy_sources())
     import_manifests = main_import_manifest_sources()
@@ -520,10 +555,13 @@ def compile_sources(lean):
                 "DatabaseSolutionFixtures", "DatabaseSolutionReadWriteChecks", "DatabaseSolutionChecks", "DatabaseConnectionChecks",
                 "DatabaseSolutionSignature")},
             MANIFEST: (ROOT / f"{MANIFEST}.lean").read_text(),
+            "FormalActivationInputs": (ROOT.parent / "programmatic-spec/FormalActivationInputs.lean").read_text(),
+            "DraftC213StartupConfig": (ROOT.parent / "programmatic-endpoints/DraftC213StartupConfig.lean").read_text(),
+            SOLUTION: active_ep25_source(),
             **{name: (ROOT / f"{name}.lean").read_text() for name in CONSUMERS}}
 
 
-READS = '  db.ro := ["atom_processor.mrt_atoms"]\n'
+READS = '  db.ro := ["atom_processor.mrt_atoms", "atom_processor.ops_parse_atom_issues"]\n'
 MUTATIONS = [
     ("reply_for_another_invocation", "BehaviorTraits/reply_correlation",
      'expected != "" && reply.invocation_id == expected',
@@ -541,7 +579,7 @@ MUTATIONS = [
     ("solution_name_disagrees_with_call", CONTRACT,
      '  input := .call "build_model"\n', '  input := .call "rebuild_model"\n',
      CHECKS, "must match Contract Endpoint"),
-    ("solution_import_without_contract_permission", SOLUTION,
+    ("solution_import_without_contract_permission", MODEL_POLICY,
      "  [.db_adapter .ro, .db_adapter .rw]\n", "  [.file_adapter .ro]\n",
      CHECKS, "solution_imports_respect_contract"),
     ("typed_error_drops_trace", "BehaviorTraits/typed_errors",
@@ -557,27 +595,30 @@ MUTATIONS = [
      ".from_access (.db .rw)", ".from_access (.db .ro)", CONTRACT, "WriteMode.ro"),
     ("omitted_contract_side_effect", CONTRACT,
      ".from_access (.db .rw)", ".none", "ModelEngineChecks", "contract_effects_match_execution"),
-    ("undeclared_read", SOLUTION,
-     '[.db "atom_processor.mrt_atoms" .ro]', '[.db "atom_processor.mrt_atoms" .ro, .db "canon.mrt_project" .ro]',
+    ("undeclared_read", MODEL_POLICY,
+     '[.db "atom_processor.mrt_atoms" .ro, .db "atom_processor.ops_parse_atom_issues" .ro]',
+     '[.db "atom_processor.mrt_atoms" .ro, .db "atom_processor.ops_parse_atom_issues" .ro, .db "canon.mrt_project" .ro]',
      CHECKS, "solution_respects_db_scope"),
-    ("read_outside_scope", CONTRACT, READS, '',
+    ("read_outside_scope", CONTRACT, READS, '  db.ro := ["atom_processor.ops_parse_atom_issues"]\n',
      CHECKS, "solution_respects_db_scope"),
     ("wrong_read_mode", MANIFEST, "access := Contract.access.database_reads",
      'access := [.db "atom_processor.mrt_atoms" .rw]',
      CHECKS, "solution_respects_db_scope"),
     ("unadmitted_applied_hash_write", CONTRACT,
-     '    "canon.ops_canon_applied",\n', '', CHECKS, "solution_respects_contract_effects"),
-    ("unadmitted_compile_issue_write", CONTRACT,
-     ',\n    "canon.ops_canon_compile_issues"', '', CHECKS, "recorder_respects_contract"),
-    ("undeclared_record_effect", "ModelCompilerRecords",
-     '.db "canon.ops_canon_compile_issues" .rw]', '.db "canon.ops_canon_compile_issues" .rw, .db "canon.mrt_project" .rw]',
-     CHECKS, "recorder_respects_contract"),
-    ("undeclared_effect", SOLUTION,
-     ".finish publication_effects", '.finish (publication_effects ++ [.db "canon.mrt_project" .rw])',
+     '    "canon.ops_model_applied",\n', '', CHECKS, "solution_respects_contract_effects"),
+    ("unadmitted_pending_write", CONTRACT,
+     ',\n    "canon.ops_model_attempts"', '', CHECKS, "pending_respects_contract"),
+    ("undeclared_record_effect", MODEL_POLICY,
+     'def pending_effects : List Access := [.db "canon.ops_model_attempts" .rw]',
+     'def pending_effects : List Access := [.db "canon.ops_model_attempts" .rw, .db "canon.ops_canon_compile_issues" .rw]',
+     CHECKS, "pending_respects_contract"),
+    ("undeclared_effect", MODEL_POLICY,
+     '[.db "canon.ops_model_applied" .rw, .db "canon.ops_model_attempts" .rw]',
+     '[.db "canon.ops_model_applied" .rw, .db "canon.ops_model_attempts" .rw, .db "canon.mrt_project" .rw]',
      CHECKS, "solution_respects_contract_effects"),
     ("incompatible_endpoint_output", SOLUTION,
-     "(active : ActiveInputs basis) : BuildStep ValidatedCandidate",
-     "(active : ActiveInputs basis) : BuildStep (ActiveInputs basis)", SOLUTION, "Application type mismatch"),
+     "Except (CallError ModelCompiler.BuildFailure) ConfirmedModelPublication := do",
+     "Except (CallError ModelCompiler.BuildFailure) CompiledStartupModel := do", SOLUTION, "EP25 output mismatch"),
     ("wrong_invalid_input_status", ERROR_POLICY,
      '| .invalid_input => (400, "invalid_input")', '| .invalid_input => (500, "invalid_input")',
      ERROR_POLICY, "CallError.invalid_input_http"),
@@ -587,23 +628,21 @@ MUTATIONS = [
     ("failed_with_zero_errors", "BehaviorTraits/derive_status_from_errors", "if report.errors.isEmpty then .done else .failed",
      "if report.errors.isEmpty then .failed else .done", "BehaviorTraits/derive_status_from_errors", "Report.failed_iff_errors"),
     ("skip_compilation", SOLUTION,
-     "compile_model basis active fun candidate =>\n"
-     "        commit_model_templates_and_applied_hashes attempt_id basis candidate",
-     "let _retained_inputs := active\n"
-     "      .finish []",
+     "  let candidate ← compile p\n",
+     '  let _compiler := compile\n  let candidate : CompiledStartupModel := ⟨p.startup.model, [⟨"uncompiled", []⟩]⟩\n',
      CHECKS, "solution_success_is_real"),
     ("done_without_commit", SOLUTION,
-     ".call (.publish attempt_id basis candidate) fun _ =>\n"
-     "    .finish publication_effects",
-     "let _retained_inputs := (attempt_id, basis, candidate)\n"
-     "  .finish []",
+     "let commit ← settle final (submit final) trace",
+     'let commit : CommitReceipt := ⟨p.writer, final.transaction_id, "unconfirmed"⟩',
      CHECKS, "solution_success_is_real"),
-    ("reply_without_recording", SOLUTION,
-     "complete := fun outcome persist =>\n"
-     "    let recorded := record_build_outcome attempt_id outcome persist\n"
-     "    reply recorded",
-     "complete := fun outcome _ => reply outcome",
-     "ModelEngineChecks", "solution_records_before_reply"),
+    ("compile_before_pending_receipt", SOLUTION,
+     "  let _ ← settle first (submit first) trace\n  let candidate ← compile p\n",
+     "  let candidate ← compile p\n  let _ ← settle first (submit first) trace\n",
+     CHECKS, "solution_success_is_real"),
+    ("settlement_omits_result_digests", SOLUTION,
+     '"result_model_sha256=?,result_artifact_sha256=?" ++ condition',
+     '"input_basis=?::JSON,status=?" ++ condition',
+     "ModelEngineChecks", "solution_requires_startup_results"),
     ("false_idempotency", IDEMPOTENCY, "apply_request := fun _ input => input",
      "apply_request := fun state input => state + input", IDEMPOTENCY, "repeat_preserves_state"),
     ("bare_endpoint_wrong_reply", IDEMPOTENCY, "output := Report Empty String", "output := Nat",
@@ -612,14 +651,14 @@ MUTATIONS = [
      "| .error errors => (⟨⟨errors.to_list, warnings⟩, effects⟩, evidence)",
      "| .error _ => (⟨⟨[], warnings⟩, effects⟩, evidence)",
      "BehaviorTraits/deliver_every_failure_to_the_caller", "Graph.error_is_returned"),
-    ("elapsed_operation_deadline", SOLUTION, "[.completion_event, .native_db_abort]",
+    ("elapsed_operation_deadline", MODEL_POLICY, "[.completion_event, .native_db_abort]",
      "[.completion_event, .elapsed_operation_deadline]", "PilotGuarantees", "respects_operation_mechanisms"),
-    ("custom_application_rollback", SOLUTION, "[.completion_event, .native_db_abort]",
+    ("custom_application_rollback", MODEL_POLICY, "[.completion_event, .native_db_abort]",
      "[.completion_event, .application_compensation]", "PilotGuarantees", "respects_operation_mechanisms"),
-    ("compare_previous_publication", SOLUTION, "[.completion_event, .native_db_abort]",
+    ("compare_previous_publication", MODEL_POLICY, "[.completion_event, .native_db_abort]",
      "[.completion_event, .native_db_abort, .compare_previous_publication]",
      "PilotGuarantees", "respects_operation_mechanisms"),
-    ("compare_current_state", SOLUTION, "[.completion_event, .native_db_abort]",
+    ("compare_current_state", MODEL_POLICY, "[.completion_event, .native_db_abort]",
      "[.completion_event, .native_db_abort, .compare_current_state]",
      "PilotGuarantees", "respects_operation_mechanisms"),
 ]
@@ -654,8 +693,8 @@ def matches_obligation(directory, module, target, log):
         return re.search(r": error(?:\([^)]*\))?:.*missing.*typed_errors", log, re.I) is not None
     if target == "WriteMode.ro":
         return re.search(r": error(?:\([^)]*\))?:", log) is not None and target in log
-    if target == "Application type mismatch":
-        return target in log and "ValidatedCandidate" in log
+    if target == "EP25 output mismatch":
+        return "Application type mismatch" in log and "CompiledStartupModel" in log
     if target == "Missing cases":
         return target in log and "[]" in log
     if target == "repeat_preserves_state":
@@ -665,19 +704,15 @@ def matches_obligation(directory, module, target, log):
     if target == "requires a definition marked @[endpoint]":
         return target in log and "Contract Endpoint read" in log
     if target == "must match Contract Endpoint":
-        return target in log and "Solution.build_model" in log
+        return target in log and "ActiveEP25.build_model" in log
 
     lines = (directory / f"{module}.lean").read_text().splitlines()
-    if target == "respects_operation_mechanisms":
-        first = next(i for i, line in enumerate(lines, 1) if line.lstrip().startswith(f"{target} :="))
-        last = next(i for i, line in enumerate(lines, 1) if line.lstrip().startswith("has_confirmed_effects :="))
-    else:
-        names = (f"theorem {target}", f"theorem {target.split('.')[-1]}")
-        first = next(i for i, line in enumerate(lines, 1)
-                     if any(line == name or line.startswith(name + " ") for name in names))
-        declarations = ("private ", "theorem ", "structure ", "def ")
-        last = next((i for i, line in enumerate(lines, 1)
-                     if i > first and line.startswith(declarations)), len(lines) + 1)
+    names = (f"theorem {target}", f"theorem {target.split('.')[-1]}")
+    first = next(i for i, line in enumerate(lines, 1)
+                 if any(line == name or line.startswith(name + " ") for name in names))
+    declarations = ("private ", "theorem ", "structure ", "def ", "#guard", "#eval")
+    last = next((i for i, line in enumerate(lines, 1)
+                 if i > first and line.startswith(declarations)), len(lines) + 1)
     diagnostics = re.findall(rf"{Path(module).name}\.lean:(\d+):\d+: error", log)
     return any(first <= int(line) < last for line in diagnostics)
 

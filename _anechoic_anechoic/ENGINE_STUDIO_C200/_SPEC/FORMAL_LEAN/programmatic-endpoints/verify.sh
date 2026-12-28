@@ -814,7 +814,10 @@ set -- "$@" "$contract_modules/ModelEngineContract.lean" \
     "$root/../policy-library/SolutionEntryChecks.lean" \
     "$root/../policy-library/ModelCompilerSolution.lean" "$root/../policy-library/ModelCompilerRecords.lean" \
     "$root/../policy-library/SpecConsistency.lean" "$root/../policy-library/PilotGuarantees.lean" \
-    "$root/../policy-library/ModelEngineFixtures.lean" "$root/../policy-library/ModelEngineChecks.lean"
+    "$root/../policy-library/ModelEngineFixtures.lean" "$root/../policy-library/ModelEngineChecks.lean" \
+    "$contract_modules/ActiveEP25.lean" "$root/../policy-library/ActiveModelPolicy.lean" \
+    "$root/../policy-library/ActiveModelFixtures.lean" "$root/../policy-library/ActiveModelSettlementFixtures.lean" \
+    "$root/../policy-library/ActiveModelRefusalChecks.lean"
 verified 'PASS C213 and C218 Component Contracts and Endpoint Drafts'
 
 for module in Stage1ToolFrontier Stage1BackendSolution Stage1BackendEndpoints \

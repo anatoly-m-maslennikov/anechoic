@@ -2,6 +2,8 @@ import ModelCompilerRecords
 import SolutionImports
 import BehaviorTraits.deliver_every_failure_to_the_caller
 
+-- Compatibility model for the legacy Canon handoff; the policy verifier
+-- checks Active startup EP25 separately using the authored ActiveEP25 module.
 namespace ModelCompiler
 
 open FormalSpec

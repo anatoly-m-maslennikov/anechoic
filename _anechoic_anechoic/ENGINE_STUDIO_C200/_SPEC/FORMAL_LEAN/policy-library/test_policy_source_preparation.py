@@ -1,5 +1,6 @@
 """Check that source-only and typed verification share the baseline artifacts."""
 
+import json
 import re
 import sys
 import unittest
@@ -57,6 +58,23 @@ class PolicySourcePreparation(unittest.TestCase):
                 "marked_endpoint_paths.txt": b"marked\n",
                 "runs/baseline/Policies/sample.lean": b"import Lean\n",
             })
+
+    def test_ep25_uses_the_exact_registered_active_solution(self):
+        entry, = (row for row in json.loads(verify.REGISTRATION.read_text())["entries"]
+                  if row["owner_id"] == "C213" and row["name"] == "build_model")
+        atom = verify.STUDIO.parents[1] / entry["path"]
+        path, atom_id, version, digest = verify.active_carrier_provenance(atom, verify.STUDIO)
+        emitted = verify.active_ep25_source()
+        for section in ("Access", "Contract", "Solution"):
+            self.assertEqual(emitted.count(verify.lean_section(atom, f"Formal {section}")), 1)
+        self.assertIn(f"{path}#{atom_id}@{version}:{digest}", emitted)
+        self.assertNotIn("import project.anechoic_structure", emitted)
+        with TemporaryDirectory() as directory:
+            registration = Path(directory) / "registration.json"
+            registration.write_text(json.dumps({"entries": [{**entry, "ref": f"{atom_id}@1"}]}))
+            with (patch.object(verify, "REGISTRATION", registration),
+                  self.assertRaisesRegex(ValueError, "expected registered Active EP25")):
+                verify.active_ep25_source()
 
     def _main(self, destination, *flags):
         with patch.object(sys, "argv", ["verify.py", "lean", "--report-dir", str(destination), *flags]):

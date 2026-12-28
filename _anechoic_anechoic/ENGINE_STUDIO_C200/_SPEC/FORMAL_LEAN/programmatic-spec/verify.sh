@@ -75,7 +75,8 @@ for module in $modules $checks StatementLimit; do
     source=$(printf '%s' "$module" | tr . /)
     set -- "$@" "$source.lean"
 done
-for module in ModelCompilerManifest ModelCompilerSolution ModelCompilerRecords SpecConsistency PilotGuarantees ModelEngineChecks; do
+for module in ModelCompilerManifest ModelCompilerSolution ModelCompilerRecords SpecConsistency PilotGuarantees ModelEngineChecks \
+    ActiveModelPolicy ActiveModelFixtures ActiveModelSettlementFixtures ActiveModelRefusalChecks; do
     set -- "$@" "../policy-library/$module.lean"
 done
 "$lean" --run StatementLimit.lean "$@"
