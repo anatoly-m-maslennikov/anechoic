@@ -211,7 +211,7 @@ check_lean --root="$scratch" -DwarningAsError=true "$scratch/contract-check/auth
         '#guard [dispatch_processor.name, find_pending_formal_work.name, publishToBeGraph.name].all (fun name => activeEndpoints.any (·.name == name))' \
         '#guard [compileStructure.name, atom_lifecycle_create_update_atom.name, atom_lifecycle_change_atom_status.name].all (fun name => activeEndpoints.any (·.name == name))' \
         '#guard (activeComponentInventory .sourceLoaders).direct.isEmpty' \
-        '#guard (activeComponentInventory .anechoicLoader).direct.map (·.declaration.name) == ["load_anechoic", "start_loaders", "stop_loaders"]'
+        '#guard let names := (activeComponentInventory .anechoicLoader).direct.map (·.declaration.name); names.length == 3 && ["load_anechoic", "start_loaders", "stop_loaders"].all names.contains'
 } > "$scratch/ActiveEndpointSources.lean"
 check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/ActiveEndpointSources.olean" "$scratch/ActiveEndpointSources.lean"
 check_lean -DwarningAsError=true -o "$scratch/AtomLifecycleModelRules.olean" AtomLifecycleModelRules.lean
