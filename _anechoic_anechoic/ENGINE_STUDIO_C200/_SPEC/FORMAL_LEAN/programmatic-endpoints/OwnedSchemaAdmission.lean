@@ -6,7 +6,7 @@ import CanonOwnedTables
     the caller-controlled declaration payload; this module does not issue SQL. -/
 namespace Anechoic.SchemaInstallation.Owned
 
-open Anechoic.Programmatic.Endpoint (DataObject SchemaOwner stageOneStartupCatalog)
+open Anechoic.Programmatic.Endpoint (DataObject SchemaOwner stageOneStartupCatalog startupReprojectionObject)
 open Anechoic.Programmatic.Endpoint.CanonOwnedTables (builders)
 
 /-- Exact component IDs; no shared Schema Setup owner or aliases. -/
@@ -20,7 +20,7 @@ def ownerForComponent : String → Option SchemaOwner
     each component's fixed tables. Canon's other shared records are excluded. -/
 def fixedNames : String → List String
   | "C211" => ["stg_atoms", "stg_ops_ingestion_issues_atoms", "stg_ops_load_attempts"]
-  | "C217" => ["int_parsed_atoms", "int_parsed_atom_relations", "ops_parse_atom_issues"]
+  | "C217" => ["int_parsed_atoms", "int_parsed_atom_relations", "ops_parse_atom_issues", startupReprojectionObject.name]
   | "C213" => ["mrt_model", "mrt_resolved_templates"]
   | _ => []
 

@@ -8,6 +8,10 @@ def verify_committed_basis(basis, document, models, templates):
         or models[0]["model"] != document
     ):
         raise ValueError("Committed Model does not match the paired validator")
+    verify_resolved_templates(basis, document, templates)
+
+
+def verify_resolved_templates(basis, document, templates):
     catalog = document["templates"]
     expected = {row["id"]: row for row in catalog}
     actual = {row["id"]: row["template"] for row in templates}

@@ -99,7 +99,9 @@ def run(settings, state, package, host, port):
             startup.prepare_projects, run_dir=state, resident_staging=True
         ),
         launch_residents=partial(
-            atomic_resident_projects, address=state / "c211.sock"
+            atomic_resident_projects,
+            address=state / "c211.sock",
+            shutdown=stopping,
         ),
         launch_services=start_services,
         mcp_host=host,

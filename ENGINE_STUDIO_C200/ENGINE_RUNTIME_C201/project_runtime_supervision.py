@@ -6,7 +6,6 @@ from secrets import token_urlsafe
 from typing import Protocol, TypeVar
 from uuid import uuid4
 
-from ._loader_replies import LoaderStart
 from .project_discovery import ProjectSelection, discover_enabled_projects
 
 
@@ -41,7 +40,7 @@ class ProjectRuntime(AdmittedProject, Protocol):
     @property
     def readiness(self) -> object: ...
 
-    def start(self) -> LoaderStart: ...
+    def start(self) -> object: ...
 
     def bind_lifecycle(self) -> object: ...
 
@@ -100,7 +99,7 @@ def supervise_enabled_projects(
     mcp_host="127.0.0.1",
     mcp_port=0,
 ):
-    """Start each admitted Project to Ready, then launch shared services once."""
+    """Launch shared services only after all Projects are Ready, not just staged."""
     from .startup_diagnostics import startup_step
 
     run_id = uuid4().hex
@@ -128,13 +127,11 @@ def supervise_enabled_projects(
                 project_prefix=selected.prefix,
                 project_ordinal=ordinal,
             ):
-                started = owner.start()
-                if started.stage is None or owner.readiness is None:
-                    code = (started.error or {}).get(
-                        "code", "foreground_not_ready"
-                    )
+                owner.start()
+                if owner.readiness is None:
                     raise RuntimeError(
-                        f"Enabled Project startup did not confirm readiness: {code}"
+                        "Enabled Project startup did not confirm readiness: "
+                        "startup_owner_evidence_missing"
                     )
                 tools[owner.admission.scope.instance_id] = (
                     owner.bind_lifecycle()

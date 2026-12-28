@@ -131,7 +131,10 @@ def test_failed_first_stage_retains_only_exact_registration_and_effect(
     assert outcome.registration_settlement == (
         "confirmed" if matched else "unknown"
     )
-    assert outcome.error == failure and outcome.stage is None
+    assert outcome.error == (
+        failure if matched else {"code": "start_outcome_unknown"}
+    )
+    assert outcome.stage is None
     assert outcome.confirmed_effects == ((marker,) if matched else ())
     assert len(calls) == 1
 

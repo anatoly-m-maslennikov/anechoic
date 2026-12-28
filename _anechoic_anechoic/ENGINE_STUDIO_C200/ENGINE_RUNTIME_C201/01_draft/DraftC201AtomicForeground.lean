@@ -1,4 +1,4 @@
-import SourceLoaderWire
+import LoaderWire
 
 namespace Anechoic.Programmatic.AtomicForegroundReview
 

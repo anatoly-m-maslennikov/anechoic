@@ -36,7 +36,7 @@ def record_fresh_startup_basis (installed : InstalledFramework) (project : Confi
   let boot := project.boot
   let model_setup ← setups.find? (·.owner == "C213")
   let basis ← basis_reply.result.toOption
-  if !project.loader_inputs_valid || !validBoot installed boot || state.stage != .databaseOpen || state.config != some boot || !connections.matches project state database ||
+  if !project.loader_request.valid || !validBoot installed boot || state.stage != .databaseOpen || state.config != some boot || !connections.matches project state database ||
     setups.map (·.owner) != ["C211", "C217", "C213"] ||
     (setups.map (·.issued_writer.connection_id)).eraseDups.length != setups.length ||
     !setups.all (fun entry => entry.settled.request.schema.schema_version == installed.schemaVersion &&

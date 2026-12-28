@@ -77,7 +77,8 @@ def plan := planFor .startup
 def prepare := prepareFor .startup
 
 def solution_type (contract : Api.IpcContract access) : Type :=
-  ProjectDatabase → TrustedCaller → InstalledCatalog → (TransactionRequest → DatabaseReply CommitReceipt) → String →
+  CatalogMode → ProjectDatabase → TrustedCaller → InstalledCatalog →
+    (TransactionRequest → DatabaseReply CommitReceipt) → String →
     contract.input.parameters → contract.output
 
 end Anechoic.SchemaInstallation.Owned

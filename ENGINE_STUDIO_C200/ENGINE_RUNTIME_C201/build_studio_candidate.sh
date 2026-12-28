@@ -2,7 +2,7 @@
 # Run from the repo root. Static and the host effect gate precede image build.
 set -eu
 unset ANECHOIC_STUDIO_INCLUDE_DRAFTS ANECHOIC_STUDIO_READY_REVIEW
-unset ANECHOIC_DB_SETTLEMENT_CASES ANECHOIC_C211_LOAD_CASES
+unset ANECHOIC_DB_SETTLEMENT_CASES ANECHOIC_C211_LOAD_CASES ANECHOIC_C211_ATOMIC_CASES
 unset ANECHOIC_STAGE1_EFFECT_CASES ANECHOIC_STUDIO_STATEMENT_EVIDENCE
 unset STAGE_ONE_SQL_RECEIPT STAGE_ONE_SQL_PROJECTION_RECEIPT
 [ "$#" -eq 4 ] || { echo 'Usage: sh build_studio_candidate.sh HOST_PACKAGE LINUX_LEAN IMAGE EVIDENCE_DIRECTORY' >&2; exit 2; }
@@ -202,17 +202,18 @@ fi
 formal_endpoints="$PWD/_anechoic_anechoic/$runtime/_SPEC/FORMAL_LEAN/programmatic-endpoints"
 verify_source_tree
 effect_cases="$evidence/stage1-effect-cases.json"
+atomic_cases="$evidence/c211-atomic-load-cases.json"
 spec_started=$(monotonic_ms)
 PATH="$(dirname "$engine_python"):$PATH" \
     PYTHONPATH="$PWD:$PWD/$studio:$PWD/$runtime/PROCESSORS_C204" \
-    ANECHOIC_STAGE1_EFFECT_CASES="$effect_cases" \
+    ANECHOIC_STAGE1_EFFECT_CASES="$effect_cases" ANECHOIC_C211_ATOMIC_CASES="$atomic_cases" \
     ANECHOIC_STUDIO_STATEMENT_EVIDENCE="$evidence" \
     sh "$formal_endpoints/verify.sh" "$host_package/lean/bin/lean" "" \
     "$host_package/model-package" > "$evidence/release-spec.log" 2>&1 || rc=$?
 printf '%s\n' "$rc" > "$evidence/release-spec.exit"
 record_elapsed release-spec "$spec_started"
-if [ "$rc" -ne 0 ] || [ ! -s "$effect_cases" ]; then
-    printf '%s\n' "Studio release Spec did not produce passing effect cases; see $evidence/release-spec.log" >&2
+if [ "$rc" -ne 0 ] || [ ! -s "$effect_cases" ] || [ ! -s "$atomic_cases" ]; then
+    printf '%s\n' "Studio release Spec did not produce passing MCP and EP23 effect cases; see $evidence/release-spec.log" >&2
     [ "$rc" -eq 0 ] || exit "$rc"
     exit 2
 fi
@@ -252,6 +253,17 @@ PY
 printf '%s\n' "$rc" > "$evidence/case-source-bindings.exit"
 if [ "$rc" -ne 0 ]; then
     echo "Studio case source binding failed; see $evidence/case-source-bindings.log" >&2
+    exit "$rc"
+fi
+loader="$runtime/SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211"
+atomic_started=$(monotonic_ms)
+PYTHONPATH="$PWD:$PWD/$runtime/PROCESSORS_C204" \
+    "$engine_python" -B "$loader/ANECHOIC_LOADER_C211__tests/c211_atomic_generated.py" "$atomic_cases" \
+    > "$evidence/c211-atomic-parity.log" 2>&1 || rc=$?
+printf '%s\n' "$rc" > "$evidence/c211-atomic-parity.exit"
+record_elapsed c211-atomic-parity "$atomic_started"
+if [ "$rc" -ne 0 ]; then
+    echo "Studio Active EP23 parity failed; see $evidence/c211-atomic-parity.log" >&2
     exit "$rc"
 fi
 host_started=$(monotonic_ms)

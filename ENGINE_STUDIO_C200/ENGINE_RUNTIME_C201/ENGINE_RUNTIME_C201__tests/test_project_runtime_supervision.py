@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from pydantic import BaseModel
 
-from .._loader_replies import LoaderStart
+from .._startup_marker import ForegroundSelection, ObservedForeground
 from ..project_discovery import ProjectSelection
 from ..project_runtime_supervision import (
     ProjectRuntime,
@@ -47,8 +47,20 @@ class FakeProject:
 
     def start(self):
         self._events.append(("start", self.instance))
-        return LoaderStart(
-            {}, {} if self.readiness is not None else None, None
+        return ObservedForeground(
+            ForegroundSelection(
+                "project",
+                "runtime",
+                self.instance,
+                "db",
+                "storage",
+                "server",
+                "startup",
+                "attempt",
+                "generation",
+                "model",
+                "artifact",
+            )
         )
 
     def bind_lifecycle(self):
@@ -155,7 +167,7 @@ class ProjectRuntimeSupervisionTests(TestCase):
             ],
         )
 
-    def test_refused_ready_settlement_never_launches_shared_services(self):
+    def test_foreground_without_ready_never_launches_shared_services(self):
         events = []
         selection = selected("one")
         owner = FakeProject(selection, "instance-1", events, ready=False)
@@ -166,7 +178,9 @@ class ProjectRuntimeSupervisionTests(TestCase):
                 "project_runtime_supervision.discover_enabled_projects",
                 return_value=(selection,),
             ),
-            self.assertRaisesRegex(RuntimeError, "did not confirm readiness"),
+            self.assertRaisesRegex(
+                RuntimeError, "startup_owner_evidence_missing"
+            ),
             supervise_enabled_projects(
                 object(),
                 prepare_projects=lambda _selections: (

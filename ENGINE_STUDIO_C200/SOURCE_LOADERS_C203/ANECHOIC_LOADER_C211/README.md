@@ -65,14 +65,22 @@ resident registration uses this watcher for EP38/39 and subsequent edits.
   and disposable Project directories. It covers exact watch removal, raw-path
   routing, ambiguity, and moves without assuming native event completeness.
 - `C211DatabaseAlignmentChecks.lean` checks spec-to-spec admission and receipt
-  settlement. `verify.sh` also generates 28 deterministic cases with
-  `C211LoadCases.lean` and runs `ANECHOIC_LOADER_C211__tests/c211_generated.py`. That executes the
+  settlement. As a staging-only regression for `AN-S-5352@3`, `verify.sh`
+  generates 28 deterministic cases with `C211LoadCases.lean` and runs
+  `ANECHOIC_LOADER_C211__tests/c211_generated.py`. That executes the
   bound Python endpoint against Lean's admission and capture verdicts and exact
   ordered staging SQL/parameters (ignoring non-semantic JSON ordering). The
   test also checks refused calls never capture/write and injected uncertainty
   never causes a retry or a failed marker. Three cases derive verdicts from the
   compiled C213 Decision Model: valid, zero revision, and missing ID. All three
   must stage as parsed carriers without format issues. Source binding is a separate AST check.
+- The release verifier exports Active `AN-S-5352@5` atomic vectors with
+  `ANECHOIC_C211_ATOMIC_CASES`. Before building, the release wrapper runs
+  `ANECHOIC_LOADER_C211__tests/c211_atomic_generated.py` on that export. It checks
+  the Active source digest, ordered C209 statements and parameters, coverage
+  result position, and confirmed effects for foreground, continuous, and
+  invalid capture. This uses recording ports; it does not execute SQL or
+  replace native process verification.
 - `ANECHOIC_LOADER_C211__tests/c211_validation_controls.py`, run by `verify.sh`, checks deliberate
   violations in temporary copies. Controls cover the pin, typed reply, watcher
   and original-component scope, bound DB endpoint, declared SQL, uncertainty,

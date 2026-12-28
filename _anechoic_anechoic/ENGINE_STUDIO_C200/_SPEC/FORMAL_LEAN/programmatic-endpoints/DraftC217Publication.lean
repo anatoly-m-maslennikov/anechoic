@@ -1,5 +1,5 @@
 import DraftC217StageSelection
-import C217
+import AtomProjectionScoped
 
 namespace Anechoic.AtomPublication.SeparateProcess
 

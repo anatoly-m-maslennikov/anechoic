@@ -1,4 +1,4 @@
-open CanonStageFixtures
+open CanonStageFixtures FormalSpecBuilder
 
 example (binding : IpcBinding) :
     (Contract.publishToBeGraph binding).input.parameters = Unit ∧ (Contract.publishToBeGraph binding).output = BuildReply :=

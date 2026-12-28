@@ -4,22 +4,12 @@ namespace Anechoic.Programmatic.SourceLoaderWire
 
 open FormalSpec
 
-structure StopRequest where
-  folder : String
-  context : RemovalEvidence
-
 structure RetainedRegistration (Watch : Type) where
   project : ProjectBinding
   attempt : String
   watcher : Watch
   settled : Bool
   removalStarted : Bool
-
-def removalInvocationValid (request : RemovalEvidence) : Bool :=
-  let invocation := request.invocation_id
-  !invocation.isEmpty && invocation.trimAscii.toString == invocation &&
-    !invocation.toList.any (fun c => c == '/' || c == '\\' || c == '\x00') &&
-    invocation != request.registered_by
 
 abbrev StopOwnerResult (Watch : Type) := Option (RetainedRegistration Watch) × StopReply
 

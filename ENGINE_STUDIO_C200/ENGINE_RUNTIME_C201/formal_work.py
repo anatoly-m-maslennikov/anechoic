@@ -11,6 +11,12 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     Connection,
 )
 
+from ._startup_marker import (
+    ProjectReadBinding,
+    StartupReader,
+    read_startup_rows,
+)
+
 
 class FormalTrigger(IntEnum):
     MODEL = 0
@@ -53,6 +59,50 @@ PENDING_SQL = r"""WITH routes(section, owner, builder_rank) AS (
 SELECT valid, CASE WHEN valid THEN pending ELSE []::INTEGER[] END AS builder_ranks FROM result"""
 
 
+@dataclass(frozen=True, slots=True)
+class ProjectFormalTrigger:
+    project: str
+    kind: FormalTrigger
+
+
+def _decode_ranks(valid: object, ranks: object) -> tuple[FormalTrigger, ...]:
+    if (
+        valid is not True
+        or not isinstance(ranks, list)
+        or any(type(rank) is not int for rank in ranks)
+    ):
+        raise ValueError("Invalid formal hash snapshot")
+    if ranks != sorted(set(ranks)):
+        raise ValueError("Uncorrelated builder trigger order")
+    return tuple(FormalTrigger(rank) for rank in ranks)
+
+
+def _snapshot_ranks(data: object) -> tuple[FormalTrigger, ...]:
+    if not isinstance(data, dict) or data.get("column_names") != [
+        "valid",
+        "builder_ranks",
+    ]:
+        raise ValueError("Unexpected formal hash snapshot columns")
+    rows = data.get("rows")
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise ValueError("Expected one formal hash snapshot row")
+    row = rows[0]
+    if not isinstance(row, list) or len(row) != 2:
+        raise ValueError("Incomplete formal hash snapshot row")
+    return _decode_ranks(*row)
+
+
+def read_pending_formal_work(
+    reader: StartupReader, admitted: ProjectReadBinding, invocation: str
+) -> tuple[ProjectFormalTrigger, ...]:
+    """Read one EP15 snapshot; the caller owns scheduling and the Ready gate."""
+    data = read_startup_rows(reader, invocation, admitted, PENDING_SQL, [])
+    return tuple(
+        ProjectFormalTrigger(admitted.project, kind)
+        for kind in _snapshot_ranks(data)
+    )
+
+
 @dataclass(
     frozen=True,
     config=ConfigDict(
@@ -88,12 +138,4 @@ class FormalWorkReader:
             self.handle, invocation, PENDING_SQL, context=self.grant
         )
         ((valid, ranks),) = reply["data"]["rows"]
-        if (
-            valid is not True
-            or not isinstance(ranks, list)
-            or any(type(rank) is not int for rank in ranks)
-        ):
-            raise ValueError("Invalid formal hash snapshot")
-        if ranks != sorted(set(ranks)):
-            raise ValueError("Uncorrelated builder trigger order")
-        return tuple(FormalTrigger(rank) for rank in ranks)
+        return _decode_ranks(valid, ranks)

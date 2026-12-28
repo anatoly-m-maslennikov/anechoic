@@ -9,6 +9,8 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     Connection,
 )
 
+type StartupReader = tuple[C209Adapter, Connection, AdmissionContext]
+
 _SCOPE = ("project", "runtime", "instance_id", "database", "storage_id")
 READ_FOREGROUND = (
     "SELECT status, attempt_id, generation, startup_id, project_id, runtime_id, instance_id, "
@@ -23,13 +25,19 @@ _COLUMNS = (
 @dataclass(
     frozen=True, slots=True, config=ConfigDict(strict=True, extra="forbid")
 )
-class ForegroundSelection:
+class ProjectReadBinding:
     project: str
     runtime: str
     instance_id: str
     database: str
     storage_id: str
     server_instance: str
+
+
+@dataclass(
+    frozen=True, slots=True, config=ConfigDict(strict=True, extra="forbid")
+)
+class ForegroundSelection(ProjectReadBinding):
     startup_id: str
     attempt_id: str
     generation: str
@@ -52,6 +60,17 @@ class ForegroundSelection:
             self.artifact_sha256,
             f"{self.attempt_id}/stage",
         ]
+
+
+@dataclass(frozen=True, slots=True)
+class ObservedForeground:
+    """The exact committed initial foreground, not the final Ready basis."""
+
+    selection: ForegroundSelection
+
+    @property
+    def transaction_id(self) -> str:
+        return f"{self.selection.attempt_id}/stage"
 
 
 def _foreground_row(data) -> list | None:
@@ -96,13 +115,34 @@ def read_foreground(
     expected: ForegroundSelection,
 ) -> bool:
     """One correlated RO read. True proves foreground completion, not Ready."""
+    data = read_startup_rows(
+        (adapter, handle, context),
+        invocation,
+        expected,
+        READ_FOREGROUND,
+        [expected.attempt_id],
+    )
+    return decode_foreground(data, expected)
+
+
+def read_startup_rows(
+    reader: StartupReader,
+    invocation: str,
+    expected: ProjectReadBinding,
+    sql: str,
+    pins: list[str],
+) -> object:
+    """Use the existing admitted C201 startup port; never open a connection here."""
+    adapter, handle, context = reader
     if (
-        handle.original_component != "C201"
+        handle.mode != "RO"
+        or handle.original_component != "C201"
         or context.original_component != "C201"
         or context.operation != "read_sql"
         or adapter._server_instance != expected.server_instance
         or any(
-            getattr(handle, field) != getattr(expected, field)
+            getattr(bound, field) != getattr(expected, field)
+            for bound in (handle, context)
             for field in _SCOPE
         )
     ):
@@ -112,8 +152,8 @@ def read_foreground(
     reply = adapter.read_sql(
         handle,
         invocation,
-        READ_FOREGROUND,
-        [expected.attempt_id],
+        sql,
+        pins,
         context=context,
     )
-    return decode_foreground(reply["data"], expected)
+    return reply["data"]

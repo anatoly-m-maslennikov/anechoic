@@ -85,14 +85,20 @@ def prepare_project_declarations(
     canonical_model: Path,
     canonical_package: Path,
     declarations: tuple[AdmittedProjectDeclaration, ...],
+    *,
+    pinned_lean_version: str | None = None,
 ) -> PreparedProjectDeclarations:
-    """Materialize the exact compiler request before any Lean elaboration."""
+    """Materialize the request; startup can use the already verified Lean pin."""
     lean, canonical_package = (
         lean.resolve(strict=True),
         canonical_package.resolve(strict=True),
     )
     canonical_model = canonical_model.resolve(strict=True)
-    version = subprocess.check_output([lean, "--version"], text=True).strip()
+    version = (
+        subprocess.check_output([lean, "--version"], text=True).strip()
+        if pinned_lean_version is None
+        else pinned_lean_version
+    )
     basis = require_model_build(canonical_model, canonical_package, version)
     modules = {item.module_name for item in declarations}
     if (

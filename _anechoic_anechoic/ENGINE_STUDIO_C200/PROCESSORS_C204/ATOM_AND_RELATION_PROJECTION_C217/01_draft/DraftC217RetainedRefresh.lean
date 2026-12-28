@@ -21,22 +21,27 @@ structure Selection where
   canonicalModel : String
   canonicalArtifact : String
   effectiveModel : String
+  deriving DecidableEq
 
 /-- Pin the existing retained snapshot in the publication transaction. Guard
-    the current effective Model even if the projected layout is unchanged. -/
-def pinRetainedGeneration (selection : Selection) : SqlStatement :=
+    the current effective Model and complete resolved Template rows even if
+    the projected layout is unchanged. `templateRows` is the exact ordered
+    native JSON snapshot already checked against the paired effective package. -/
+def pinRetainedGeneration (selection : Selection) (templateRows : String) : SqlStatement :=
   ⟨"CREATE TEMP TABLE c217_refresh_generation AS " ++
     "SELECT CASE WHEN count(*)=1 AND EXISTS (SELECT 1 FROM canon.mrt_model " ++
     "HAVING count(*)=1 AND min(basis)=? AND min(sha256(model::VARCHAR))=min(basis)) " ++
-    "AND EXISTS (SELECT 1 FROM canon.mrt_resolved_templates WHERE basis=?) " ++
-    "AND NOT EXISTS (SELECT 1 FROM canon.mrt_resolved_templates WHERE basis<>?) AND ?<>? " ++
+    "AND EXISTS (SELECT 1 FROM canon.mrt_resolved_templates t " ++
+    "HAVING count(*)>0 AND count(*)=count(*) FILTER (WHERE basis=?) " ++
+    "AND to_json(list(to_json(t) ORDER BY to_json(t)::VARCHAR))::VARCHAR=?::VARCHAR) AND ?<>? " ++
+    "AND NOT EXISTS (SELECT 1 FROM anechoic_loader.stg_ops_load_attempts WHERE status='started') " ++
     "THEN min(generation_no) ELSE error('C217 startup reprojection basis does not match') END AS number " ++
     "FROM anechoic_loader.stg_ops_load_attempts WHERE status='done' AND retained " ++
     "AND attempt_id=? AND generation=? AND startup_id=? AND project_id=? AND runtime_id=? AND instance_id=? " ++
     "AND database_id=? AND storage_id=? AND server_instance=? AND model_sha256=? AND artifact_sha256=? " ++
-    "AND stage_transaction_id=? AND generation_no=(SELECT max(generation_no) " ++
+    "AND stage_transaction_id=? AND generation_no>0 AND generation_no=(SELECT max(generation_no) " ++
     "FROM anechoic_loader.stg_ops_load_attempts WHERE status='done');",
-    [selection.effectiveModel, selection.effectiveModel, selection.effectiveModel, selection.effectiveModel,
+    [selection.effectiveModel, selection.effectiveModel, templateRows, selection.effectiveModel,
       selection.canonicalModel, selection.attempt, selection.generation, selection.startup, selection.scope.project,
       selection.scope.runtime, selection.scope.instanceId, selection.database, selection.storage, selection.server,
       selection.canonicalModel, selection.canonicalArtifact, selection.attempt ++ "/stage"].map Json.str⟩

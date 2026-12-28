@@ -1,4 +1,4 @@
-import RuntimeEndpoint
+import LoaderWire
 import LocalDatabase
 
 namespace Anechoic.Programmatic.RuntimeProjectAdmission
@@ -19,6 +19,17 @@ structure ConfiguredProject where
 
 def ConfiguredProject.loader_request (project : ConfiguredProject) : StartLoadersRequest :=
   ⟨project.root, project.anechoic_folder, project.project_prefix⟩
+
+def ConfiguredProject.anechoic_path (project : ConfiguredProject) : String :=
+  project.root ++ (if project.root.endsWith "/" then "" else "/") ++ project.anechoic_folder
+
+/-- Local owner observation, not a database row or endpoint parameter. Keep the
+    independently issued binding with the exact registration returned by EP38;
+    its staging result is not needed for explicit removal. -/
+inductive RegistrationState where
+  | not_started
+  | outcome_unknown
+  | confirmed (issued : SourceLoaderWire.StartExpectation) (receipt : SourceLoaderWire.RegistrationReceipt)
 
 structure StartupInputs where
   settings : GlobalProjectSettings

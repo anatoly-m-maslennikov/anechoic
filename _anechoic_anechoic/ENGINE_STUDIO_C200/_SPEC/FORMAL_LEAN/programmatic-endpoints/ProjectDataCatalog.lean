@@ -23,6 +23,8 @@ structure DataObject where
 def DataObject.qualifiedName (object : DataObject) : String :=
   object.owner.schema ++ "." ++ object.name
 
+def startupReprojectionObject : DataObject := ⟨.atomProcessor, "ops_startup_reprojection", false⟩
+
 def dataCatalog : List DataObject :=
   [(SchemaOwner.anechoicLoader, ["stg_atoms", "stg_ops_ingestion_issues_atoms", "stg_ops_load_attempts"]),
    (.implementationLoader, ["stg_realization", "stg_ops_ingestion_issues_realization"]),
@@ -33,13 +35,13 @@ def dataCatalog : List DataObject :=
      "int_realization_import_occurrences", "int_realization_call_sites", "int_realization_call_occurrences",
      "mrt_realization"]),
    (.iwe, ["bookmarks"])].flatMap (fun (owner, names) => names.map fun name => ⟨owner, name, false⟩) ++
-    [⟨.atomProcessor, "mrt_current_hashes", true⟩]
+    [⟨.atomProcessor, "mrt_current_hashes", true⟩, startupReprojectionObject]
 
 def stageOneDataCatalog : List DataObject :=
   dataCatalog.filter fun object =>
     [SchemaOwner.anechoicLoader, .atomProcessor, .canon].contains object.owner
 
-#guard stageOneDataCatalog.length == 17 &&
+#guard stageOneDataCatalog.length == 18 &&
   (stageOneDataCatalog.filter (·.isView)).map DataObject.qualifiedName == ["atom_processor.mrt_current_hashes"]
 
 def atomPublicationCatalog : List DataObject :=
@@ -72,12 +74,13 @@ def settlesAnechoicLoad (prior outcome : AnechoicLoadAttemptStatus) : Bool :=
 def bookmarksFields : List (String × Shape) :=
   [("name", .text), ("sql", .text)]
 
-#guard stageOneStartupCatalog.length == 15 && atomPublicationCatalog.all stageOneDataCatalog.contains &&
+#guard stageOneStartupCatalog.length == 16 && atomPublicationCatalog.all stageOneDataCatalog.contains &&
   acceptsStageOneSchema stageOneStartupCatalog &&
   !acceptsStageOneSchema (stageOneStartupCatalog.drop 1) &&
   !acceptsStageOneSchema stageOneDataCatalog
 
-#guard (dataCatalog.map (·.qualifiedName)).eraseDups.length == 27 &&
+#guard (dataCatalog.map (·.qualifiedName)).eraseDups.length == 28 &&
+  rowWriter "atom_processor.ops_startup_reprojection" == some .atomProcessor &&
   rowWriter "canon.mrt_project" == some .canon &&
   rowWriter "atom_processor.mrt_current_hashes" == none &&
   rowWriter "iwe.bookmarks" == some .iwe

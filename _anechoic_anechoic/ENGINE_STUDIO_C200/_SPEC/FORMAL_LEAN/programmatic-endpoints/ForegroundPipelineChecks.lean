@@ -1,3 +1,8 @@
+import ForegroundPipelineFixtures
+import c201_legacy_bootstrap
+
+/-! Historical two-transaction handoff regression. Active startup is checked
+    separately by C211AtomicLoadCases and RuntimeStartupEvidenceChecks. -/
 open FormalSpec Anechoic.Foreground Anechoic.AnechoicLoad Anechoic.AtomPublication Anechoic.AtomPublication.Scoped
 open Anechoic.LocalDatabase (Connection CommitReceipt TransactionRequest DatabaseReply)
 open Anechoic.Programmatic

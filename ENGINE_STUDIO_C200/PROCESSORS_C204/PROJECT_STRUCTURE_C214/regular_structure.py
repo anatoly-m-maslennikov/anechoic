@@ -230,6 +230,129 @@ class StructureStore:
         self.writer_adapter._execute_batch_context(self.publish)
 
 
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
+class StartupPublication:
+    """The admitted foreground marker and exact final startup projection."""
+
+    project: str
+    runtime: str
+    instance_id: str
+    database: str
+    storage_id: str
+    server_instance: str
+    startup_id: str
+    foreground_attempt: str
+    generation: str
+    canonical_model: str
+    canonical_artifact: str
+    model: str
+    artifact: str
+    projection_job: str | None = None
+
+    @property
+    def pin(self):
+        if self.projection_job is not None:
+            return f"{self.projection_job}/atoms"
+        return f"{self.foreground_attempt}/stage"
+
+    def _verify(self, store, invocation, attempt):
+        changed = self.model != self.canonical_model
+        pins = [value for value in vars(self).values() if value is not None]
+        if (
+            changed != (self.projection_job is not None)
+            or changed != (self.artifact != self.canonical_artifact)
+            or not all(
+                isinstance(value, str) and value.strip(" \t\r\n")
+                for value in (invocation, attempt, *pins)
+            )
+        ):
+            raise ValueError(
+                "Expected exact startup projection and Structure inputs"
+            )
+        if (
+            self.server_instance != store.reader_adapter._server_instance
+            or any(
+                getattr(self, field) != getattr(store.reader, field)
+                for field in (
+                    "project",
+                    "runtime",
+                    "instance_id",
+                    "database",
+                    "storage_id",
+                )
+            )
+        ):
+            raise ValueError(
+                "C214 startup projection does not match its admitted database"
+            )
+
+    def _guard(self):
+        """Lower DraftC214StartupSettlement.guardPublication.
+
+        Both branches require C217's ops_startup_reprojection relation.
+        """
+        if self.projection_job is None:
+            projection = "NOT EXISTS (SELECT 1 FROM atom_processor.ops_startup_reprojection WHERE foreground_attempt_id=?)"
+            bindings = [self.foreground_attempt]
+        else:
+            projection = (
+                "EXISTS (SELECT 1 FROM atom_processor.ops_startup_reprojection WHERE foreground_attempt_id=? "
+                "AND projection_job=? AND model_sha256=? AND artifact_sha256=?)"
+            )
+            bindings = [
+                self.foreground_attempt,
+                self.projection_job,
+                self.model,
+                self.artifact,
+            ]
+        prefix = (
+            "SELECT CASE WHEN count(*)=1 AND EXISTS (SELECT 1 FROM canon.mrt_model HAVING count(*)=1 "
+            "AND min(basis)=? AND min(sha256(model::VARCHAR))=min(basis)) AND "
+        )
+        suffix = (
+            " THEN true ELSE error('C214 startup projection differs') END FROM anechoic_loader.stg_ops_load_attempts "
+            "WHERE status='done' AND retained AND attempt_id=? AND generation=? AND startup_id=? AND project_id=? "
+            "AND runtime_id=? AND instance_id=? AND database_id=? AND storage_id=? AND server_instance=? "
+            "AND model_sha256=? AND artifact_sha256=? AND stage_transaction_id=? AND generation_no=(SELECT max(generation_no) "
+            "FROM anechoic_loader.stg_ops_load_attempts WHERE status='done')"
+        )
+        return prefix + projection + suffix, [
+            self.model,
+            *bindings,
+            self.foreground_attempt,
+            self.generation,
+            self.startup_id,
+            self.project,
+            self.runtime,
+            self.instance_id,
+            self.database,
+            self.storage_id,
+            self.server_instance,
+            self.canonical_model,
+            self.canonical_artifact,
+            f"{self.foreground_attempt}/stage",
+        ]
+
+    def _complete(self, attempt, identity_basis):
+        sql = (
+            "INSERT INTO canon.ops_structure_attempts (instance_id,attempt_id,processor,input_basis,status) "
+            "VALUES (?,?,'structure',?::JSON,'committed')"
+        )
+        basis = document(
+            {
+                "foreground_attempt": self.foreground_attempt,
+                "generation": self.generation,
+                "canonical_model": self.canonical_model,
+                "canonical_artifact": self.canonical_artifact,
+                "model": self.model,
+                "artifact": self.artifact,
+                "publication": self.pin,
+                "identity_basis": identity_basis,
+            }
+        )
+        return sql, [self.instance_id, attempt, basis]
+
+
 def _read_inputs(adapter, reader, read, invocation, expected_model_basis):
     ((models, identities, hashes, verified),) = adapter.read_sql(
         reader,
@@ -253,9 +376,34 @@ def _read_inputs(adapter, reader, read, invocation, expected_model_basis):
     return snapshot, model
 
 
-def _publish_inputs(store, invocation, expected_model_basis, snapshot, model):
+def _check_startup_identity_hashes(declarations, hashes):
+    """Match retained INT text hashes for the active MRT revision.
+
+    The current-hashes view hashes the original text, not the decoded Identity.
+    """
+    recorded = {
+        row["id"]: row["hash"]
+        for row in hashes
+        if row["section"] == "identity"
+    }
+    if any(
+        not isinstance(row["formal_identity"], str)
+        or recorded.get(row["atom_id"]) != digest(row["formal_identity"])
+        for row in declarations
+    ):
+        raise ValueError(
+            "C214 startup declarations need their exact retained identity hashes"
+        )
+
+
+def _publish_inputs(
+    store, invocation, expected_model_basis, snapshot, model, *, startup=None
+):
     identities = snapshot[1]
-    rows = [identity_row(row) for row in decode(identities)]
+    declarations = decode(identities)
+    if startup is not None:
+        _check_startup_identity_hashes(declarations, decode(snapshot[2]))
+    rows = [identity_row(row) for row in declarations]
     project, components, endpoints, warnings = compile_structure(
         decode(model["model"]), rows
     )
@@ -274,6 +422,13 @@ def _publish_inputs(store, invocation, expected_model_basis, snapshot, model):
         basis,
         (project, components, endpoints),
     )
+    if startup is not None:
+        publication, attempt = startup
+        statements = [
+            publication._guard(),
+            *statements,
+            publication._complete(attempt, identity_basis),
+        ]
     transaction = f"{invocation}/structure"
     reply = store.writer_adapter.write_sql(
         store.writer,
@@ -305,6 +460,37 @@ def publish_structure(store, invocation, expected_model_basis):
     )
     return _publish_inputs(
         store, invocation, expected_model_basis, snapshot, model
+    )
+
+
+def publish_startup_structure(
+    store: StructureStore,
+    invocation: str,
+    publication: StartupPublication,
+    *,
+    attempt: str,
+) -> StructureCommit:
+    """Compile startup Structure and its exact C214 attempt in one admitted batch.
+
+    A C209 commit receipt is not a readiness result. Refused and unknown
+    settlements propagate without retry or a separate reporting write.
+    """
+    store.verify()
+    publication._verify(store, invocation, attempt)
+    snapshot, model = _read_inputs(
+        store.reader_adapter,
+        store.reader,
+        store.read,
+        invocation,
+        publication.model,
+    )
+    return _publish_inputs(
+        store,
+        invocation,
+        publication.model,
+        snapshot,
+        model,
+        startup=(publication, attempt),
     )
 
 

@@ -14,7 +14,7 @@ private def request (id : String) : Request := ⟨id, "project-A", writer id, de
    "anechoic_loader.stg_ops_load_attempts"]
 #guard (requiredObjects "C217").map (·.qualifiedName) ==
   ["atom_processor.int_parsed_atoms", "atom_processor.int_parsed_atom_relations",
-   "atom_processor.ops_parse_atom_issues"]
+   "atom_processor.ops_parse_atom_issues", "atom_processor.ops_startup_reprojection"]
 #guard (requiredObjects "C213").map (·.qualifiedName) ==
   ["canon.mrt_model", "canon.mrt_resolved_templates"]
 #guard admits (caller "C211") (request "C211")
@@ -32,6 +32,11 @@ private def request (id : String) : Request := ⟨id, "project-A", writer id, de
 #guard !(admits (caller "C211") { request "C211" with writer := ⟨"issued-A", "C211", "project-B"⟩ })
 #guard !(admits (caller "C211") { request "C211" with projectId := "project-B" })
 #guard !(admits (caller "C217") (request "C211"))
+#guard !(admits (caller "C217") { request "C217" with declarations := (declarations "C217").take 3 })
+#guard !(admits (caller "C217") { request "C217" with declarations := (declarations "C217").take 3 ++
+  [⟨⟨.atomProcessor, "ops_startup_reprojection", true⟩, "C217"⟩] })
+#guard !(admits (caller "C211") { request "C211" with declarations := declarations "C211" ++
+  [⟨⟨.atomProcessor, "ops_startup_reprojection", false⟩, "C211"⟩] })
 #guard !(admits (caller "C217") { request "C217" with
   declarations := (declarations "C217").drop 1 ++ [⟨⟨.atomProcessor, "mrt_atoms", false⟩, "C217"⟩] })
 #guard !(admits (caller "C213") { request "C213" with

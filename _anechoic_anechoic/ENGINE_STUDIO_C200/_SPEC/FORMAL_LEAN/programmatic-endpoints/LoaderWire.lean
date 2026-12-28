@@ -67,7 +67,17 @@ structure StartReply where
   registration : Option RegistrationReceipt
   staging : PipelineReply StartReceipt
 
+structure StopRequest where
+  folder : String
+  context : RemovalEvidence
+
 abbrev StopReply := RuntimeEndpoint.Reply RemovalReceipt
+
+def removalInvocationValid (request : RemovalEvidence) : Bool :=
+  let invocation := request.invocation_id
+  !invocation.isEmpty && invocation.trimAscii.toString == invocation &&
+    !invocation.toList.any (fun c => c == '/' || c == '\\' || c == '\x00') &&
+    invocation != request.registered_by
 
 def StartReply.typed_errors : TypedErrorOutput StartReply :=
   let stage := PipelineReply.typed_errors StartReceipt

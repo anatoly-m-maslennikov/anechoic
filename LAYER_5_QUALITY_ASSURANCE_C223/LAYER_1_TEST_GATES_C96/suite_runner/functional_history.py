@@ -10,7 +10,7 @@ from uuid import uuid4
 from ._report_paths import owned_temporary_root
 
 
-def history_roots(root):
+def history_roots(root: Path) -> list[Path]:
     target = os.environ.get("ANECHOIC_FUNCTIONAL_HISTORY_ROOT")
     if target and (
         not Path(target).is_absolute() or not Path(target).is_dir()
@@ -74,11 +74,12 @@ def select_fast(root, modules, report):
     cutoff = now - timedelta(days=7)
     window = {"selected_at": now.isoformat(), "cutoff": cutoff.isoformat()}
     seed = os.environ.get("ANECHOIC_FUNCTIONAL_SAMPLE_SEED") or str(uuid4())
-    packages = {
-        _package(module.relative_to(root).as_posix()) for module in modules
-    }
-    if None in packages:
-        raise ValueError("Functional module has no test Package")
+    packages: set[str] = set()
+    for module in modules:
+        package = _package(module.relative_to(root).as_posix())
+        if package is None:
+            raise ValueError("Functional module has no test Package")
+        packages.add(package)
     records = list(_reports(root))
     selection = _matching_replay(records, now, seed)
     if selection is not None:

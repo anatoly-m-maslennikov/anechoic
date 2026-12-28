@@ -7,10 +7,15 @@ from hashlib import sha256
 from pathlib import Path
 from shutil import copy2
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import TestCase
+from unittest.mock import patch
 
 from ...LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import DatabaseCallError
-from .._atomic_resident import AtomicPublication, atomic_resident_projects
+from .. import _atomic_resident, _loader_replies
+from .._atomic_resident import atomic_resident_projects
+from .._startup_marker import read_foreground
+from ..packaged_admission import open_schema
 from ..project_discovery import discover_enabled_projects
 from ..runtime_start__shared import installed
 from .local_mcp_tool_gate import ROOT_CARRIER, STUDIO_CARRIER
@@ -39,17 +44,59 @@ def check_intervening_file(startup, selected, state, target):
 
 
 def start_fixed(owner, state):
-    with atomic_resident_projects((owner,), state / "loader.sock") as (
-        resident,
+    pending, release_reply = Event(), Event()
+    start_loaders = _loader_replies._start_loaders
+
+    def first_read(*args):
+        observed = read_foreground(*args)
+        if not pending.is_set():
+            assert not observed
+            pending.set()
+        return observed
+
+    def hold_reply(*args, **kwargs):
+        assert pending.wait(5)
+        reply = start_loaders(*args, **kwargs)
+        if reply.error is None:
+            assert release_reply.wait(15)
+        return reply
+
+    with (
+        atomic_resident_projects((owner,), state / "loader.sock") as (
+            resident,
+        ),
+        patch.object(
+            _atomic_resident, "read_foreground", side_effect=first_read
+        ),
+        patch.object(
+            _loader_replies, "_start_loaders", side_effect=hold_reply
+        ) as start,
     ):
-        step = resident.start()
-        assert step.stage is not None, step.error
-        ready = resident.readiness
-        assert isinstance(ready, AtomicPublication)
-        return ready
+        try:
+            observed = resident.start()
+            assert start.call_count == 1
+            assert pending.is_set() and resident.readiness is None
+            assert (
+                resident._exchange is not None
+                and resident._exchange.reply is None
+            )
+            wrong = replace(observed.selection, startup_id="other-startup")
+            with TestCase().assertRaisesRegex(
+                ValueError, "unmatched startup foreground marker"
+            ):
+                adapter, handle, context = resident._startup_reader
+                read_foreground(
+                    adapter, handle, context, "wrong-selection", wrong
+                )
+        finally:
+            release_reply.set()
+        assert resident._exchange.done.wait(5)
+        resident.check_startup()
+        return observed
 
 
 def check(startup):
+    """Seed only the C214 catalog for reopen; assert foreground, not tool settlement."""
     with TemporaryDirectory(prefix="fixed-db-", dir="/tmp") as scratch:
         root = Path(scratch).resolve()
         project = root / "project"
@@ -78,6 +125,13 @@ def check(startup):
         assert fresh.admission.database_path == target and not target.exists()
         with running:
             original = start_fixed(fresh, first)
+            assert fresh._tool_grants is not None
+            open_schema(
+                fresh._adapter,
+                fresh._tool_grants[0],
+                startup.structure,
+                "fixture-C214",
+            )
         assert target.is_file()
         stat = target.stat()
         assert not list(first.glob("**/*.duckdb"))
@@ -93,15 +147,15 @@ def check(startup):
         assert config["create_database"] == []
         with reopened:
             current = start_fixed(retained, second)
-        assert (current.model_basis, current.artifact) == (
-            original.model_basis,
-            original.artifact,
-        )
-        assert current.selection != original.selection
         assert (
-            current.database_commit.commit_id
-            != original.database_commit.commit_id
+            current.selection.model_sha256,
+            current.selection.artifact_sha256,
+        ) == (
+            original.selection.model_sha256,
+            original.selection.artifact_sha256,
         )
+        assert current.selection.startup_id != original.selection.startup_id
+        assert current.transaction_id != original.transaction_id
         reopened_stat = target.stat()
         assert (reopened_stat.st_dev, reopened_stat.st_ino) == (
             stat.st_dev,
@@ -124,8 +178,8 @@ def main():
         startup = replace(startup, binary=args.binary)
     check(startup)
     print(
-        "PASS resident packaged fixed-path fresh and retained Ready; "
-        "intervening file refused; retained database reopened at the same inode"
+        "PASS fresh and retained exact foreground markers before EP38 reply, without Ready; "
+        "wrong marker and intervening file refused; same retained inode; exact EP39 cleanup"
     )
 
 

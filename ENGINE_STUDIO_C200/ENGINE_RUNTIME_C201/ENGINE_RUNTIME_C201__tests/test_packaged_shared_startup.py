@@ -27,7 +27,11 @@ from .. import (
     _resident_staging,
     packaged_admission,
 )
-from .._atomic_resident import AtomicPublication, AtomicResidentProject
+from .._atomic_resident import (
+    AtomicPublication,
+    AtomicResidentProject,
+    ForegroundStartupError,
+)
 from .._loader_launch import LoaderChild, project_launch_row
 from ..packaged_admission import (
     InstalledStartup,
@@ -496,9 +500,12 @@ class PackagedSharedStartupTests(TestCase):
                 patch.object(_atomic_resident, "launch_loader") as launch,
                 patch.object(
                     _loader_replies,
-                    "start_loaders",
+                    "_start_loaders",
                     return_value=_loader_replies.LoaderStart(
-                        None, None, None, not_dispatched=True
+                        None,
+                        None,
+                        {"code": "start_not_dispatched"},
+                        not_dispatched=True,
                     ),
                 ) as start,
                 patch.object(
@@ -516,7 +523,10 @@ class PackagedSharedStartupTests(TestCase):
                     (owner,), state / "c211.sock"
                 ) as (resident,):
                     self.assertEqual(len(opened), before + 1)
-                    self.assertIsNone(resident.start().stage)
+                    with self.assertRaisesRegex(
+                        ForegroundStartupError, "start_not_dispatched"
+                    ):
+                        resident.start()
                     self.assertFalse(
                         resident._read_startup_foreground("foreground-tick-1")
                     )

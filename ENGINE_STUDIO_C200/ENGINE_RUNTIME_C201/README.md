@@ -82,6 +82,30 @@ This is a historical separate-publication diagnostic, not the default
 launcher or a release gate. The default launcher uses the atomic path below;
 it does not require another publication commit or a per-edit receipt handoff.
 
+## Stage 1 persisted startup reads
+
+`_atomic_resident.py::AtomicResidentProject.observe_startup_outcomes` takes
+`_startup_outcomes.py::StartupReadPins` after the exact foreground marker has
+settled. This internal seam takes one tick on the held C201 C209 reader. It
+rechecks the marker, reads the checked-empty Canonical Project Config or the
+issued C213 Model outcome, reads the issued C217 job only for a changed Model,
+and then reads the issued C214 attempt with the current Project singleton.
+Missing pins or outcome rows stop that tick; a correlated pending Model row
+also stops that tick. A missing checked-config snapshot, a nonempty roster,
+a present noncommitted Structure row, and any refused or mismatched read are
+terminal. No read is retried after a terminal failure. An observed final
+projection and Structure are evidence, not Ready.
+
+The existing C201 `open_read`/`read_sql` grant is scoped to the admitted
+Project database and server. Pinned native C202 accepts these queries on the
+same issued connection when the relations exist. The changed-Model read needs
+`atom_processor.ops_startup_reprojection`, which the Active installed C217
+fixed catalog does not create; the native test supplies the review DDL only
+in a disposable database. An absent relation or missing outcome columns in
+an older catalog surface as a read failure, never a missing outcome row.
+Nothing here migrates a catalog, dispatches an owner, adopts a revised C211
+program, or binds tools. Production Ready remains withheld.
+
 ## Local OrbStack Studio candidate
 
 The `studio_db_kernel` stage builds the pinned native crate at
@@ -91,15 +115,11 @@ source, verification files, or tests.
 
 Stage 1 runs one shared native DB Server and one resident ANECHOIC Loader.
 The default launcher opens and verifies each existing Project database or
-provisions it only when absent. It requires one confirmed foreground commit
-for staging and publication in the same transaction, then verifies or builds
-Structure and binds the three tools before starting Backend and MCP. The
-Loader independently indexes later file changes. Lifecycle tools select and
-write revisions on disk; `query_run` reads published tables. Studio verifies
-and serves the installed Model and paired projection SQL for the session;
-online Model replacement is deferred. Required Architecture dispatch and
-candidate qualification are still open. Do not treat host startup as an
-accepted image.
+provisions it only when absent. It observes the confirmed foreground commit
+for staging and projection in the same transaction. The downstream owner
+handoffs and tool bindings are not yet joined into this path, so the marker
+cannot start Backend or MCP. Required Architecture dispatch and candidate
+qualification are still open. Do not treat host startup as an accepted image.
 
 Run the candidate builder with the verified, extracted Linux ARM64 Lean
 sysroot in `LINUX_LEAN`. The pinned `python:3.14.7-slim` preparation image

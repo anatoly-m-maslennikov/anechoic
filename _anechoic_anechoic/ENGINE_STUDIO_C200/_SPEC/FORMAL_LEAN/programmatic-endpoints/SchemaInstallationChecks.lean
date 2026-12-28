@@ -10,10 +10,10 @@ private def fixture_request : PrepareRequest :=
 
 private def exact_stage_one_transaction (request : TransactionRequest) : Bool :=
   let statements := request.first :: request.rest
-  (statements.take 18).map (·.sql) == [
+  (statements.take 19).map (·.sql) == [
     "CREATE SCHEMA IF NOT EXISTS anechoic_loader;", "CREATE SCHEMA IF NOT EXISTS atom_processor;",
     "CREATE SCHEMA IF NOT EXISTS canon;"] ++ fixture_catalog.definitions.map (·.statement) &&
-  statements.length == 19 && (statements.getLast?).any (·.sql.startsWith "WITH expected") &&
+  statements.length == 20 && (statements.getLast?).any (·.sql.startsWith "WITH expected") &&
   statements.all (·.parameters.isEmpty)
 
 private def fixture_commit (request : TransactionRequest) : DatabaseReply CommitReceipt :=

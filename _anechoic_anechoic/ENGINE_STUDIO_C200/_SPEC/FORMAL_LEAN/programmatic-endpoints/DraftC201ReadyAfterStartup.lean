@@ -1,5 +1,6 @@
 import DraftC201StructureOutcomeRead
 import DraftC201ReadStartupProjection
+import StartupLoaderAdoption
 import RuntimeStart
 import DbAdapter
 
@@ -10,6 +11,7 @@ open Anechoic.LocalDatabase (Connection)
 open RuntimeProjectAdmission (ConfiguredProject ProjectAdmission)
 open RuntimeStart (Request StartedProject)
 open Endpoint (DatabaseAdmission Scope admitsDbOpening)
+open SourceLoaderWire.StartupAdoption (Activation AdoptionObservation assessAdoption)
 
 structure OwnerReadOpening where
   credentialRef : String
@@ -32,12 +34,19 @@ private def OwnerReadOpening.matches (opening : OwnerReadOpening) (owner : Compo
     opening.admission.call.operation == .openConnection .ro &&
     admitsDbOpening opening.admission opening.receipt
 
+/-- Independently issued launch and original registration context, not an EP38 reply. -/
+structure StartupLoaderSelection where
+  launch : String
+  issued : SourceLoaderWire.StartExpectation
+
 /-- Internal DB and owner observations from the admitted startup. This is
     neither an endpoint input nor a wire reply from a startup operation. -/
 structure StartupObservations where
   reader : Connection .ro
   canonical : ForegroundSelection
   projection : StartupProjectionRead
+  loader : StartupLoaderSelection
+  activation : AdoptionObservation
   structureAttempt : Option String
   lifecycle : Option LifecycleVerification
   query : Option OwnerReadOpening
@@ -53,6 +62,25 @@ private def acceptsInitialBasis (project : ConfiguredProject) (state : RuntimeSt
       verifiesOpening boot.openingCall opening) &&
     observed.reader.matches ⟨project.database_path⟩ initial.scope.server &&
     (if state.foreground.isSome then true else state.startupModel == some initial.model)
+
+/-- Correlate the independently issued EP38 context, never its success payload. -/
+private def matchesIssuedLoader (project : ConfiguredProject) (state : RuntimeState)
+    (initial : ForegroundSelection) (issued : SourceLoaderWire.StartExpectation) : Bool :=
+  let binding := issued.project
+  let boot := project.boot
+  issued.matches binding && binding.scope == boot.scope && binding.manifest == boot.manifest &&
+    binding.anechoic_folder == project.anechoic_path && binding.anechoic_roots == boot.anechoicRoots &&
+    binding.database.path == project.database_path && binding.storage_id == initial.scope.storage &&
+    binding.server_instance == initial.scope.server && issued.attempt_id == initial.attempt &&
+    issued.foreground_generation == initial.generation && issued.projection.model == initial.model &&
+    issued.projection.artifact == initial.artifact &&
+    state.watcher.all (fun watcher => watcher.scope == binding.scope && watcher.id == binding.watcher_id &&
+      watcher.anechoicRoots == binding.anechoic_roots && watcher.implementationRoots == boot.implementationRoots)
+
+private def expectedActivation (final : FinalStartupProjection) (job : Option String) : Activation :=
+  match job with
+  | none => .initial
+  | some issued => .changed issued final.publication ⟨final.effective.model, final.effective.artifact⟩
 
 private def verifiedToolStartup (project : ConfiguredProject) (foreground : ForegroundReceipt)
     (structurePin : String) (lifecycle : LifecycleVerification) (query : OwnerReadOpening) : Bool :=
@@ -74,11 +102,24 @@ private def checked (trace : String) (value : Option α) : OptionT Reply α :=
 
 def readyAfterStartup (project : ConfiguredProject) (state : RuntimeState)
     (observed : StartupObservations) (trace : String) : OptionT Reply StartedProject := do
-  unless acceptsInitialBasis project state observed do invalidStartup trace
+  let loader := observed.loader
+  unless acceptsInitialBasis project state observed &&
+      matchesIssuedLoader project state observed.canonical loader.issued &&
+      !loader.launch.trimAscii.isEmpty && !observed.canonical.startup.trimAscii.isEmpty do invalidStartup trace
+  match observed.activation with
+  | .refused _ | .unknown _ | .stopped _ => invalidStartup trace
+  | _ => pure ()
   let final ← match (readStartupProjection ⟨project.database_path⟩ observed.reader
       observed.canonical observed.projection).run with
     | .ok result => pendingUnlessPresent result
     | .error _ => invalidStartup trace
+  let expected : SourceLoaderWire.StartupAdoption.Binding :=
+    ⟨loader.launch, ⟨loader.issued.project, loader.issued.attempt_id⟩, final.canonical⟩
+  let activation := expectedActivation final observed.projection.reprojectionJob
+  match assessAdoption expected activation observed.activation with
+  | .matched => pure ()
+  | .pending => pendingUnlessPresent (none : Option Unit)
+  | _ => invalidStartup trace
   let attempt ← pendingUnlessPresent observed.structureAttempt
   let selection : StructureSelection := ⟨final, attempt⟩
   let readStructure := do
@@ -110,8 +151,8 @@ def solution_type (contract : RuntimeEndpoint.Contract) : Type :=
   InstalledFramework → ProjectAdmission → ServingRegistry → RuntimeState → StartupProgress → String →
     contract.input.parameters → contract.output
 
-/-- EP11 admits the existing request, but only the complete DB-directed chain
-    can expose Ready. An older inline foreground receipt cannot bypass it. -/
+/-- EP11 requires the complete database-directed chain and the matching C211
+    activation. Neither an old foreground receipt nor EP38 success bypasses it. -/
 def start_project (installed : InstalledFramework) (admission : ProjectAdmission)
     (registry : ServingRegistry) (state : RuntimeState) (observed : StartupProgress)
     (trace : String) (request : Request) : Reply StartedProject := do

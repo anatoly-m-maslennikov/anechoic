@@ -3,6 +3,8 @@ open Anechoic.LocalDatabase (Connection CommitReceipt TransactionRequest Databas
 open Anechoic.Programmatic
 open Anechoic.Programmatic.Endpoint (LoaderBatch LoaderIssueTable AtomProjectionRequest pipelineData validDataFlow projectionAfterModel suppliesCanonProjection admitsAtomProjection)
 
+/-! Staging-only inputs for scoped C217 publication and owner/settlement regressions.
+    `first_load` uses the pinned historical stage-only Solution, not Active EP23. -/
 namespace ForegroundPipelineFixtures
 
 def fixture_database : ProjectDatabase :=

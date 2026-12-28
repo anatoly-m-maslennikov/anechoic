@@ -76,12 +76,12 @@ def c201_database_operations (present : Except String Bool) (root : String) :
   runtimeDatabaseStartup (c201_database_path root) present
 
 def admitted_anechoic_folder (project : ConfiguredProject) : String :=
-  project.root ++ (if project.root.endsWith "/" then "" else "/") ++ project.anechoic_folder
+  project.anechoic_path
 
 def project_runtime_startup_plan (descriptor : c201_project_runtime_descriptor) :
     Except String (List c201_project_runtime_step) := do
   let project := descriptor.project
-  if !project.loader_inputs_valid then throw "Invalid admitted Project loader inputs"
+  if !project.loader_request.valid then throw "Invalid admitted Project loader inputs"
   if project.database_path != c201_database_path project.root then
     throw "Admitted database is not at the fixed Project path"
   let operations ← c201_database_operations descriptor.existing_database_at_path project.root

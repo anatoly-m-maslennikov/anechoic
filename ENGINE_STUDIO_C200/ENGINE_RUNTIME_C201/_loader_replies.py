@@ -1,12 +1,18 @@
 """Correlate C211 replies against C201's already-admitted Project inputs."""
 
 from pathlib import Path, PurePosixPath
+from threading import Event, Thread
 from typing import Literal
 
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
-from ._loader_ipc import LoaderExchangeUnknown, LoaderNotDispatched, exchange
+from ._loader_ipc import (
+    LoaderCancellation,
+    LoaderExchangeUnknown,
+    LoaderNotDispatched,
+    exchange,
+)
 
 
 @dataclass(
@@ -26,6 +32,24 @@ class LoaderStart:
         if self.registration is not None:
             return "confirmed"
         return "not_started" if self.not_dispatched else "unknown"
+
+    @property
+    def outcome_unknown(self) -> bool:
+        return _outcome_unknown(self.error)
+
+
+def _outcome_unknown(error: object) -> bool:
+    if not isinstance(error, dict):
+        return False
+    if error.get("code") in (
+        "start_outcome_unknown",
+        "commit_outcome_unknown",
+    ):
+        return True
+    additional = error.get("additional_errors")
+    return isinstance(additional, list) and any(
+        _outcome_unknown(item) for item in additional
+    )
 
 
 @dataclass(
@@ -197,18 +221,36 @@ def start_loaders(
     *,
     projection: dict[str, str] | None = None,
 ) -> LoaderStart:
+    """Synchronous exchange for the isolated resident staging diagnostic."""
+    return _start_loaders(
+        address, binding, attempt, generation, writer, projection
+    )
+
+
+def _start_loaders(
+    address,
+    binding,
+    attempt,
+    generation,
+    writer,
+    projection,
+    *,
+    cancellation=None,
+):
     expected = {"project": binding, "attempt_id": attempt}
     call = {**expected, "foreground_generation": generation}
     if projection is not None:
         call["projection"] = projection
+    request = {
+        "method": "start_loaders",
+        "folder": binding["anechoic_folder"],
+        "context": call,
+    }
     try:
-        reply = exchange(
-            address,
-            {
-                "method": "start_loaders",
-                "folder": binding["anechoic_folder"],
-                "context": call,
-            },
+        reply = (
+            exchange(address, request)
+            if cancellation is None
+            else exchange(address, request, cancellation=cancellation)
         )
     except LoaderNotDispatched as error:
         return LoaderStart(
@@ -223,35 +265,43 @@ def start_loaders(
             None,
             {"code": "start_outcome_unknown", "message": str(error)},
         )
+    return _start_reply(reply, expected, generation, writer, projection)
+
+
+def _start_reply(reply, expected, generation, writer, projection):
+    """Correlate EP38; a wire refusal confirms neither registration nor effects."""
+    binding, attempt = expected["project"], expected["attempt_id"]
     if set(reply) == {"error"}:
-        return LoaderStart(
-            None, None, _error(reply["error"], "start_outcome_unknown")
-        )
+        error = _error(reply["error"], "start_outcome_unknown")
+        if error["code"] != "invalid_input":
+            return LoaderStart(None, None, {"code": "start_outcome_unknown"})
+        return LoaderStart(None, None, error)
     if set(reply) != {"registration", "staging"}:
         return LoaderStart(None, None, {"code": "start_outcome_unknown"})
     observed = reply["registration"]
     registration = expected if observed == expected else None
     staging = reply["staging"]
-    if isinstance(staging, dict) and set(staging) == {
-        "error",
-        "warnings",
-        "confirmed_effects",
-    }:
+    if registration is None:
+        return LoaderStart(None, None, {"code": "start_outcome_unknown"})
+    if (
+        isinstance(staging, dict)
+        and set(staging)
+        == {
+            "error",
+            "warnings",
+            "confirmed_effects",
+        }
+        and isinstance(staging["warnings"], list)
+    ):
         return LoaderStart(
             registration,
             None,
             _error(staging["error"], "start_outcome_unknown"),
             _failed_effects(
                 staging, attempt, writer, atomic=projection is not None
-            )
-            if registration is not None
-            else (),
+            ),
         )
-    result = (
-        None
-        if registration is None
-        else _stage(staging, binding, attempt, generation, writer, projection)
-    )
+    result = _stage(staging, binding, attempt, generation, writer, projection)
     if result is None:
         return LoaderStart(
             registration, None, {"code": "start_outcome_unknown"}
@@ -260,6 +310,50 @@ def start_loaders(
     return LoaderStart(
         registration, result, None, tuple(staging["confirmed_effects"])
     )
+
+
+class LoaderStartObservation:
+    """Watch the single EP38 exchange independently of C209 observation."""
+
+    def __init__(
+        self, address, binding, attempt, generation, writer, projection
+    ):
+        self._cancellation = LoaderCancellation()
+        self.done = Event()
+        self._reply: LoaderStart | None = None
+        Thread(
+            target=self._receive,
+            args=(address, binding, attempt, generation, writer, projection),
+            name="c201-ep38",
+            daemon=True,
+        ).start()
+
+    def _receive(
+        self, address, binding, attempt, generation, writer, projection
+    ):
+        try:
+            self._reply = _start_loaders(
+                address,
+                binding,
+                attempt,
+                generation,
+                writer,
+                projection,
+                cancellation=self._cancellation,
+            )
+        except Exception:
+            self._reply = LoaderStart(
+                None, None, {"code": "start_outcome_unknown"}
+            )
+        finally:
+            self.done.set()
+
+    @property
+    def reply(self) -> LoaderStart | None:
+        return self._reply if self.done.is_set() else None
+
+    def close(self):
+        self._cancellation.close()
 
 
 def stop_loaders(
