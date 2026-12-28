@@ -209,6 +209,15 @@ def _attempt_write(adapter, writer, statement_grant, request, suffix, sql):
     )
 
 
+class _AtomicStageNotDispatched(LoadError):
+    """The atomic stage was not sent after this attempt's confirmed start."""
+
+    def __init__(self, cause: DatabaseNotDispatched, started: CommitReceipt):
+        super().__init__(
+            "server_unavailable", cause=cause, confirmed_effects=(started,)
+        )
+
+
 def _atomic_failure(started, error, fail_attempt):
     confirmed = (started, *error.confirmed_effects)
     additional = error.additional_errors
@@ -241,6 +250,7 @@ def _load_anechoic_atomic(
     server_instance,
     projection_basis,
     checked_projection,
+    startup_id: str | None = None,
 ):
     """Run the reviewed atomic load with its exact pre-bound C217 program."""
     if not _admitted(watcher.scope, watcher, request) or not _writer_admitted(
@@ -251,7 +261,12 @@ def _load_anechoic_atomic(
     ):
         raise LoadError("invalid_input")
     require_projection_basis(
-        request, writer, server_instance, projection_basis, checked_projection
+        request,
+        writer,
+        server_instance,
+        projection_basis,
+        checked_projection,
+        startup_id=startup_id,
     )
     started = _attempt_write(
         adapter, writer, statement_grant, request, "start", START_ATTEMPT
@@ -274,6 +289,7 @@ def _load_anechoic_atomic(
             server_instance,
             projection_basis,
             checked_projection,
+            startup_id=startup_id,
         )
     except LoadError as error:
         raise _atomic_failure(started, error, None) from error
@@ -293,6 +309,8 @@ def _load_anechoic_atomic(
         )
         committed = confirm_atomic_load(issued, reply)
     except LoadError as error:
+        if isinstance(error.cause, DatabaseNotDispatched):
+            raise _AtomicStageNotDispatched(error.cause, started) from error
         marker = fail_attempt if error.code == "transaction_aborted" else None
         raise _atomic_failure(started, error, marker) from error
     return replace(

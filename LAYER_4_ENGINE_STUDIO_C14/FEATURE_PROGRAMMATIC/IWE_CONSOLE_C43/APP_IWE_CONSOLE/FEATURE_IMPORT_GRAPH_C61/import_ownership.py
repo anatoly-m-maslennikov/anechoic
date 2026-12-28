@@ -210,11 +210,15 @@ def _dependency_scope(sources, sites, roots):
 
 
 _STUDIO_ROOT = "ENGINE_STUDIO_C200"
-_STUDIO_GROUPS = (_STUDIO_ROOT, f"{_STUDIO_ROOT}/TOOLS_C205")
+_STUDIO_GROUPS = (
+    _STUDIO_ROOT,
+    f"{_STUDIO_ROOT}/SOURCE_LOADERS_C203",
+    f"{_STUDIO_ROOT}/TOOLS_C205",
+)
 
 
 def _empty_studio_groups(root):
-    """Find the two eligible groups without interpreting diagnostic text."""
+    """Find eligible groups with no direct executable source."""
     for folder in _STUDIO_GROUPS:
         directory = root / folder
         if directory.is_dir() and not any(

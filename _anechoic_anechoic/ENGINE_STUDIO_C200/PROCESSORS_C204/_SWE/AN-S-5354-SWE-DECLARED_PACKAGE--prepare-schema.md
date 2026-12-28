@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 3
-  updated_at: '2026-12-23T01:40:46Z'
+  version: 4
+  updated_at: '2026-12-24T11:30:30Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5354@2
+  - AN-S-5354@3
 ---
 
 ## Summary
@@ -23,24 +23,49 @@ prepare_schema
 ## Purpose
 
 Apply one component's fixed Table DDL and View DDL declarations on the
-selected Project database. The Beta Libraries grouping includes a shared
-Schema Setup library alongside the DB and File Adapters. The library
-executes declared definitions, but never becomes a table owner. This is a
-Beta grouping: C209 and C210 keep their identities and Current imports.
+selected Project database. The shared Schema Setup library executes declared
+definitions but never becomes their owner. C209 and C210 retain their identities.
 
-A schema request identifies one owner component, the exact installed DDL
-basis, the issued owner-scoped writer and the selected Project database.
-Require exactly the owner's declared fixed catalog, with unique qualified
-object names. Its component must match both its DDL declaration and its
-row-writing authority. Reject mixed owners, duplicate names, a foreign
-writer or an altered catalog before issuing DDL. Return a commit receipt for
-that owner and exact table set; report uncertain settlement without retry.
+A schema request identifies one owner, the exact installed catalog basis,
+the issued owner-scoped writer and the selected Project database. Require the
+complete roster for the selected image, with unique qualified object names
+and matching owner, kind and CREATE target. Reject mixed owners, duplicate
+names, a foreign writer or an altered catalog before dispatch.
 
-C211 owns its fixed staging tables, C217 owns its fixed parsed/issue tables,
-and C213 owns the fixed bootstrap Model and Template tables. The C217
-`mrt_atoms` table and current hash view are not startup objects; C217
-creates them in its publication transaction. Shared Canon record tables are
-outside this live slice pending a single writer per table.
+For a regular Canon image that registers read views, install them after owner
+tables and after the committed setup of any referenced upstream tables. Never
+install a dependency under the view owner's grant. Verify the reflected
+native definition by object kind inside the same transaction. Correlate the
+receipt to the exact tables and views and retain unknown settlement without
+retry. An explicitly selected table-only image remains table-only; missing
+objects in a view-bearing image do not fall back to that roster.
+
+C211 and C217 retain their fixed startup tables. Model-dependent projection
+objects belong to C217 and are not installed by Schema Setup. Regular Canon
+objects belong to C213, C214 or C215 individually. Carry the
+exact Active table declaration inputs for all three regular owners in the
+Stage 1 image. Shipping declarations neither changes the bootstrap roster nor
+authorizes installation under the bootstrap writer; install regular catalogs
+only through their owning setup steps.
+
+### Model-dependent projection setup (review)
+
+The fixed roster supplies the C211 attempt and validity tables and C217's
+physical parsed-Atom, parsed-Relation and issue tables. On cold start C217
+verifies and installs only its generated physical `mrt_atoms` table and
+`mrt_current_hashes` view after those fixed dependencies and before the
+first staging transaction. Bind the exact C213-generated SQL and layout to
+the installed Model and Templates. The maintenance SQL is an explicit step
+inside the staging transaction, not a catalog object or trigger. Neither
+installation nor ordinary SQL execution runs Lean.
+
+On reopen C217 verifies the retained physical table and view by qualified
+name, kind and normalized native definition; do not use catalog OIDs as
+persistent identity or recreate matching objects. On confirmed Model change
+C217 keeps any identical physical definitions, changes only what is required
+and reprojects the retained set before the new basis can serve. The Formal
+blocks below cover the fixed catalog contract, not the effective-Model
+projection handoff.
 
 ## Formal Identity
 
@@ -70,11 +95,11 @@ def prepare_schema (binding : FormalSpec.Api.IpcBinding) : FormalSpec.Api.IpcCon
 
 ```lean
 open Anechoic.LocalDatabase (CommitReceipt DatabaseReply TransactionRequest)
-open Anechoic.SchemaInstallation.Owned (PrepareOwned PreparedOwner TrustedCaller)
+open Anechoic.SchemaInstallation.Owned (CatalogMode PrepareOwned PreparedOwner TrustedCaller)
 
 @[endpoint]
-def prepare_schema (database : ProjectDatabase) (trusted : TrustedCaller) (installed : InstalledCatalog)
-    (commit : TransactionRequest → DatabaseReply CommitReceipt) (trace : String) (request : PrepareOwned) :
-    PipelineReply PreparedOwner :=
-  Anechoic.SchemaInstallation.Owned.prepare database trusted installed commit trace request
+def prepare_schema (mode : CatalogMode) (database : ProjectDatabase) (trusted : TrustedCaller)
+    (installed : InstalledCatalog) (commit : TransactionRequest → DatabaseReply CommitReceipt)
+    (trace : String) (request : PrepareOwned) : PipelineReply PreparedOwner :=
+  Anechoic.SchemaInstallation.Owned.prepareFor mode database trusted installed commit trace request
 ```

@@ -44,7 +44,7 @@ def findings(root: Path, *, roots=None) -> list[str]:
             continue
         with tokenize.open(path) as file:
             tree = ast.parse(file.read(), filename=str(relative))
-        for node, use in _violations(tree):
+        for node, use in _violations(tree, path=path):
             assert node is not None
             reports.append(
                 f"{relative}:{node.lineno}: {use} sets an ad-hoc timeout"

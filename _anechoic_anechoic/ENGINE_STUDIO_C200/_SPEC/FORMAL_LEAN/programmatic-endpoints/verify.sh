@@ -31,12 +31,21 @@ case "$c211_load_cases" in
     ''|/*) ;;
     *) printf '%s\n' 'ANECHOIC_C211_LOAD_CASES must be an absolute output path.' >&2; exit 2 ;;
 esac
+c211_atomic_cases=${ANECHOIC_C211_ATOMIC_CASES-}
+case "$c211_atomic_cases" in
+    ''|/*) ;;
+    *) printf '%s\n' 'ANECHOIC_C211_ATOMIC_CASES must be an absolute output path.' >&2; exit 2 ;;
+esac
+if [ -n "$c211_atomic_cases" ] && [ "$c211_atomic_cases" = "$c211_load_cases" ]; then
+    printf '%s\n' 'Active atomic and legacy C211 cases require separate output paths.' >&2
+    exit 2
+fi
 stage1_effect_cases=${ANECHOIC_STAGE1_EFFECT_CASES-}
 case "$stage1_effect_cases" in
     ''|/*) ;;
     *) printf '%s\n' 'ANECHOIC_STAGE1_EFFECT_CASES must be an absolute output path.' >&2; exit 2 ;;
 esac
-if [ "$statement_check" = 1 ] && [ -n "$settlement_cases$c211_load_cases$stage1_effect_cases${STAGE_ONE_SQL_RECEIPT-}${STAGE_ONE_SQL_PROJECTION_RECEIPT-}" ]; then
+if [ "$statement_check" = 1 ] && [ -n "$settlement_cases$c211_load_cases$c211_atomic_cases$stage1_effect_cases${STAGE_ONE_SQL_RECEIPT-}${STAGE_ONE_SQL_PROJECTION_RECEIPT-}" ]; then
     printf '%s\n' 'Static statement checks do not generate cases or export receipts.' >&2
     exit 2
 fi
@@ -84,7 +93,7 @@ project=$(CDPATH='' cd -- "$root/../../.." && pwd -P)
 repo=$(git -C "$root" rev-parse --show-toplevel)
 if [ "$statement_check" = 0 ]; then
     statement_preflight() (
-        unset ANECHOIC_DB_SETTLEMENT_CASES ANECHOIC_C211_LOAD_CASES ANECHOIC_STAGE1_EFFECT_CASES
+        unset ANECHOIC_DB_SETTLEMENT_CASES ANECHOIC_C211_LOAD_CASES ANECHOIC_C211_ATOMIC_CASES ANECHOIC_STAGE1_EFFECT_CASES
         unset STAGE_ONE_SQL_RECEIPT STAGE_ONE_SQL_PROJECTION_RECEIPT
         sh "$root/verify.sh" --statement-limit "$lean"
     )
@@ -180,8 +189,10 @@ python3 "$root/stage_one_ddl.py" "$project" --hash-view > "$scratch/CurrentForma
 check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/CurrentFormalHashesDDL.olean" "$scratch/CurrentFormalHashesDDL.lean"
 modules='RebuildTargets RoutePolicy StudioShapes LifecycleFilePlan Processors EngineRuntime LoaderContracts DbServer AnechoicLoader ImplementationLoader ProjectModel ProjectStructure Architecture ImplementationAnalysis AtomProjection AtomRevisionPolicy AtomArchivePolicy EpicLifecyclePolicy AtomLifecycle ComponentLifecycle SpecBindLifecycle ApiBackend Mcp IweConsole DbAdapter FileAdapter FileRouting WorkbenchInputs WorkbenchShapes WorkbenchQuery WorkbenchWorkspace Inventory CurrentBindings SchemaChecks WorkbenchReplySemantics ReplyChecks RebuildDispatch LifecycleFileOutcome LifecycleFileBatch WorkbenchHandoff ServiceRouting CatalogBindings ServiceRoutingChecks OwnerHandoff EpicPromotion WorkbenchViewState ComponentContracts EntryManifest RuntimeEntries PipelineEntries ServiceEntries ConsoleEntries CompleteInventory ErrorPolicy StorageContract ProjectDataCatalog PipelineDataFlow FormalProcessing ToolFileOutcome ResultDelivery EndpointAdmission RuntimeSupervision LifecycleChecks'
 set -- "$base/DatabaseFailure.lean" "$contract_modules"/Policies/*.lean
-for m in $modules ForegroundTransactions AnechoicStageSql AnechoicLoadSolution PublishedAtomSchema ParsedAtomRows AtomSectionProjection AtomProjectionCommands AtomProjectionSolution AtomProjectionScoped PrepareSchemaSolution CanonOwnedTables OwnedSchemaAdmission OwnedSchemaSolution BootstrapModelSolution C204 C211 C217 \
-    FileAdapterTypes FileAdapterReadSolution FileAdapterWriteSolution C210 CanonAttemptStore CanonAttemptFixtures RuntimeReadiness RuntimeEndpoint RuntimeProjectAdmission RuntimeWatcher RuntimeStop RuntimeStart RuntimeHashDiscovery RuntimeFormalDispatch RuntimeManifestReload C201; do
+for m in $modules ForegroundTransactions AnechoicStageSql AnechoicLoadSolution C211ForegroundCompletion C211AtomicStagePlan PublishedAtomSchema ParsedAtomRows AtomSectionProjection AtomProjectionCommands AtomProjectionSolution AtomProjectionScoped PrepareSchemaSolution CanonOwnedTables OwnedSchemaAdmission OwnedSchemaSolution BootstrapModelSolution DraftC213OwnedBootstrap DraftC213StartupConfig C204 C217 \
+    FileAdapterTypes FileAdapterReadSolution FileAdapterWriteSolution C210 CanonAttemptStore CanonAttemptFixtures RuntimeReadiness RuntimeEndpoint LoaderWire LoaderStartOwnerDraft LoaderStopOwnerDraft C211 RuntimeProjectAdmission RuntimeWatcher RuntimeStop RuntimeStart RuntimeHashDiscovery RuntimeFormalDispatch RuntimeManifestReload \
+    DraftC201DatabaseStartupEvidence DraftC201StartupModelProjection DraftC201FinalStartupProjection DraftC201MarkerRead DraftC201ReprojectionRead DraftC201ModelOutcomeRead DraftC201StartupConfigRead DraftC201ReadStartupProjection \
+    DraftC201StructureOutcome DraftC201StructureOutcomeRead DraftC201ReadyAfterStartup DraftC214StartupSettlement C201; do
     check_lean -o "$scratch/$m.olean" "$m.lean"
     set -- "$@" "$m.lean"
 done
@@ -190,11 +201,12 @@ check_lean --root="$scratch" -DwarningAsError=true "$scratch/contract-check/auth
 {
     cat "$scratch/contract-check/ActiveEndpointSources.lean"
     printf '%s\n' 'open Anechoic.Programmatic Anechoic.Programmatic.Endpoint' \
-        '#guard activeEndpoints.length == 35 && activeEndpoints.all isAdmittedEndpoint' \
+        '#guard activeEndpoints.length == 38 && activeEndpoints.all isAdmittedEndpoint' \
         '#guard (activeComponentInventory .workbench).groups.flatMap (·.members.map (·.name)) == [queryRun.name]' \
-        '#guard !activeEndpoints.any (fun spec => [dispatch_processor.name, find_pending_formal_work.name, publishToBeGraph.name].contains spec.name)' \
+        '#guard [dispatch_processor.name, find_pending_formal_work.name, publishToBeGraph.name].all (fun name => activeEndpoints.any (·.name == name))' \
         '#guard [compileStructure.name, atom_lifecycle_create_update_atom.name, atom_lifecycle_change_atom_status.name].all (fun name => activeEndpoints.any (·.name == name))' \
-        '#guard (activeComponentInventory .sourceLoaders).direct.map (·.declaration.name) == ["start_loaders", "stop_loaders"]'
+        '#guard (activeComponentInventory .sourceLoaders).direct.isEmpty' \
+        '#guard (activeComponentInventory .anechoicLoader).direct.map (·.declaration.name) == ["load_anechoic", "start_loaders", "stop_loaders"]'
 } > "$scratch/ActiveEndpointSources.lean"
 check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/ActiveEndpointSources.olean" "$scratch/ActiveEndpointSources.lean"
 check_lean -DwarningAsError=true -o "$scratch/AtomLifecycleModelRules.olean" AtomLifecycleModelRules.lean
@@ -300,13 +312,21 @@ check_entry_manifest() {
             contract_args=binding
             solution_type="$6"
             ;;
-        gateway_endpoint|lifecycle_endpoint)
+        gateway_endpoint|lifecycle_endpoint|c211_atomic)
             solution_type="$6"
             ;;
         file_endpoint)
             solution_type="Anechoic.LocalFiles.$6"
             ;;
     esac
+    if [ "$entry_kind" = c211_atomic ]; then
+        c211_active_path=SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211/_SWE/AN-S-5352-SWE-DECLARED_PACKAGE--load-anechoic.md
+        if [ "$entry_source" != "$project/$c211_active_path" ]; then
+            printf '%s\n' 'Expected the current C211 EP23 carrier, not a replacement or overlay.' >&2
+            return 1
+        fi
+        c211_digest=$(shasum -a 256 < "$entry_source")
+    fi
     extract_lean_section "$entry_source" '## Identity' "$scratch/entry_identity.lean"
     extract_lean_section "$entry_source" '## Contract' "$scratch/entry_contract.lean"
     contract_name=entryContract
@@ -318,6 +338,9 @@ check_entry_manifest() {
     esac
     {
         printf '%s\n' 'import SolutionImports'
+        if [ "$entry_kind" = c211_atomic ]; then
+            printf '%s\n' 'import ActiveEndpointSources'
+        fi
         if [ "$entry_kind" = database_endpoint ]; then
             printf '%s\n' 'import DatabaseSolutionSignature'
         fi
@@ -338,6 +361,13 @@ def expectedSolutionType $signature_binder :=
   $solution_type ($contract_name $contract_args)
 EOF
                 printf '%s\n' 'run_cmd FormalSpec.check_exact_solution_type `entrySolution `expectedSolutionType'
+            fi
+            if [ "$entry_kind" = c211_atomic ]; then
+                printf '%s\n' 'example : endpoint_identity = ⟨.anechoicLoader, "load_anechoic", some .background⟩ := rfl' \
+                    '#guard endpoint_id == "EP23"' \
+                    '#guard (activeCarrierFor endpoint_identity.owner endpoint_identity.name).any (fun carrier =>' \
+                    "  carrier.path == \"$c211_active_path\" && carrier.atom_id == \"AN-S-5352\" &&" \
+                    "  carrier.revision == \"5\" && carrier.sha256 == \"${c211_digest%% *}\")"
             fi
             printf '\n%s\n' 'run_cmd FormalSpec.check_endpoint_solutions (some [endpoint_identity.name])'
         else
@@ -362,6 +392,12 @@ EOF
             cat "$root/$7.lean"
         } > "$scratch/${entry_module}_checks.lean"
         check_lean --root="$scratch" -DwarningAsError=true "$scratch/${entry_module}_checks.lean"
+    elif [ "$entry_kind" = c211_atomic ]; then
+        if [ "$(shasum -a 256 < "$entry_source")" != "$c211_digest" ]; then
+            printf '%s\n' 'C211 EP23 carrier changed during source emission.' >&2
+            return 1
+        fi
+        check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/$entry_module.olean" "$scratch/$entry_module.lean"
     else
         check_lean --root="$scratch" -DwarningAsError=true "$scratch/$entry_module.lean"
     fi
@@ -447,12 +483,39 @@ if [ -n "$settlement_cases" ]; then
 fi
 
 c211_entry="$(beta_atom AN-S-5352)"
-c217_entry="$(beta_atom AN-S-5364)"
 check_entry_manifest "$c211_entry" \
-    c211_load foreground_endpoint anechoicLoader load_anechoic Anechoic.AnechoicLoad.solution_type
+    c211_load c211_atomic anechoicLoader load_anechoic Anechoic.AnechoicLoad.AtomicReview.solution_type
+for module in C211LoadCaseFixtures C211LoadCaseJson; do
+    check_lean -DwarningAsError=true -o "$scratch/$module.olean" "$module.lean"
+    set -- "$@" "$module.lean"
+done
+check_lean -DwarningAsError=true --run C211AtomicLoadCases.lean "$scratch/c211-atomic-load-cases.json"
+if [ -n "$c211_atomic_cases" ]; then
+    cp "$scratch/c211-atomic-load-cases.json" "$c211_atomic_cases"
+    printf 'Wrote Active AN-S-5352@5 atomic EP23 cases: %s\n' "$c211_atomic_cases"
+fi
+set -- "$@" "$scratch/c211_load.lean" C211AtomicLoadCases.lean
+verified 'PASS exact Active AN-S-5352@5 EP23 APC signature and three Lean atomic vectors'
+
+check_lean -DwarningAsError=true -o "$scratch/C211DatabaseAlignmentFixtures.olean" C211DatabaseAlignmentFixtures.lean
+check_lean -DwarningAsError=true C211DatabaseAlignmentChecks.lean
+set -- "$@" C211DatabaseAlignmentFixtures.lean C211DatabaseAlignmentChecks.lean
+verified 'PASS legacy C211 staging against C209/C202 formal admission and settlement'
+# Retain the staging-only export format. The native checks still require an
+# Active @3 carrier, so they are not checks of the @5 formal enrollment.
+check_lean -DwarningAsError=true --run C211LoadCases.lean "$scratch/c211-load-cases.json"
+if [ -n "$c211_load_cases" ]; then
+    cp "$scratch/c211-load-cases.json" "$c211_load_cases"
+    printf 'Wrote legacy C211 staging-only cases: %s\n' "$c211_load_cases"
+fi
+set -- "$@" C211LoadCases.lean
+
+c217_entry="$(beta_atom AN-S-5364)"
 check_entry_manifest "$c217_entry" \
     c217_projection foreground_endpoint atomProjection publish_atoms_and_relations Anechoic.AtomPublication.Scoped.solution_type
-extract_lean_section "$c211_entry" '## Solution' "$scratch/load_solution.lean"
+# This separate staging/publication fixture retains the staging-only EP23 Solution.
+legacy_c211="$project/SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211/09_archived/AN-S-5352@3-SWE-DECLARED_PACKAGE--load-anechoic.md"
+extract_lean_section "$legacy_c211" '## Solution' "$scratch/load_solution.lean"
 extract_lean_section "$c217_entry" '## Solution' "$scratch/projection_solution.lean"
 {
     printf '%s\n' 'import SolutionImports' 'import C211' 'import C217' 'import c201_solution' 'import atom_validation_fixtures' \
@@ -467,50 +530,23 @@ check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/ForegroundPipeli
 } > "$scratch/foreground_pipeline.lean"
 check_lean --root="$scratch" -DwarningAsError=true "$scratch/foreground_pipeline.lean"
 check_lean -DwarningAsError=true AtomProjectionScopedChecks.lean
-set -- "$@" "$scratch/c211_load.lean" "$scratch/c217_projection.lean" \
+set -- "$@" "$scratch/c217_projection.lean" \
     "$scratch/ForegroundPipelineFixtures.lean" "$scratch/foreground_pipeline.lean" AtomProjectionScopedChecks.lean
-verified 'PASS typed C211 staging, publication transactions, and C217 scoped C213 validation handoff'
-for module in C211DatabaseAlignmentFixtures C211LoadCaseFixtures; do
-    check_lean -DwarningAsError=true -o "$scratch/$module.olean" "$module.lean"
+verified 'PASS legacy C211 staging and scoped C217 publication handoff checks'
+
+check_entry_manifest "$(beta_atom AN-S-5929)" c211_start_loaders lifecycle_endpoint \
+    anechoicLoader start_loaders Anechoic.Programmatic.SourceLoaderWire.start_loaders_solution_type
+check_entry_manifest "$(beta_atom AN-S-5930)" c211_stop_loaders lifecycle_endpoint \
+    anechoicLoader stop_loaders Anechoic.Programmatic.SourceLoaderWire.stop_loaders_solution_type
+for module in c211_start_loaders c211_stop_loaders; do
+    check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/$module.olean" "$scratch/$module.lean"
+    set -- "$@" "$scratch/$module.lean"
+done
+for module in LoaderStartOwnerChecks LoaderStopOwnerChecks; do
+    check_lean -DwarningAsError=true "$module.lean"
     set -- "$@" "$module.lean"
 done
-check_lean -DwarningAsError=true C211DatabaseAlignmentChecks.lean
-set -- "$@" C211DatabaseAlignmentChecks.lean
-verified 'PASS C211 staging against C209/C202 formal admission and settlement'
-verify_c211_load_cases() {
-    "$lean" -DwarningAsError=true --run C211LoadCases.lean "$scratch/c211-load-cases.json"
-    c211_tests="$repo/ENGINE_STUDIO_C200/SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211/ANECHOIC_LOADER_C211__tests"
-    python3 -B "$c211_tests/c211_generated.py" "$c211_entry" "$scratch/c211-load-cases.json"
-    python3 -B "$c211_tests/c211_validation_controls.py" "$c211_entry" "$scratch/c211-load-cases.json" \
-        --lean "$lean"
-    if [ -n "$c211_load_cases" ]; then
-        cp "$scratch/c211-load-cases.json" "$c211_load_cases"
-        printf 'Wrote Lean-generated C211 load cases: %s\n' "$c211_load_cases"
-    fi
-}
-compile_only verify_c211_load_cases
-set -- "$@" C211LoadCases.lean
-
-loader_manifest="$(beta_atom AN-S-5310)"
-extract_lean_section "$loader_manifest" '## Formal Identity' "$scratch/source_loader_identity.lean"
-extract_lean_section "$loader_manifest" '## Formal Access' "$scratch/source_loader_access.lean"
-extract_lean_section "$loader_manifest" '## Formal Contract' "$scratch/source_loader_contract.lean"
-extract_lean_section "$loader_manifest" '## Formal Solution' "$scratch/source_loader_startup.lean"
-{
-    printf '%s\n' 'import SolutionEntry' 'import RuntimeChecks' 'import RuntimeWatcher' 'import ForegroundPipelineFixtures'
-    awk '/^import /' "$scratch/source_loader_identity.lean" "$scratch/source_loader_startup.lean"
-    awk '!/^import /' "$scratch/source_loader_identity.lean"
-    emit_split_contract "$scratch/source_loader_access.lean" "$scratch/source_loader_contract.lean" \
-        start_loaders stop_loaders
-    awk '!/^import /' "$scratch/source_loader_startup.lean"
-    cat SourceLoaderStartupChecks.lean
-    printf '%s\n' 'run_cmd FormalSpec.check_endpoint_solutions (some (direct_endpoints.map fun endpoint => endpoint.2.name))'
-} > "$scratch/checked_source_loader_startup.lean"
-check_component_imports "$scratch/source_loader_startup.lean"
-check_lean --root="$scratch" -DwarningAsError=true "$scratch/checked_source_loader_startup.lean"
-set -- "$@" "$scratch/checked_source_loader_startup.lean"
-printf '%s\n' "$loader_manifest" >> "$checked_endpoint_paths"
-verified 'PASS C203 Active loader lifecycle Solution'
+verified 'PASS exact C211 start/stop signatures and owner behavior'
 
 set -- "$@" ProjectionSqlFixture.lean
 check_lean -DwarningAsError=true --run ProjectionSqlFixture.lean > "${STAGE_ONE_SQL_PROJECTION_RECEIPT:-/dev/null}"
@@ -588,7 +624,9 @@ c213_endpoint="$(beta_atom AN-S-5359)"
 check_entry_manifest "$c213_endpoint" c213_endpoint endpoint projectModel build_model
 c213_bootstrap="$(beta_atom AN-S-5416)"
 check_entry_manifest "$c213_bootstrap" \
-    c213_bootstrap bootstrap_seed projectModel bootstrap_model Anechoic.BootstrapModel.solution_type
+    c213_bootstrap bootstrap_seed projectModel bootstrap_model Anechoic.BootstrapModel.OwnedReview.solution_type
+set -- "$@" "$scratch/c213_endpoint.lean" "$scratch/c213_bootstrap.lean"
+legacy_bootstrap="$project/PROCESSORS_C204/PROJECT_MODEL_C213/09_archived/AN-S-5416@2-SWE-DECLARED_PACKAGE--bootstrap-model.md"
 legacy_runtime="$project/09_archived/AN-S-5308@4-SWE-COMPONENT_MANIFEST--declare-engine-runtime.md"
 extract_lean_section "$legacy_runtime" '## Formal Solution' "$scratch/c201_legacy_bootstrap.lean"
 check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/c201_legacy_bootstrap.olean" "$scratch/c201_legacy_bootstrap.lean"
@@ -596,7 +634,7 @@ check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/c201_legacy_boot
     printf '%s\n' 'import SolutionEntry' 'import C201' 'import CanonAttemptFixtures' 'import c201_legacy_bootstrap' \
         'open FormalSpec Anechoic.Programmatic Anechoic.Foreground Anechoic.BootstrapModel Anechoic.SchemaInstallation'
     cat "$scratch/prepare_schema_solution.lean"
-    extract_lean_section "$c213_bootstrap" '## Solution' "$scratch/bootstrap_solution.lean"
+    extract_lean_section "$legacy_bootstrap" '## Solution' "$scratch/bootstrap_solution.lean"
     cat "$scratch/bootstrap_solution.lean" "$scratch/owner_ddl.lean" SchemaInstallationChecks.lean BootstrapPublicationChecks.lean
 } > "$scratch/bootstrap_publication.lean"
 check_lean --root="$scratch" -DwarningAsError=true "$scratch/bootstrap_publication.lean"
@@ -631,19 +669,11 @@ check_lean --root="$scratch" -DwarningAsError=true "$scratch/runtime_endpoint_ch
 set -- "$@" "$scratch/c201_admit_project.lean" "$scratch/c201_stop_project.lean" \
     "$scratch/c201_attach_watcher.lean" "$scratch/runtime_endpoint_checks.lean"
 check_entry_manifest "$runtime_start" \
-    c201_start_project foreground_endpoint engineRuntime start_project Anechoic.Programmatic.RuntimeStart.solution_type
-{
-    printf '%s\n' 'import SolutionEntry' 'import C201' 'open FormalSpec Anechoic.Programmatic' \
-        'open Anechoic.Programmatic.RuntimeProjectAdmission (ProjectAdmission)' \
-        'open Anechoic.Programmatic.RuntimeProjectAdmission in'
-    extract_lean_section "$runtime_admit" '## Solution' "$scratch/runtime_admit_solution.lean"
-    cat "$scratch/runtime_admit_solution.lean"
-    printf '%s\n' 'open Anechoic.Programmatic.RuntimeStart in'
-    extract_lean_section "$runtime_start" '## Solution' "$scratch/runtime_start_solution.lean"
-    cat "$scratch/runtime_start_solution.lean" RuntimeStartChecks.lean
-} > "$scratch/runtime_start_checks.lean"
-check_lean --root="$scratch" -DwarningAsError=true "$scratch/runtime_start_checks.lean"
-set -- "$@" "$scratch/c201_start_project.lean" "$scratch/runtime_start_checks.lean"
+    c201_start_project foreground_endpoint engineRuntime start_project Anechoic.Programmatic.DatabaseStartupReview.solution_type
+check_lean --root="$scratch" -DwarningAsError=true -o "$scratch/c201_start_project.olean" "$scratch/c201_start_project.lean"
+check_lean -DwarningAsError=true -o "$scratch/RuntimeStartupEvidenceFixtures.olean" RuntimeStartupEvidenceFixtures.lean
+check_lean -DwarningAsError=true RuntimeStartupEvidenceChecks.lean
+set -- "$@" "$scratch/c201_start_project.lean" RuntimeStartupEvidenceFixtures.lean RuntimeStartupEvidenceChecks.lean
 set -- "$@" CanonOwnedTables.lean
 for module in RuntimeHashDiscoveryPerBuilder CanonExecutionMode; do
     check_lean -DwarningAsError=true -o "$scratch/$module.olean" "$module.lean"
@@ -657,21 +687,21 @@ python3 "$root/canon_ddl_checks.py" "$project" > "$scratch/CanonActiveDdlChecks.
 check_lean --root="$scratch" -DwarningAsError=true "$scratch/CanonActiveDdlChecks.lean"
 set -- "$@" "$scratch/CanonActiveDdlChecks.lean"
 verified 'PASS Canon owner-roster checks against Active DDL (not live builder integration)'
+check_entry_manifest "$(beta_atom AN-S-5334)" \
+    c201_find_pending_work endpoint engineRuntime find_pending_formal_work
+runtime_dispatch="$(beta_atom AN-S-5333)"
+check_entry_manifest "$runtime_dispatch" \
+    c201_dispatch_processor foreground_endpoint engineRuntime dispatch_processor Anechoic.Programmatic.RuntimeFormalDispatch.solution_type
+{
+    printf '%s\n' 'import SolutionEntry' 'import C201' 'import CanonAttemptFixtures' \
+        'open FormalSpec Anechoic.Programmatic' \
+        'open Anechoic.Programmatic.RuntimeFormalDispatch in'
+    extract_lean_section "$runtime_dispatch" '## Solution' "$scratch/runtime_dispatch_solution.lean"
+    cat "$scratch/runtime_dispatch_solution.lean" RuntimeFormalDispatchChecks.lean
+} > "$scratch/runtime_dispatch_checks.lean"
+check_lean --root="$scratch" -DwarningAsError=true "$scratch/runtime_dispatch_checks.lean"
+set -- "$@" "$scratch/c201_find_pending_work.lean" "$scratch/c201_dispatch_processor.lean" "$scratch/runtime_dispatch_checks.lean"
 if [ "${ANECHOIC_STUDIO_INCLUDE_DRAFTS:-0}" = 1 ]; then
-    check_entry_manifest "$(beta_atom AN-S-5334)" \
-        c201_find_pending_work endpoint engineRuntime find_pending_formal_work
-    runtime_dispatch="$(beta_atom AN-S-5333)"
-    check_entry_manifest "$runtime_dispatch" \
-        c201_dispatch_processor foreground_endpoint engineRuntime dispatch_processor Anechoic.Programmatic.RuntimeFormalDispatch.solution_type
-    {
-        printf '%s\n' 'import SolutionEntry' 'import C201' 'import CanonAttemptFixtures' \
-            'open FormalSpec Anechoic.Programmatic' \
-            'open Anechoic.Programmatic.RuntimeFormalDispatch in'
-        extract_lean_section "$runtime_dispatch" '## Solution' "$scratch/runtime_dispatch_solution.lean"
-        cat "$scratch/runtime_dispatch_solution.lean" RuntimeFormalDispatchChecks.lean
-    } > "$scratch/runtime_dispatch_checks.lean"
-    check_lean --root="$scratch" -DwarningAsError=true "$scratch/runtime_dispatch_checks.lean"
-    set -- "$@" "$scratch/c201_find_pending_work.lean" "$scratch/c201_dispatch_processor.lean" "$scratch/runtime_dispatch_checks.lean"
     runtime_reload="$(beta_atom AN-S-5336)"
     check_entry_manifest "$runtime_reload" \
         c201_reload_project_manifest foreground_endpoint engineRuntime reload_project_manifest Anechoic.Programmatic.RuntimeManifestReload.solution_type
@@ -694,10 +724,9 @@ for module in CanonDeclarations CanonBuilder C214 C215 CanonStageFixtures; do
 done
 check_entry_manifest "$(beta_atom AN-S-5360)" c214_endpoint canon_builder projectStructure compileStructure StructureBuilder StructureBuilderChecks
 set -- "$@" "$scratch/c214_endpoint.lean" "$scratch/c214_endpoint_checks.lean"
-if [ "${ANECHOIC_STUDIO_INCLUDE_DRAFTS:-0}" = 1 ]; then
-    check_entry_manifest "$(beta_atom AN-S-5361)" c215_endpoint canon_builder architecture publishToBeGraph FormalSpecBuilder FormalSpecBuilderChecks
-    set -- "$@" "$scratch/c215_endpoint.lean" "$scratch/c215_endpoint_checks.lean"
-    {
+check_entry_manifest "$(beta_atom AN-S-5361)" c215_endpoint canon_builder architecture publishToBeGraph FormalSpecBuilder FormalSpecBuilderChecks
+set -- "$@" "$scratch/c215_endpoint.lean" "$scratch/c215_endpoint_checks.lean"
+{
     printf '%s\n' 'import CanonStageFixtures' 'import RuntimeChecks' 'import CanonModelEndpoint' \
         'import ModelEngineFixtures' 'import AtomProjection' 'import RuntimeFormalDispatch' 'import RuntimeHashDiscovery' \
         'open FormalSpec.Api CanonBuilder' \
@@ -709,11 +738,10 @@ if [ "${ANECHOIC_STUDIO_INCLUDE_DRAFTS:-0}" = 1 ]; then
     cat "$scratch/architecture_owner_solution.lean"
     printf '%s\n' 'end Stage1ArchitectureSolution'
     cat CanonOwnerHandoffChecks.lean
-    } > "$scratch/checked_canon_owner_handoff.lean"
-    check_lean --root="$scratch" -DwarningAsError=true "$scratch/checked_canon_owner_handoff.lean"
-    set -- "$@" "$scratch/checked_canon_owner_handoff.lean"
-    verified 'PASS Draft Structure and Formal Spec owner handoff checks'
-fi
+} > "$scratch/checked_canon_owner_handoff.lean"
+check_lean --root="$scratch" -DwarningAsError=true "$scratch/checked_canon_owner_handoff.lean"
+set -- "$@" "$scratch/checked_canon_owner_handoff.lean"
+verified 'PASS Active Structure and Formal Spec owner handoff checks'
 check_lean -DwarningAsError=true -o "$scratch/RealizationConformance.olean" RealizationConformance.lean
 check_lean -DwarningAsError=true RealizationConformanceChecks.lean
 python3 "$repo/ENGINE_STUDIO_C200/PROCESSORS_C204/source_binding_fixture.py" --lean > "$scratch/real_code_bindings.lean"
@@ -862,7 +890,6 @@ else
 fi
 
 while IFS= read -r atom; do
-    [ "$atom" != "$loader_manifest" ] || continue
     case "$ready_review:$atom" in 1:*/02_ready/*) continue ;; esac
     name=$(basename "$atom" .md)
     extract_lean_section "$atom" '## Component Contract' "$scratch/$name.lean"

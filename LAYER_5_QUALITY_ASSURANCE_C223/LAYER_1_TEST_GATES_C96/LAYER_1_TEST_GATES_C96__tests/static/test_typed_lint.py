@@ -16,28 +16,21 @@ from LAYER_1_TEST_GATES_C96.gate_suite import (
 
 
 class TypedLintTests(unittest.TestCase):
+    def write_isolated_static_plan(self, root, **modes):
+        settings = static_checks.static_check_settings
+        plan = root / settings._PATH
+        plan.parent.mkdir(parents=True, exist_ok=True)
+        lines = []
+        for group, checks in settings._GROUPS.items():
+            lines.extend((f"[static_checks.{group}]", 'status = "off"'))
+            for name in sorted(checks):
+                default = "off" if name == "technical_debt" else "default"
+                lines.append(f'{name} = "{modes.get(name, default)}"')
+        plan.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
     def test_grouped_modes_skip_warn_or_fail(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         settings = static_checks.static_check_settings
-        source = static_checks.FRAMEWORK / settings._PATH
-        groups = source.read_text().split("[static_checks.tests]", 1)[1]
-        groups = (
-            ("[static_checks.tests]" + groups)
-            .replace('status = "error"', 'status = "off"')
-            .replace('status = "warning"', 'status = "off"')
-            .replace('prose_writing = "warning"', 'prose_writing = "off"')
-            .replace('state_boundaries = "error"', 'state_boundaries = "off"')
-            .replace(
-                'python_dead_ends = "warning"', 'python_dead_ends = "off"'
-            )
-            .replace(
-                'studio_resource_caps = "error"',
-                'studio_resource_caps = "off"',
-            )
-            .replace('technical_debt = "report"', 'technical_debt = "off"')
-        )
-        plan = root / settings._PATH
-        plan.parent.mkdir(parents=True)
         with patch.object(static_checks, "check_source_timeouts") as scanner:
             for mode, outcome, invocations in (
                 ("off", 0, 0),
@@ -46,11 +39,7 @@ class TypedLintTests(unittest.TestCase):
                 ("unknown", 2, 0),
             ):
                 with self.subTest(mode=mode):
-                    plan.write_text(
-                        groups.replace(
-                            'timeouts = "default"', f'timeouts = "{mode}"'
-                        )
-                    )
+                    self.write_isolated_static_plan(root, timeouts=mode)
                     scanner.reset_mock(return_value=True)
                     scanner.return_value = 1
                     results = []
@@ -63,11 +52,21 @@ class TypedLintTests(unittest.TestCase):
                         ),
                         [result["result"] for result in results],
                     )
-            plan.write_text(
-                groups.replace('timeouts = "default"', 'timeouts = "warning"')
-            )
+            self.write_isolated_static_plan(root, timeouts="warning")
             scanner.return_value = 2
-            self.assertEqual(1, static_checks.check(root))
+            results = []
+            with settings.collect(results):
+                self.assertEqual(1, static_checks.check(root))
+            (result,) = results
+            self.assertEqual(
+                ("timeouts", "warning", "red", 2),
+                (
+                    result["path"],
+                    result["severity"],
+                    result["result"],
+                    result["exit_code"],
+                ),
+            )
 
     def test_static_checks_inherit_group_mode_with_explicit_override(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -85,15 +84,24 @@ class TypedLintTests(unittest.TestCase):
         self.assertEqual("off", modes["parameters"])
         self.assertEqual("error", modes["mypy"])
         self.assertEqual("warning", modes["python_dead_ends"])
-        self.assertEqual("warning", modes["code_access"])
+        self.assertEqual("error", modes["import_ownership"])
+        self.assertEqual("error", modes["code_access"])
         self.assertEqual("warning", modes["call_boundaries"])
-        self.assertEqual("warning", modes["storage_imports"])
-        self.assertEqual("warning", modes["test_package_access"])
+        self.assertEqual("error", modes["storage_imports"])
+        self.assertEqual("error", modes["test_package_access"])
         self.assertEqual("error", modes["state_boundaries"])
         self.assertEqual("off", modes["python_write_encapsulation"])
         self.assertEqual("off", modes["python_module_encapsulation"])
         self.assertEqual("warning", modes["encapsulation_contracts"])
         self.assertEqual("warning", modes["resource_obligations"])
+        self.assertEqual(
+            modes
+            | dict.fromkeys(
+                ("import_ownership", "code_access", "storage_imports"),
+                "warning",
+            ),
+            settings.load(root, studio_only=True),
+        )
 
     def test_call_boundaries_can_run_without_import_or_state_checks(self):
         settings = static_checks.static_check_settings
@@ -161,9 +169,7 @@ class TypedLintTests(unittest.TestCase):
                 static_checks._boundary_checks(static_checks.FRAMEWORK, modes)
             )
         command = run.call_args.args[1]
-        self.assertEqual(
-            command[-2:], ("--storage-import-severity", "warning")
-        )
+        self.assertEqual(command[-2:], ("--storage-import-severity", "error"))
         run.reset_mock()
         modes["storage_imports"] = "off"
         with patch.object(static_checks, "_run", run):
@@ -382,38 +388,24 @@ class TypedLintTests(unittest.TestCase):
 
     def test_only_configured_typed_lint_packages_gate_the_static_phase(self):
         root, package, manifest, data = self.make_package()
-        self.assertEqual(list(static_checks.npm_static_commands(root)), [])
-        (package / "eslint.config.js").write_text(
-            "export default []\n", encoding="utf-8"
+        self.write_isolated_static_plan(
+            root, web_types="error", web_lint="error"
         )
-        self.assertEqual(
-            list(static_checks.npm_static_commands(root)), [(package, "lint")]
-        )
-
-        def execute(command, **kwargs):
-            return SimpleNamespace(returncode=int(command[0] == "npm"))
-
-        with (
-            patch.object(
-                static_checks.python_bytecode, "check", return_value=0
-            ),
-            patch.object(
-                static_checks.python_launch_policy, "check", return_value=0
-            ),
-            patch.object(static_checks.source_sizes, "check", return_value=0),
-            patch.object(
-                static_checks, "check_source_timeouts", return_value=0
-            ),
-            patch.object(
-                static_checks.source_languages, "check", return_value=0
-            ),
-            patch.object(
-                static_checks.python_boundaries, "check", return_value=0
-            ),
-            patch.object(
-                static_checks.subprocess, "run", side_effect=execute
-            ) as run,
-        ):
+        with patch.object(
+            static_checks.subprocess,
+            "run",
+            return_value=SimpleNamespace(returncode=1),
+        ) as run:
+            self.assertEqual(list(static_checks.npm_static_commands(root)), [])
+            self.assertEqual(static_checks.check(root), 0)
+            run.assert_not_called()
+            (package / "eslint.config.js").write_text(
+                "export default []\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                list(static_checks.npm_static_commands(root)),
+                [(package, "lint")],
+            )
             self.assertEqual(static_checks.check(root), 1)
             (npm,) = (
                 item for item in run.call_args_list if item.args[0][0] == "npm"

@@ -136,7 +136,7 @@ def open_schema(adapter_for, issued: OwnerGrants, catalog, invocation):
     return adapter, writer
 
 
-def _prepare_atomic_loader_row(owner, catalog, invocation, *, fresh):
+def _prepare_atomic_launch(owner, catalog, startup_read, invocation, *, fresh):
     config = owner._projection
     adapter = owner._adapter(config.read_open)
     reader = adapter.open_read(f"{invocation}/open-ro")
@@ -155,9 +155,13 @@ def _prepare_atomic_loader_row(owner, catalog, invocation, *, fresh):
         declaration=str(owner._selection.declaration),
         install_layout=install,
     )
-    return project_launch_row(
+    row = project_launch_row(
         owner._selection, owner.admission, projection=projection
     )
+    runtime = owner._adapter(startup_read.opening)
+    startup_handle = runtime.open_read(f"{invocation}/C201")
+    (read_context,) = startup_read.statements
+    return row, (runtime, startup_handle, read_context)
 
 
 def _bind_project_ports(owner, ready_owner, author, query, invocation):
@@ -193,6 +197,7 @@ class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
         projector,
         grants,
         query,
+        startup_read,
         require_database,
     ):
         projection.verify(admission)
@@ -203,6 +208,7 @@ class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
         self._projector = projector
         self._tool_grants = grants
         self._query_grants = query
+        self._startup_read = startup_read
         self._require_database = require_database
 
     def _alive(self):
@@ -241,11 +247,16 @@ class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
 
     def prepare_atomic_loader(self):
         with self._lifecycle:
+            if self._startup_read is None:
+                raise RuntimeError(
+                    "Atomic startup requires the issued C201 reader"
+                )
             self._prepare_resident_database()
             try:
-                return _prepare_atomic_loader_row(
+                return _prepare_atomic_launch(
                     self,
                     self._projector,
+                    self._startup_read,
                     f"cold-{self.admission.scope.instance_id}",
                     fresh=True,
                 )
@@ -383,6 +394,7 @@ class _ResidentRetainedProject(_RetainedProject):
         projector,
         lifecycle,
         query,
+        startup_read,
         adapter_for,
         alive,
     ):
@@ -394,6 +406,7 @@ class _ResidentRetainedProject(_RetainedProject):
         self._verify_fixed = verify_fixed
         self._tool_grants = lifecycle
         self._query_grants = query
+        self._startup_read = startup_read
         self._adapter = adapter_for
         self._alive = alive
 
@@ -414,9 +427,10 @@ class _ResidentRetainedProject(_RetainedProject):
                 raise RuntimeError("Retained Project preflight is single-use")
             self._started = True
             self._verify_fixed(include_structure=True)
-            return _prepare_atomic_loader_row(
+            return _prepare_atomic_launch(
                 self,
                 self._projector,
+                self._startup_read,
                 f"retained-{self.admission.scope.instance_id}",
                 fresh=False,
             )
@@ -711,6 +725,7 @@ class InstalledStartup:
             self.projector,
             issued.lifecycle,
             issued.query,
+            issued.startup_read,
             require_database,
         )
         return owner
@@ -840,6 +855,7 @@ class InstalledStartup:
             self.projector,
             resident.lifecycle,
             resident.query,
+            resident.startup_read,
             adapters("execute_query_batch"),
             require_database,
         )

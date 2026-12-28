@@ -40,7 +40,7 @@ structure Input where
   deriving BEq, Repr
 
 inductive Route where
-  | internal | library | mcp (method : String)
+  | internal | ownerLocal | library | mcp (method : String)
   | http (method path : String) | workbench (operation : String) (directPath : Option String)
   | build
   deriving DecidableEq, Repr

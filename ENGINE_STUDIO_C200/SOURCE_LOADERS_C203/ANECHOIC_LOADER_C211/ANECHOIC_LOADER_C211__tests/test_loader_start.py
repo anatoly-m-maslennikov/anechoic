@@ -135,6 +135,7 @@ def test_admission_preserves_grants_and_order(tmp_path, monkeypatch):
             project.admission.project_declaration == row["project_declaration"]
         )
         assert project.server_instance == launch.server_instance
+        assert project.startup_id == launch.launch_id
         assert type(project.statement_grant) is AdmissionContext
         assert type(project.batch_grant) is BatchAdmissionContext
         assert vars(project.statement_grant) == row["statement"]

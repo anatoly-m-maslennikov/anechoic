@@ -1,14 +1,14 @@
 """Check Test Package imports."""
 
 import ast
-from collections import defaultdict
 import json
-from pathlib import Path
-from posixpath import normpath
 import subprocess
 import sys
 import tokenize
 import tomllib
+from collections import defaultdict
+from pathlib import Path
+from posixpath import normpath
 
 _TOOLS = Path("LAYER_5_QUALITY_ASSURANCE_C223/LAYER_1_TEST_GATES_C96")
 _REGISTRY = _TOOLS / "suite_runner/suite_packages.toml"
@@ -19,7 +19,17 @@ _FRONTEND = (
     )
     / "FEATURE_IWE_CONSOLE_FRONTEND"
 )
-_WEB = tuple(".ts .tsx .mts .cts .js .jsx .mjs .cjs .svelte".split())
+_WEB = (
+    ".ts",
+    ".tsx",
+    ".mts",
+    ".cts",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".svelte",
+)
 
 
 def _test_package(path):
@@ -181,6 +191,9 @@ def check(root, boundaries):
             for child in boundaries.PYTHON_CHILD_ROOTS
             for path in boundaries._sources(root / child, (".py", *_WEB))
         }
+        suite = root / _SUITE
+        if suite.is_file() and not suite.is_symlink():
+            paths.add(_SUITE)
         findings = sorted(
             {
                 *_python_violations(root, paths, suite_entries, boundaries),

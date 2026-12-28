@@ -18,8 +18,7 @@ inductive Work where
 def owner : Work → Component
   | .admitProject | .superviseRuntime | .sharedWatcher | .ownQueues | .hotReloadManifest => .engineRuntime
   | .createDatabase | .openDatabase | .executeSql | .dbServerHealth => .dbServer
-  | .manageSourceLoaders => .sourceLoaders
-  | .stageAnechoic => .anechoicLoader
+  | .manageSourceLoaders | .stageAnechoic => .anechoicLoader
   | .stageImplementation => .implementationLoader
   | .setupSchema | .manageRetention | .publishProjectManifest | .hashFormalSections => .processors
   | .compileModelAndTemplates => .projectModel

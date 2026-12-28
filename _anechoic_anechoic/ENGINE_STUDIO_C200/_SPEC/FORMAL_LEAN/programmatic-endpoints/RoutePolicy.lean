@@ -33,8 +33,7 @@ def permitsComponentEdge (caller provider : Component) (name : String) : Bool :=
         caller == .apiBackend
       else ["dispatch_processor", "find_pending_formal_work", "reload_project_manifest"].contains name &&
         caller == .engineRuntime
-    | .sourceLoaders => caller == .engineRuntime && ["start_loaders", "stop_loaders"].contains name
-    | .anechoicLoader => name == "load_anechoic" && [Component.engineRuntime, .sourceLoaders].contains caller
+    | .anechoicLoader => caller == .engineRuntime && ["start_loaders", "stop_loaders"].contains name
     | .implementationLoader | .processors | .projectModel | .projectStructure
     | .architecture | .implementationAnalysis | .atomProjection =>
       caller == .engineRuntime
@@ -86,6 +85,7 @@ def metadataOnly (spec : Contract) : Bool :=
 
 def permitsRoute (spec : Contract) : Bool :=
   match spec.route with
+  | .ownerLocal => spec.owner == .anechoicLoader && spec.name == "load_anechoic"
   | .http .. => spec.owner == .apiBackend || spec.owner == .iweConsole
   | .workbench .. => spec.owner == .workbench
   | .mcp .. => spec.owner == .mcp

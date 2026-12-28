@@ -3,7 +3,6 @@
 import json
 from collections import defaultdict, deque
 
-from local_duckdb import query_rows
 from PROJECT_STRUCTURE_C214.structure_engine__shared import (
     ENDPOINT_PACKAGE_TEMPLATES,
     canonical_facet_templates,
@@ -27,26 +26,6 @@ def _admits_formal_spec(rules, separate_access):
     return any(required <= set(sections) for sections in section_sets)
 
 
-MATCH_ACTIVE_SOURCES = """
-WITH active AS (
-    SELECT unnest(?::VARCHAR[]) AS source, unnest(?::VARCHAR[]) AS identity_payload,
-           generate_subscripts(?::VARCHAR[], 1) AS position
-), unique_source AS (
-    SELECT source, min(position) AS position, min(identity_payload) AS identity_payload
-    FROM active
-    GROUP BY source
-    HAVING count(*) = 1
-), endpoints AS (
-    SELECT unnest(?::VARCHAR[]) AS source, unnest(?::VARCHAR[]) AS identity_payload,
-           generate_subscripts(?::VARCHAR[], 1) AS position
-)
-SELECT unique_source.position,
-       coalesce(unique_source.identity_payload = endpoints.identity_payload, false)
-FROM endpoints LEFT JOIN unique_source ON endpoints.source = unique_source.source
-ORDER BY endpoints.position
-"""
-
-
 def _endpoint_identity(endpoint):
     return {
         key: endpoint[key]
@@ -55,26 +34,18 @@ def _endpoint_identity(endpoint):
     }
 
 
-def _match_active_sources(active, endpoints, query):
-    active_sources = [row["source"] for row in active]
-    endpoint_sources = [row["source"] for row in endpoints.values()]
-    return query(
-        MATCH_ACTIVE_SOURCES,
-        [
-            active_sources,
-            [
-                json.dumps(row.get("identity"), sort_keys=True)
-                for row in active
-            ],
-            active_sources,
-            endpoint_sources,
-            [
-                json.dumps(_endpoint_identity(row), sort_keys=True)
-                for row in endpoints.values()
-            ],
-            endpoint_sources,
-        ],
-    )
+def _match_active_sources(active, endpoints):
+    positions = {}
+    for position, row in enumerate(active):
+        source = row["source"]
+        if source is not None:
+            positions[source] = None if source in positions else position
+    for endpoint in endpoints.values():
+        position = positions.get(endpoint["source"])
+        matched = position is not None and json.dumps(
+            active[position].get("identity"), sort_keys=True
+        ) == json.dumps(_endpoint_identity(endpoint), sort_keys=True)
+        yield position, matched
 
 
 def declaration_template_index(model, facet_name, sections):
@@ -248,13 +219,11 @@ def compile_formal_specs(
     declarations,
     check_endpoint,
     check_call,
-    *,
-    query=query_rows,
 ):
     """Build the valid Formal Spec set and report source warnings for excluded Specs."""
     template_indexes = _formal_spec_templates(model)
     active = [row for row in declarations if row["status"] == "active"]
-    source_matches = _match_active_sources(active, endpoints, query)
+    source_matches = _match_active_sources(active, endpoints)
     identities = {
         (row["owner"], row["name"]): identifier
         for identifier, row in endpoints.items()
@@ -280,7 +249,7 @@ def compile_formal_specs(
     for (identifier, endpoint), (position, matched_package) in zip(
         endpoints.items(), source_matches, strict=True
     ):
-        atom = active[position - 1] if position is not None else None
+        atom = active[position] if position is not None else None
         match = _match_endpoint_declaration(
             endpoint,
             atom,

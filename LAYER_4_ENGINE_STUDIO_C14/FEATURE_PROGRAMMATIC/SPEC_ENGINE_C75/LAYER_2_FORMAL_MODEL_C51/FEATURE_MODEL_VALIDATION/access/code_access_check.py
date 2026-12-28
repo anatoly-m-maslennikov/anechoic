@@ -28,7 +28,11 @@ def _is_entry(path):
     return path.stem.endswith(("__shared", "__public"))
 
 
-STAGE1_STUDIO_GROUPS = ("ENGINE_STUDIO_C200", "ENGINE_STUDIO_C200/TOOLS_C205")
+STAGE1_STUDIO_GROUPS = (
+    "ENGINE_STUDIO_C200",
+    "ENGINE_STUDIO_C200/SOURCE_LOADERS_C203",
+    "ENGINE_STUDIO_C200/TOOLS_C205",
+)
 
 
 def _package_entry_problems(sources, empty_studio_groups=()):

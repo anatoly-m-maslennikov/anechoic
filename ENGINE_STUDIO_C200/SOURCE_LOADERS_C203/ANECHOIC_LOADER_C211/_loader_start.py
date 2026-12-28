@@ -150,6 +150,7 @@ def _admit(launch: _Launch) -> tuple[AdmittedProject, ...]:
             statement,
             batch,
             projection,
+            startup_id=launch.launch_id,
         )
         for index, (
             row,

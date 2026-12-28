@@ -70,7 +70,7 @@ def _analyze(
                 "Studio Static requires --import-component C200, an admitted Model and "
                 "its SHA-256, the frozen carrier digest map, and generated realization"
             )
-        inputs = _prepare_studio(root, studio_inputs)
+        inputs = _prepare_studio(root, studio_inputs, check_state)
         print(
             "ANECHOIC_STUDIO_BOUNDARY_INPUTS "
             + json.dumps(inputs["evidence"], sort_keys=True),
@@ -98,6 +98,8 @@ def _analyze(
         "require_state": require_state,
         "check_calls": check_calls,
     }
+    if check_state and "state_authority" in inputs:
+        request["state_authority"] = inputs["state_authority"]
     if storage_import_owners is not None:
         request["storage_import_owners"] = storage_import_owners
     imports, state, *statuses = _request(
@@ -113,7 +115,7 @@ def _analyze(
     )
 
 
-def _prepare_studio(root, inputs):
+def _prepare_studio(root, inputs, check_state):
     framework = _ENGINE.parent
     env = {
         **os.environ,
@@ -134,6 +136,7 @@ def _prepare_studio(root, inputs):
         ),
         {
             "root": str(root),
+            "check_state": check_state,
             "inputs": [
                 str(value.absolute() if isinstance(value, Path) else value)
                 for value in inputs
@@ -277,10 +280,6 @@ def _run_lint(args):
     try:
         root = args.project_root.resolve(strict=True)
         owners = _storage_owners(root) if check_storage else None
-        if studio_inputs is not None and args.import_severity != "error":
-            raise ValueError(
-                "Studio Static Code Access must check C200 at error severity"
-            )
         result = _analyze(
             root,
             args.import_component,

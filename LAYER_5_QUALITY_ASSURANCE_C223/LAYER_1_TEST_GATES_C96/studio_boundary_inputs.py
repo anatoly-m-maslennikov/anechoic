@@ -2,7 +2,7 @@
 
 The carrier input pins Active source bytes. The generated realization input
 records C214 Component and Endpoint identities against captured source folders.
-Neither input supplies policy: use authored Code Access in the Active
+Neither input supplies policy: use authored boundaries in the pinned Active
 carriers and the checker's existing Package defaults.
 """
 
@@ -32,14 +32,33 @@ from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.FEATURE_TOOLS.ADAPTERS_C30.s
 from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.FEATURE_TOOLS.ADAPTERS_C30.structure.code_access_rules__pub import (
     parse_code_access,
 )
+from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.FEATURE_TOOLS.ADAPTERS_C30.structure.components.component_manifest__pub import (
+    parse_component_manifest_fields,
+)
 from LAYER_4_ENGINE_STUDIO_C14.FEATURE_PROGRAMMATIC.FEATURE_TOOLS.ADAPTERS_C30.structure.structure__shared import (
     parse_structure,
     realization_component_paths,
 )
 
 STUDIO_PATH = "ENGINE_STUDIO_C200"
+# This legacy Component still owns lifecycle state in the shared source tree.
+# Keep its state authority separate from the C214 Component/Endpoint roster.
+_C35_NATIVE_PARENT = (
+    "LAYER_4_ENGINE_STUDIO_C14/FEATURE_PROGRAMMATIC_C15/FEATURE_TOOLS_C16/"
+    "FEATURE_GROUP_SINGLE_ACTIONS_C31"
+)
+_C35_SOURCE = (
+    "LAYER_4_ENGINE_STUDIO_C14/FEATURE_PROGRAMMATIC/FEATURE_TOOLS/"
+    "FEATURE_GROUP_SINGLE_ACTIONS_C31/ATOM_LIFECYCLE_C35"
+)
+_C35_STATE_CARRIER = (
+    f"{_C35_NATIVE_PARENT}/01_TIER_1_ARCHITECTURE/"
+    "AN-S-3076-SPEC-COMPONENT_MANIFEST--declare-atom-actions.md"
+)
+_C35_NATIVE = f"{_C35_NATIVE_PARENT}/FEATURE_GROUP_ATOM_ACTIONS_C35"
 _STAGE_ONE_GROUPS = {
     "C200": (STUDIO_PATH, "C00"),
+    "C203": (f"{STUDIO_PATH}/SOURCE_LOADERS_C203", "C200"),
     "C205": (f"{STUDIO_PATH}/TOOLS_C205", "C200"),
 }
 _MARKERS = {
@@ -135,6 +154,8 @@ def _carrier(root, path, template):
     authored_template = header.get("context", {}).get("template")
     if authored_template == "import_manifest":
         authored_template = "import_declaration"
+    if template == "component_manifest":
+        _validate_c35_header(header, relative)
     if (
         header.get("atom_family") != "SPEC"
         or authored_template != template
@@ -153,6 +174,17 @@ def _carrier(root, path, template):
         parent,
         parsed.body,
     )
+
+
+def _validate_c35_header(header, relative):
+    if (
+        header.get("atom_id") != "AN-S-3076"
+        or type(header.get("tier")) is not int
+        or header["tier"] != 1
+        or header.get("context", {}).get("viewpoint") != "SPEC"
+        or header.get("container") != {"component": "C31"}
+    ):
+        raise ValueError(f"Invalid C35 state authority header: {relative}")
 
 
 def _paths(control):
@@ -199,6 +231,11 @@ def _capture_inventory(root):
         carrier = _carrier(root, path, template)
         if carrier is not None:
             carriers[carrier.path] = carrier
+    state_path = control / _C35_STATE_CARRIER
+    if state_path.exists() or state_path.is_symlink():
+        carrier = _carrier(root, state_path, "component_manifest")
+        if carrier is not None:
+            carriers[carrier.path] = carrier
     if len({c.ref.split("@")[0] for c in carriers.values()}) != len(carriers):
         raise ValueError("Duplicate Active C214 carrier identity")
     if any(
@@ -211,7 +248,7 @@ def _capture_inventory(root):
 
 
 def capture_carrier_digests(root):
-    """Pin the complete Active C214 carrier inventory in a frozen checkout."""
+    """Pin the Active C214 carriers and the separate C35 state authority."""
     *_, carriers = _capture_inventory(root)
     return {path: carrier.digest for path, carrier in carriers.items()}
 
@@ -415,8 +452,14 @@ def prepare(root, model_path, model_digest, carrier_path):
         raise ValueError(
             "Studio Static requires an admitted canonical C213 Model"
         )
+    state_carrier = carriers.get(f"{control.name}/{_C35_STATE_CARRIER}")
     project, compiled, endpoints, warnings = compile_structure(
-        model, [carrier.row() for carrier in carriers.values()]
+        model,
+        [
+            carrier.row()
+            for carrier in carriers.values()
+            if carrier is not state_carrier
+        ],
     )
     if (
         project is None
@@ -455,6 +498,7 @@ def prepare(root, model_path, model_digest, carrier_path):
         "structure": structure,
         "config": config,
         "_endpoints": endpoints,
+        "_state_carrier": state_carrier,
         "evidence": {
             "model_sha256": model_digest,
             "carrier_inventory_sha256": _sha(
@@ -475,6 +519,35 @@ def prepare(root, model_path, model_digest, carrier_path):
             "carriers": len(carriers),
         },
     }
+
+
+def _c35_state_authority(root, inputs, sources, bindings):
+    carrier = inputs.pop("_state_carrier")
+    if carrier is None or not any(
+        PurePosixPath(path).is_relative_to(_C35_SOURCE) for path in sources
+    ):
+        return
+    if bindings.get("LAYER_4_ENGINE_STUDIO_C14") != "C14":
+        raise ValueError("C35 state authority requires realized C14")
+    if "C35" in inputs["structure"]["components"]:
+        raise ValueError("Competing C214 and legacy C35 state authority")
+    fields = parse_component_manifest_fields(carrier.body, tier=1)
+    if (fields["component_id"], fields.get("parent", "C31")) != ("C35", "C31"):
+        raise ValueError(
+            f"C35 state authority has inconsistent identity: {carrier.path}"
+        )
+    control_name = Path(inputs["control_root"]).name
+    _local(root, f"{control_name}/{_C35_NATIVE}", directory=True)
+    _local(root, _C35_SOURCE, directory=True)
+    boundaries = fields.get("boundaries", {})
+    inputs["state_authority"] = {
+        "path": _C35_SOURCE,
+        "ref": carrier.ref,
+        "boundaries": {"state": boundaries["state"]}
+        if "state" in boundaries
+        else {},
+    }
+    inputs["evidence"]["state_authority"] = carrier.ref
 
 
 def _grouping_entry_failures(sources, direct_endpoints):
@@ -531,7 +604,7 @@ def generate_realization(root, model_path, model_digest, carrier_path):
     return _realization(root, inputs, folders)
 
 
-def _coverage(root, inputs, realization_path):
+def _coverage(root, inputs, realization_path, *, check_state=False):
     sources, folders, occurrences = _capture(root, inputs["config"])
     captured = _realization(root, inputs, folders)
     realization_bytes = realization_path.read_bytes()
@@ -544,6 +617,10 @@ def _coverage(root, inputs, realization_path):
         inputs["structure"]["components"], captured["bindings"], inputs.pop("_endpoints")
     )
     entry_failed = _grouping_entry_failures(sources, direct)
+    if check_state:
+        _c35_state_authority(root, inputs, sources, captured["bindings"])
+    else:
+        inputs.pop("_state_carrier")
     scoped = [
         site
         for site in occurrences
@@ -584,7 +661,12 @@ def main():
             root = Path(request["root"]).resolve(strict=True)
             model, digest, carriers, realization = request["inputs"]
             inputs = prepare(root, Path(model), digest, Path(carriers))
-            _coverage(root, inputs, Path(realization))
+            _coverage(
+                root,
+                inputs,
+                Path(realization),
+                check_state=request.get("check_state", False),
+            )
             response = {"result": inputs}
         except (
             OSError,

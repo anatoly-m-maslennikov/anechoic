@@ -6,10 +6,7 @@ import yaml
 from yaml.events import AliasEvent, CollectionEndEvent, CollectionStartEvent
 
 
-_SafeLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-
-
-class _HeaderLoader(_SafeLoader):
+class _HeaderLoader(yaml.CSafeLoader):
     def construct_mapping(self, node, deep=False):
         result = {}
         for key_node, value_node in node.value:
@@ -38,7 +35,7 @@ def parse_carrier(raw, path):
 
 def _check_yaml(frontmatter):
     depth = 0
-    for event in yaml.parse(frontmatter, Loader=_SafeLoader):
+    for event in yaml.parse(frontmatter, Loader=yaml.CSafeLoader):
         if isinstance(event, AliasEvent):
             raise ValueError("Carrier Header cannot use YAML aliases")
         if isinstance(event, CollectionStartEvent):

@@ -158,7 +158,10 @@ def compile_prepared_project_declarations(
         )
         inputs.write_bytes(prepared.request)
         runner.write_text(
-            "import canonical_manifest_driver\n", encoding="utf-8"
+            "import canonical_manifest_driver\n"
+            "unsafe def main (args : List String) : IO Unit :=\n"
+            "  canonical_manifest_main args\n",
+            encoding="utf-8",
         )
         env = {
             **os.environ,

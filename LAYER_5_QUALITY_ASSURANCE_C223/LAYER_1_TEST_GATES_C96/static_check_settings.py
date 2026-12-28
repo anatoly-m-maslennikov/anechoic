@@ -34,7 +34,12 @@ _GROUPS = {
         "hidden_failures",
         "encapsulation_contracts",
     },
-    "python_runtime": {"timeouts", "launches", "bytecode", "studio_resource_caps"},
+    "python_runtime": {
+        "timeouts",
+        "launches",
+        "bytecode",
+        "studio_resource_caps",
+    },
 }
 _MODES = ("off", "warning", "error")
 _OPTIONAL = {
@@ -64,7 +69,21 @@ def _check_mode(group, name, mode, default):
     return mode
 
 
-def load(root):
+def _stage1_boundary_modes(document):
+    modes = document.get("studio_stage1_boundary_checks", {})
+    allowed = {"import_ownership", "code_access", "storage_imports"}
+    if (
+        not isinstance(modes, dict)
+        or modes.keys() - allowed
+        or any(mode not in ("error", "warning") for mode in modes.values())
+    ):
+        raise ValueError(
+            "Stage 1 boundary modes must be warning or error for import ownership, Code Access or storage imports"
+        )
+    return modes
+
+
+def load(root, *, studio_only=False):
     try:
         with (root / _PATH).open("rb") as stream:
             document = tomllib.load(stream)
@@ -94,6 +113,8 @@ def load(root):
             modes[name] = _check_mode(
                 group, name, checks.get(name, "off"), default
             )
+    if studio_only:
+        modes.update(_stage1_boundary_modes(document))
     return modes
 
 

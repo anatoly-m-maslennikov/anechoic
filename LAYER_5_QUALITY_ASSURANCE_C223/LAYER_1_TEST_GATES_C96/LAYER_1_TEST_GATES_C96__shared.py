@@ -35,11 +35,20 @@ class GateSettings(BaseModel):
         dict[str, dict[str, Literal["default", "off", "warning", "error"]]]
         | None
     ) = None
+    studio_stage1_boundary_checks: (
+        dict[
+            Literal["import_ownership", "code_access", "storage_imports"],
+            Literal["warning", "error"],
+        ]
+        | None
+    ) = None
     storage_import_owners: (
         dict[Literal["filesystem", "database"], list[StrictStr]] | None
     ) = None
     failure_paths: list[dict[str, object]] = Field(default_factory=list)
-    encapsulation_contracts: list[dict[str, object]] = Field(default_factory=list)
+    encapsulation_contracts: list[dict[str, object]] = Field(
+        default_factory=list
+    )
     resource_obligations: list[dict[str, object]] = Field(default_factory=list)
 
 

@@ -1,6 +1,7 @@
 """Exercise the failure paths missed in the source review."""
 
 import ast
+import unittest
 from textwrap import dedent
 
 from LAYER_1_TEST_GATES_C96.failure_paths import (
@@ -17,9 +18,9 @@ def findings(source):
     ]
 
 
-def test_detects_retry_with_changed_options_or_tuple_return():
-    assert (
-        findings("""
+class FailureControlFlowTests(unittest.TestCase):
+    def test_detects_retry_with_changed_options_or_tuple_return(self):
+        source = """
         def capture(target):
             try:
                 return read(target, previous=True), target
@@ -35,14 +36,13 @@ def test_detects_retry_with_changed_options_or_tuple_return():
             except PatchRejected:
                 witness = read_witness()
                 return publish(target, witness)
-    """)
-        == [("retry_after_exception", "warning")] * 2
-    )
+        """
+        self.assertEqual(
+            findings(source), [("retry_after_exception", "warning")] * 2
+        )
 
-
-def test_different_call_target_and_shutdown_wait_stay_separate():
-    assert (
-        findings("""
+    def test_different_call_target_and_shutdown_wait_stay_separate(self):
+        source = """
         def capture(target, other):
             try:
                 return read(target, previous=True), target
@@ -55,13 +55,13 @@ def test_different_call_target_and_shutdown_wait_stay_separate():
             except TimeoutExpired:
                 process.kill()
                 process.wait()
-    """)
-        == []
-    )
+        """
+        self.assertEqual(findings(source), [])
 
-
-def test_skipped_compile_failure_requires_builtin_and_silent_continue():
-    assert findings("""
+    def test_skipped_compile_failure_requires_builtin_and_silent_continue(
+        self,
+    ):
+        source = """
         import builtins as python
 
         def capture(sources):
@@ -85,11 +85,13 @@ def test_skipped_compile_failure_requires_builtin_and_silent_continue():
                     compile(source)
                 except LookupError:
                     continue
-    """) == [("skipped_compilation_failure", "warning")]
+        """
+        self.assertEqual(
+            findings(source), [("skipped_compilation_failure", "warning")]
+        )
 
-
-def test_interruption_checks_failed_envelope_for_reported_effects():
-    assert findings("""
+    def test_interruption_checks_failed_envelope_for_reported_effects(self):
+        source = """
         def release():
             try:
                 with redirect():
@@ -103,4 +105,5 @@ def test_interruption_checks_failed_envelope_for_reported_effects():
                 return launch()
             except KeyboardInterrupt:
                 return {'outcome': 'failed', 'effects': 'unknown'}
-    """) == [("interrupted_effects", "review")]
+        """
+        self.assertEqual(findings(source), [("interrupted_effects", "review")])

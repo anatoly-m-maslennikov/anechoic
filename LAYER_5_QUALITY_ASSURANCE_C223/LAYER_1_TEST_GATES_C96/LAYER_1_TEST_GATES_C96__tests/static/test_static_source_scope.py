@@ -10,7 +10,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from LAYER_1_TEST_GATES_C96 import functional_suite, gate_suite, static_checks
+from LAYER_1_TEST_GATES_C96 import (
+    boundary_lint,
+    functional_suite,
+    gate_suite,
+    static_checks,
+)
 from LAYER_1_TEST_GATES_C96.source_inventory import source_timeouts
 from LAYER_1_TEST_GATES_C96.suite_runner import suite_coverage
 
@@ -62,7 +67,9 @@ class StaticSourceScopeTests(unittest.TestCase):
         self._assert_scope({}, _DEFAULT_ROOTS, _DEFAULT_PACKAGES)
 
     def test_beta_limits_scoped_checks_to_beta_and_shared_roots(self):
-        self._assert_scope({"studio_only": True}, _STUDIO_ROOTS, _STUDIO_PACKAGES)
+        self._assert_scope(
+            {"studio_only": True}, _STUDIO_ROOTS, _STUDIO_PACKAGES
+        )
 
     def test_studio_boundary_inputs_do_not_fall_back_to_c14(self):
         modes = {
@@ -71,7 +78,9 @@ class StaticSourceScopeTests(unittest.TestCase):
             "storage_imports": "error",
             "call_boundaries": "warning",
         }
-        with patch.dict(os.environ, {"STUDIO_BOUNDARY_MODEL": "/t/model.json"}):
+        with patch.dict(
+            os.environ, {"STUDIO_BOUNDARY_MODEL": "/t/model.json"}
+        ):
             studio = static_checks._boundary_scope(modes, studio_only=True)
             legacy = static_checks._boundary_scope(modes)
         self.assertIn("C200", studio)
@@ -80,10 +89,76 @@ class StaticSourceScopeTests(unittest.TestCase):
         self.assertIn("/t/model.json", studio)
         self.assertIn("C14", legacy)
         self.assertNotIn("--studio-boundary-model", legacy)
-        with self.assertRaisesRegex(ValueError, "error severity"):
+        warning = static_checks._boundary_scope(
+            modes | {"code_access": "warning"}, studio_only=True
+        )
+        self.assertEqual(
+            warning[warning.index("--import-severity") + 1], "warning"
+        )
+        self.assertIn("C200", warning)
+        with self.assertRaisesRegex(ValueError, "must remain enabled"):
             static_checks._boundary_scope(
                 modes | {"code_access": "off"}, studio_only=True
             )
+
+    def test_stage1_config_overrides_only_three_boundary_severities(self):
+        root = Path(__file__).resolve().parents[4]
+        load = static_checks.static_check_settings.load
+        legacy = load(root)
+        studio = load(root, studio_only=True)
+        assert legacy is not None and studio is not None
+        self.assertEqual(legacy["state_boundaries"], "error")
+        warning = dict.fromkeys(
+            ("import_ownership", "code_access", "storage_imports"), "warning"
+        )
+        self.assertTrue(all(legacy[name] == "error" for name in warning))
+        self.assertEqual(studio, legacy | warning)
+
+    def test_studio_boundary_warnings_report_findings_without_masking_failures(
+        self,
+    ):
+        argv = [
+            "boundary_lint",
+            str(self.root),
+            "--import-component",
+            "C200",
+            "--import-severity",
+            "warning",
+            "--state-severity",
+            "error",
+            "--storage-import-severity",
+            "warning",
+            "--require-state",
+            "--report",
+        ]
+        for imports, state, expected in ((1, 0, 0), (1, 1, 1), (2, 0, 2)):
+            with (
+                self.subTest(imports=imports, state=state),
+                patch("sys.argv", argv),
+                patch.object(
+                    boundary_lint.shutil, "which", return_value="lean"
+                ),
+                patch.object(
+                    boundary_lint,
+                    "_analyze",
+                    return_value=(imports, state, 0, 1),
+                ) as analyze,
+                redirect_stdout(StringIO()) as report,
+                redirect_stderr(StringIO()),
+            ):
+                self.assertEqual(boundary_lint.main(), expected)
+                analyze.assert_called_once()
+                self.assertEqual(
+                    analyze.call_args.args[1:4], ("C200", True, True)
+                )
+                self.assertEqual(
+                    json.loads(report.getvalue().split(" ", 1)[1]),
+                    [
+                        ["code_access", "warning", imports],
+                        ["state_boundaries", "error", state],
+                        ["storage_imports", "warning", 1],
+                    ],
+                )
 
     def test_beta_cli_keeps_static_failure_and_rejects_partial_selection(self):
         parser = gate_suite._suite_parser(None)
@@ -228,7 +303,8 @@ class StaticSourceScopeTests(unittest.TestCase):
             self.root, _MODES, **({"code_roots": roots} if options else {})
         )
         self.assertEqual(
-            bool(options), "Import ownership covers Studio" in output.getvalue()
+            bool(options),
+            "Import ownership covers Studio" in output.getvalue(),
         )
         self._assert_commands(
             [call.args for call in run.call_args_list], roots, packages

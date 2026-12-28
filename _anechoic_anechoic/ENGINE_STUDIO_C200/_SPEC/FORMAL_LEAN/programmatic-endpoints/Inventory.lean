@@ -37,8 +37,7 @@ def entriesOfGroup (group : WorkbenchGroup) : List Contract :=
   workbenchEndpoints.filter (fun entry => workbenchGroup entry == group)
 
 def endpoints : Component → List Contract
-  | .studio | .tools => []
-  | .sourceLoaders => [start_loaders, stop_loaders]
+  | .studio | .tools | .sourceLoaders => []
   | .engineRuntime => engineRuntimeEndpoints
   | .dbServer => dbServerEndpoints
   | .processors => processorsEndpoints

@@ -89,7 +89,13 @@ def admitsRegularCanon (trustedCaller : TrustedCaller) (request : Request) : Boo
 inductive CatalogMode where
   | startup | regularTables | regularTablesAndViews
 
+/-- Active owner View DDL (AN-S-5918@1–5923@1), in native qualified-name order. -/
 def regularViews : String → List DataObject
+  | "C213" => [⟨.canon, "v_resolved_relation_catalog", true⟩,
+               ⟨.canon, "v_resolved_template_identities", true⟩,
+               ⟨.canon, "v_resolved_template_sections", true⟩]
+  | "C214" => [⟨.canon, "v_component_ancestry", true⟩,
+               ⟨.canon, "v_structure_source_owners", true⟩]
   | "C215" => [⟨.canon, "v_checked_endpoint_spec", true⟩]
   | _ => []
 

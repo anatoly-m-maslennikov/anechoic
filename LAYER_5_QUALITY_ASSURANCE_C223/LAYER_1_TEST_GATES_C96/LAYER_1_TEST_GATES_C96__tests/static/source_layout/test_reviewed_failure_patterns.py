@@ -1,9 +1,8 @@
 """Pair recognized failure patterns with cases that lose the obligation."""
 
 import ast
+import unittest
 from textwrap import dedent
-
-import pytest
 
 from LAYER_1_TEST_GATES_C96.failure_delivery import (
     failure_delivery__shared as delivery,
@@ -30,25 +29,6 @@ def invoke():
         return JSONResponse({"error": "invalid input"}, status_code=422)
 """
 
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        ("status_code=422", "status_code=200"),
-        ('"invalid input"', '""'),
-        ('{"error": "invalid input"}', '{"error": "declined", "error": None}'),
-        ("def invoke():", "def invoke(JSONResponse):"),
-    ],
-)
-def test_http_refusal_retains_unknown_or_successful_responses_in_review(
-    change,
-):
-    assert not rules(_REFUSAL)
-    assert rules(_REFUSAL.replace(*change)) == {
-        "alternate_return_after_exception"
-    }
-
-
 _NONEMPTY = """
 import errno
 import os as filesystem
@@ -63,21 +43,6 @@ def prune(fd, name):
     return 1
 """
 
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        ("errno.ENOTEMPTY", "errno.EACCES"),
-        ("filesystem.rmdir", "filesystem.unlink"),
-        ("raise\n", "pass\n"),
-        ("def prune(fd, name):", "def prune(fd, name, OSError):"),
-    ],
-)
-def test_only_verified_nonempty_removal_is_expected(change):
-    assert not rules(_NONEMPTY)
-    assert rules(_NONEMPTY.replace(*change)) == {"fallback_after_exception"}
-
-
 _MKDIR = """
 import os
 
@@ -91,26 +56,6 @@ def ensure(fd, names):
         child = os.open(name, flags, dir_fd=fd)
 """
 
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        (" | os.O_NOFOLLOW", ""),
-        ("os.open(name, flags", "os.open(other, flags"),
-        ("os.open(name, flags, dir_fd=fd)", "os.open(name, flags)"),
-        ("except FileExistsError:", "except OSError:"),
-        (
-            "        child = os.open",
-            "        finally:\n            fd = other\n        child = os.open",
-        ),
-        ("os.mkdir(name, dir_fd=fd)", "os.mkdir(name, **settings)"),
-    ],
-)
-def test_mkdir_requires_same_path_and_safe_next_open(change):
-    assert not rules(_MKDIR)
-    assert rules(_MKDIR.replace(*change)) == {"empty_handler"}
-
-
 _SHUTDOWN = """
 from subprocess import Popen, TimeoutExpired
 
@@ -122,21 +67,6 @@ def shutdown(command):
         child.kill()
         return child.wait(timeout=1)
 """
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        ("child = Popen(command)", "child = factory(command)"),
-        ("child.kill()", "other.kill()"),
-        ("child.kill()", "child = Popen(command)"),
-        ("except TimeoutExpired:", "except Exception:"),
-    ],
-)
-def test_subprocess_cleanup_requires_the_same_resolved_process(change):
-    assert not rules(_SHUTDOWN)
-    assert rules(_SHUTDOWN.replace(*change)) == {"retry_after_exception"}
-
 
 _PARSE = """
 from ast import literal_eval
@@ -150,63 +80,159 @@ def recognize():
 """
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        ('literal_eval("(1, 2)")', 'literal_eval("(3, 4)")'),
-        ("def recognize():", "def recognize(literal_eval):"),
-        ("return literal_eval", "write(); return literal_eval"),
-        ("except JSONDecodeError:", "except Exception:"),
-    ],
-)
-def test_unknown_parser_or_different_input_remains_visible(change):
-    assert rules(_PARSE) == {"parser_alternative"}
-    assert rules(_PARSE.replace(*change)) == {
-        "alternate_return_after_exception"
-    }
-
-
-def test_replayed_assignment_and_new_operation():
-    replay = """
-    def execute(resource):
-        try:
-            result = write(resource, strict=True)
-            return result
-        except Conflict:
-            outcome = write(resource, strict=False)
-            return outcome
-    """
-    assert rules(replay) == {"retry_after_exception"}
-    assert not rules(
-        replay.replace("write(resource, strict=False)", "reject(resource)")
-    )
-    assert not rules(
-        replay.replace("write(resource, strict=False)", "write(other)")
-    )
-
-
-def test_diagnostic_consumer_identifies_the_same_original_input():
-    code = """
-    def filter_lines(lines):
-        output = []
-        for line in lines:
-            if parse(line) is not None:
-                emit_parsed(line)
-            else:
-                output.append(line)
-        return output
-    """
-    sites = list(
-        delivery.fallback_consumers.sites("parser.py", ast.parse(dedent(code)))
-    )
-    assert len(sites) == 1
-    assert sites[0][3] == {"parse"}
-    assert "original input" in sites[0][2]
-    changed = code.replace(
-        "output.append(line)", 'output.append("unavailable")'
-    )
-    assert not list(
-        delivery.fallback_consumers.sites(
-            "parser.py", ast.parse(dedent(changed))
+class ReviewedFailurePatternTests(unittest.TestCase):
+    def _refusal(self, old, new):
+        self.assertFalse(rules(_REFUSAL))
+        self.assertEqual(
+            rules(_REFUSAL.replace(old, new)),
+            {"alternate_return_after_exception"},
         )
-    )
+
+    def test_http_refusal_with_success_status(self):
+        self._refusal("status_code=422", "status_code=200")
+
+    def test_http_refusal_with_empty_error(self):
+        self._refusal('"invalid input"', '""')
+
+    def test_http_refusal_with_shadowed_error_key(self):
+        self._refusal(
+            '{"error": "invalid input"}',
+            '{"error": "declined", "error": None}',
+        )
+
+    def test_http_refusal_with_unknown_response_constructor(self):
+        self._refusal("def invoke():", "def invoke(JSONResponse):")
+
+    def _removal(self, old, new):
+        self.assertFalse(rules(_NONEMPTY))
+        self.assertEqual(
+            rules(_NONEMPTY.replace(old, new)), {"fallback_after_exception"}
+        )
+
+    def test_nonempty_removal_requires_nonempty_error(self):
+        self._removal("errno.ENOTEMPTY", "errno.EACCES")
+
+    def test_nonempty_removal_requires_rmdir(self):
+        self._removal("filesystem.rmdir", "filesystem.unlink")
+
+    def test_nonempty_removal_requires_reraising_other_errors(self):
+        self._removal("raise\n", "pass\n")
+
+    def test_nonempty_removal_requires_resolved_exception(self):
+        self._removal("def prune(fd, name):", "def prune(fd, name, OSError):")
+
+    def _mkdir(self, old, new):
+        self.assertFalse(rules(_MKDIR))
+        self.assertEqual(rules(_MKDIR.replace(old, new)), {"empty_handler"})
+
+    def test_mkdir_requires_nofollow(self):
+        self._mkdir(" | os.O_NOFOLLOW", "")
+
+    def test_mkdir_requires_same_name(self):
+        self._mkdir("os.open(name, flags", "os.open(other, flags")
+
+    def test_mkdir_requires_same_dir_fd(self):
+        self._mkdir("os.open(name, flags, dir_fd=fd)", "os.open(name, flags)")
+
+    def test_mkdir_requires_specific_exception(self):
+        self._mkdir("except FileExistsError:", "except OSError:")
+
+    def test_mkdir_rejects_dir_fd_changed_in_finally(self):
+        self._mkdir(
+            "        child = os.open",
+            "        finally:\n            fd = other\n        child = os.open",
+        )
+
+    def test_mkdir_requires_verified_arguments(self):
+        self._mkdir("os.mkdir(name, dir_fd=fd)", "os.mkdir(name, **settings)")
+
+    def _shutdown(self, old, new):
+        self.assertFalse(rules(_SHUTDOWN))
+        self.assertEqual(
+            rules(_SHUTDOWN.replace(old, new)), {"retry_after_exception"}
+        )
+
+    def test_subprocess_cleanup_requires_resolved_factory(self):
+        self._shutdown("child = Popen(command)", "child = factory(command)")
+
+    def test_subprocess_cleanup_must_kill_same_child(self):
+        self._shutdown("child.kill()", "other.kill()")
+
+    def test_subprocess_cleanup_cannot_replace_child(self):
+        self._shutdown("child.kill()", "child = Popen(command)")
+
+    def test_subprocess_cleanup_requires_specific_exception(self):
+        self._shutdown("except TimeoutExpired:", "except Exception:")
+
+    def _parse(self, old, new):
+        self.assertEqual(rules(_PARSE), {"parser_alternative"})
+        self.assertEqual(
+            rules(_PARSE.replace(old, new)),
+            {"alternate_return_after_exception"},
+        )
+
+    def test_parser_alternative_requires_same_input(self):
+        self._parse('literal_eval("(1, 2)")', 'literal_eval("(3, 4)")')
+
+    def test_parser_alternative_requires_known_parser(self):
+        self._parse("def recognize():", "def recognize(literal_eval):")
+
+    def test_parser_alternative_excludes_other_operations(self):
+        self._parse("return literal_eval", "write(); return literal_eval")
+
+    def test_parser_alternative_requires_specific_exception(self):
+        self._parse("except JSONDecodeError:", "except Exception:")
+
+    def test_replayed_assignment_and_new_operation(self):
+        replay = """
+        def execute(resource):
+            try:
+                result = write(resource, strict=True)
+                return result
+            except Conflict:
+                outcome = write(resource, strict=False)
+                return outcome
+        """
+        self.assertEqual(rules(replay), {"retry_after_exception"})
+        self.assertFalse(
+            rules(
+                replay.replace(
+                    "write(resource, strict=False)", "reject(resource)"
+                )
+            )
+        )
+        self.assertFalse(
+            rules(
+                replay.replace("write(resource, strict=False)", "write(other)")
+            )
+        )
+
+    def test_diagnostic_consumer_identifies_the_same_original_input(self):
+        code = """
+        def filter_lines(lines):
+            output = []
+            for line in lines:
+                if parse(line) is not None:
+                    emit_parsed(line)
+                else:
+                    output.append(line)
+            return output
+        """
+        sites = list(
+            delivery.fallback_consumers.sites(
+                "parser.py", ast.parse(dedent(code))
+            )
+        )
+        self.assertEqual(len(sites), 1)
+        self.assertEqual(sites[0][3], {"parse"})
+        self.assertIn("original input", sites[0][2])
+        changed = code.replace(
+            "output.append(line)", 'output.append("unavailable")'
+        )
+        self.assertFalse(
+            list(
+                delivery.fallback_consumers.sites(
+                    "parser.py", ast.parse(dedent(changed))
+                )
+            )
+        )

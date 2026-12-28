@@ -106,7 +106,10 @@ def rule_imports(lean, libraries):
         )
         if result.returncode or not report.is_file():
             raise ValueError(f"Cannot read Rule import headers: {result.stdout}{result.stderr}")
-        return json.loads(report.read_text())
+        try:
+            return json.loads(report.read_text())
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Invalid Rule import report: {report}") from error
 
 
 def rule_libraries(lean, traits, policies):
@@ -152,6 +155,14 @@ CARRIER_VERSION = re.compile(r"^  version: ([1-9][0-9]*)$", re.M)
 
 def package_carrier(atom):
     return "-DECLARED_PACKAGE--" in atom.name or "-DECLARED_PACKAGE_MANIFEST--" in atom.name
+
+
+def import_manifest_sections(atom):
+    if "-IMPORT_DECLARATION--" in atom.name:
+        return ("Formal Identity", "Formal Access", "Formal Contract", "Formal Solution")
+    if "-IMPORT_MANIFEST--" in atom.name:
+        return ("Formal Identity", "Formal Contract", "Formal Solution")
+    return ()
 
 
 def active_carrier_provenance(atom, studio):
@@ -272,7 +283,10 @@ def validate_atom_body(atom, source):
 def registered_components():
     project = STUDIO.parents[1]
     registration = READY_REVIEW / "ready-registration.json" if READY_REVIEW is not None else REGISTRATION
-    entries = json.loads(registration.read_text())["components"]
+    try:
+        entries = json.loads(registration.read_text())["components"]
+    except (OSError, ValueError, KeyError) as error:
+        raise ValueError(f"Invalid Component registration: {registration}") from error
     if READY_REVIEW is None:
         return [(entry, project / entry["path"]) for entry in entries if selected(project / entry["path"])]
     effective = set(studio_atoms())
@@ -376,11 +390,13 @@ def validate_atom_layouts():
             if f"\n## {solution}\n" in body:
                 expected.append(solution)
             formal = expected[2:]
-        elif package or "-IMPORT_MANIFEST--" in atom.name:
+        elif package:
             expected = ["Summary", "Purpose", "Formal Identity", "Formal Contract", solution]
             if split_package:
                 expected.insert(3, "Formal Access")
             formal = expected[2:]
+        elif formal := import_manifest_sections(atom):
+            expected = ["Summary", "Purpose", *formal]
         else:
             continue
 
@@ -448,9 +464,10 @@ def library_import_checks(libraries):
 def main_import_manifest_sources():
     manifests = {}
     for atom in studio_atoms():
-        if "-IMPORT_MANIFEST--" not in atom.name:
+        headings = import_manifest_sections(atom)
+        if not headings:
             continue
-        sections = [lean_section(atom, f"Formal {heading}") for heading in ("Identity", "Contract", "Solution")]
+        sections = [lean_section(atom, heading) for heading in headings]
         namespaces = [re.findall(r"^namespace MainImports\.([a-z][a-z0-9_]*)$", section, re.M)
                       for section in sections]
         if len(namespaces[0]) != 1 or any(item != namespaces[0] for item in namespaces):

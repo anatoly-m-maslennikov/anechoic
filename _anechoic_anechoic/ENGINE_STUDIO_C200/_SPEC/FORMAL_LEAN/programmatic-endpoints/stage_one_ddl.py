@@ -23,6 +23,7 @@ PER_BUILDER_RECORD_ATOMS = {f"AN-S-{number}" for number in range(5905, 5914)}
 
 def definitions(project: Path, *, projection: bool = False) -> list[tuple[str, str, bool, str]]:
     rows = {}
+    seen = set()
     selected = [path for path in atoms(project) if path.name.split("-SWE-", 1)[0] not in PER_BUILDER_RECORD_ATOMS]
     for template in ("TABLE", "VIEW"):
         for path in (path for path in selected if path.match(f"*-{template}_DDL--*.md")):
@@ -51,13 +52,15 @@ def definitions(project: Path, *, projection: bool = False) -> list[tuple[str, s
             if not identity or identity.groups() != (str(component_id), f"{schema}.{name}"):
                 raise ValueError(f"{path}: Schema Identity must match its owner and DDL object")
             owner, owners = STAGE_ONE_OWNERS[schema]
-            if component_id not in owners or f"{schema}.{name}" in rows:
+            qualified = f"{schema}.{name}"
+            if component_id not in owners or qualified in seen:
                 raise ValueError(f"{path}: foreign owner or duplicate object")
+            seen.add(qualified)
             is_projection = (schema, name) == ("atom_processor", "mrt_current_hashes")
             if is_projection and (component_id != 217 or template != "VIEW"):
                 raise ValueError(f"{path}: expected the C217 view")
-            if projection == is_projection:
-                rows[f"{schema}.{name}"] = (owner, name, template == "VIEW", statement)
+            if (projection and is_projection) or (not projection and template == "TABLE"):
+                rows[qualified] = (owner, name, template == "VIEW", statement)
     return [rows[name] for name in sorted(rows)]
 
 

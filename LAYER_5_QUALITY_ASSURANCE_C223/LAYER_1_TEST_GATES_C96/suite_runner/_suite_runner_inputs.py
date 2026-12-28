@@ -96,7 +96,15 @@ def _module_environment(child, environment, *, image_module):
     if child.name == CODE_ROOTS[1]:
         paths.append(str(child.parent / CODE_ROOTS[3]))
     if child.name == CODE_ROOTS[3]:
-        paths.append(str(child.parent / CODE_ROOTS[0]))
+        root = child.parent
+        paths.extend(
+            str(path)
+            for path in (
+                root / CODE_ROOTS[0],
+                root,
+                root / CODE_ROOTS[4] / "PROCESSORS_C204",
+            )
+        )
     environment.update(
         ANECHOIC_DOCKER_E2E="1",
         ANECHOIC_DOCKER_QUERY_E2E="1",
@@ -124,7 +132,8 @@ def _uv_command(child, environment):
         "--no-compile-bytecode",
         "--project",
         str(
-            child.parent / "LAYER_3_DEVOPS_C80/LAYER_1_ENVIRONMENTS_C72"
+            child.parent
+            / "LAYER_3_DEVOPS_C80/LAYER_1_ENVIRONMENTS_C72"
             / (
                 "release"
                 if child.as_posix().endswith(CODE_ROOTS[1])

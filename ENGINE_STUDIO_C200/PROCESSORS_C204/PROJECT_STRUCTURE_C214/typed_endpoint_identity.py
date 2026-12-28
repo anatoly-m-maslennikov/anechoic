@@ -14,12 +14,17 @@ OWNER = {
     "anechoicLoader": "C211",
     "projectModel": "C213",
     "projectStructure": "C214",
+    "architecture": "C215",
     "atomProjection": "C217",
     "atomLifecycle": "C218",
     "workbench": "C221",
 }
+_NAME = r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)*"
+_OPEN_NAME = rf"(?!(?:scoped|hiding|renaming|in)(?= |\)|$)){_NAME}"
 PREAMBLE = re.compile(
-    r"(?:import|open) [A-Za-z][\w.]*(?: [A-Za-z][\w.]*)*(?: \([A-Za-z][\w.]*\))?"
+    rf"import {_NAME}|"
+    rf"open {_OPEN_NAME}(?: {_OPEN_NAME})*|"
+    rf"open {_OPEN_NAME} \({_OPEN_NAME}(?: {_OPEN_NAME})*\)"
 )
 IDENTITY = re.compile(
     r'def endpoint_identity : EndpointIdentity := ⟨\.(\w+), "([a-z][A-Za-z0-9_]*)", '

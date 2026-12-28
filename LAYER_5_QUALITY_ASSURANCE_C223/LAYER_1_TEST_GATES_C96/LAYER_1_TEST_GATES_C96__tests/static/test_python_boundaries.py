@@ -1,15 +1,12 @@
 import contextlib
-import importlib.util
 import io
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
-
-MODULE = Path(__file__).parents[2] / "language_checks" / "python_boundaries.py"
-spec = importlib.util.spec_from_file_location("python_boundaries", MODULE)
-boundaries = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(boundaries)
+from LAYER_1_TEST_GATES_C96.language_checks import (
+    python_boundaries as boundaries,
+)
 
 
 class PythonBoundaryTests(unittest.TestCase):
@@ -17,7 +14,9 @@ class PythonBoundaryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.engine, self.release, self.setup = boundaries.PYTHON_CHILD_ROOTS
+        self.engine = "LAYER_4_ENGINE_STUDIO_C14"
+        self.release = "LAYER_6_RELEASE_C27"
+        self.setup = "LAYER_7_USER_SETUP_C65"
         self.release_module = self.release.replace("/", ".")
 
     def write(self, name, text):

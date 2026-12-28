@@ -135,7 +135,8 @@ def confirmedSuccessEffects (spec : Contract) (output : Value) : Option (List Ef
     | _ => none
 
 def validContract (spec : Contract) : Bool :=
-  permitsWork spec.owner spec.work && validDelegation spec && !spec.callers.isEmpty && validInput spec.input &&
+  let callerShape := if spec.route == .ownerLocal then spec.callers.isEmpty else !spec.callers.isEmpty
+  permitsWork spec.owner spec.work && validDelegation spec && callerShape && validInput spec.input &&
     validShape 32 spec.output && validSuccessEffects spec && spec.cases.all validCase &&
     spec.cases.any (fun branch => branch.kind == .succeeded) &&
     spec.cases.any (fun branch => branch.kind == .refused) &&

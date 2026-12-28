@@ -1,23 +1,25 @@
 """Check the Test Suite launcher report contract on a disposable Project."""
 
-from datetime import datetime
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from LAYER_1_TEST_GATES_C96.gate_suite import (
     CODE_ROOTS,
     static_checks,
 )
 
-
 _TOOLS = Path(__file__).resolve().parents[2]
 _ROOT = _TOOLS.parents[1]
 _ENGINE = Path("LAYER_4_ENGINE_STUDIO_C14")
+_GATE = _TOOLS.relative_to(_ROOT)
+_EXAMPLE = _GATE / "LAYER_1_TEST_GATES_C96__tests/unit/test_example.py"
+_REGISTRY = _GATE / "suite_runner/suite_packages.toml"
 _SETTINGS = static_checks.static_check_settings._PATH
 
 
@@ -28,13 +30,20 @@ class TestRunReportTests(unittest.TestCase):
             (self.root / path).mkdir(parents=True, exist_ok=True)
         subprocess.run(("git", "init", "--quiet"), cwd=self.root, check=True)
         self.settings = (_ROOT / _SETTINGS).read_text()
-        for mode in ("warning", "error"):
+        # This Project has no Manifest, Studio runtime, or reviewed contracts.
+        for check, mode in (
+            ("status", "warning"),
+            ("status", "error"),
+            ("import_ownership", "error"),
+            ("code_access", "error"),
+            ("state_boundaries", "error"),
+            ("storage_imports", "error"),
+            ("studio_resource_caps", "error"),
+        ):
             self.settings = self.settings.replace(
-                f'status = "{mode}"', 'status = "off"'
+                f'{check} = "{mode}"', f'{check} = "off"'
             )
-        self.settings = self.settings.replace(
-            'state_boundaries = "error"', 'state_boundaries = "off"'
-        )
+        self.write(_REGISTRY, "# No shared Test Package entries.\n")
 
     def write(self, path, content):
         target = self.root / path
@@ -78,7 +87,7 @@ class TestRunReportTests(unittest.TestCase):
 
     def test_passing_test_writes_green_overview_and_artifacts(self):
         self.write(
-            _ENGINE / "example__tests/test_example.py",
+            _EXAMPLE,
             "import unittest\n"
             "class Example(unittest.TestCase):\n"
             "    def test_example(self):\n"
@@ -107,7 +116,7 @@ class TestRunReportTests(unittest.TestCase):
 
     def test_default_failure_retains_full_evidence(self):
         self.write(
-            _ENGINE / "example__tests/test_example.py",
+            _EXAMPLE,
             "import unittest\n"
             "class Example(unittest.TestCase):\n"
             "    def test_example(self):\n"
@@ -154,6 +163,32 @@ class TestRunReportTests(unittest.TestCase):
 
     def test_error_findings_write_red_overview(self):
         self.assert_timeout("error", "red", 1, 0, 1)
+
+    def test_missing_test_package_registry_is_fatal_in_warning_mode(self):
+        (self.root / _REGISTRY).unlink()
+        self.write(
+            _SETTINGS,
+            self.settings.replace(
+                'test_package_access = "error"',
+                'test_package_access = "warning"',
+            ),
+        )
+        run, overview = self.launch("static", 1)
+        self.assertEqual(
+            ("red", 0, 1),
+            (overview["result"], overview["warnings"], overview["errors"]),
+        )
+        check = json.loads(
+            (run / "boundaries/test_package_access.json").read_text()
+        )
+        self.assertIn(check, overview["checks"])
+        self.assertEqual(
+            ("red", "warning", 2),
+            (check["result"], check["severity"], check["exit_code"]),
+        )
+        log = (run / "boundaries/test_package_access.log").read_text()
+        self.assertIn("Test Package import check failed", log)
+        self.assertIn(str(self.root / _REGISTRY), log)
 
     def test_invalid_gate_settings_fail_before_test_discovery(self):
         lines = [

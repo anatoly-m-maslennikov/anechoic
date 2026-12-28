@@ -1,50 +1,14 @@
 import C211LoadCaseFixtures
+import C211LoadCaseJson
 
-/-! Deterministic typed C211 admission/capture/staging vectors; no SQL is executed. -/
+/-! Legacy C211 staging-only regression vectors; not the Active atomic EP23 entry. -/
 namespace C211LoadCases
 
 open Lean Anechoic.AnechoicLoad Anechoic.Foreground Anechoic.LocalDatabase
 open Anechoic.Programmatic Anechoic.Programmatic.Endpoint
 
-open C211LoadCaseFixtures
+open C211LoadCaseFixtures C211LoadCaseJson
 
-private def effectJson : ChangeEffect → Json
-  | .created path => Json.mkObj [("operation", .str "create"), ("path", .str path)]
-  | .changed path => Json.mkObj [("operation", .str "edit"), ("path", .str path)]
-  | .removed path => Json.mkObj [("operation", .str "remove"), ("path", .str path)]
-  | .renamed previous path => Json.mkObj [("operation", .str "move"),
-      ("previous_path", .str previous), ("path", .str path)]
-private def carrierJson : CarrierCapture → Json
-  | .parsed row => Json.mkObj [("kind", .str "parsed"), ("filename", .str row.filename),
-      ("filepath", .str row.filepath), ("header", row.header), ("content", row.content)]
-  | .malformed issue => Json.mkObj [("kind", .str "malformed"), ("filename", .str issue.filename),
-      ("filepath", .str issue.filepath), ("code", .str issue.code), ("message", .str issue.message)]
-  | .removed path => Json.mkObj [("kind", .str "removed"), ("filepath", .str path)]
-private def capturedJson (item : CapturedChange) : Json :=
-  Json.mkObj [("change", effectJson item.change), ("carrier", carrierJson item.carrier)]
-private def scopeJson (s : RuntimeScope) : Json :=
-  Json.mkObj [("project", .str s.project), ("runtime", .str s.runtime), ("instance_id", .str s.instanceId)]
-private def basisJson (b : FormalBasis) : Json := Json.mkObj [
-  ("scope", scopeJson b.input.scope), ("formal_invocation_id", .str b.input.invocationId),
-  ("anechoic_generation", .str b.input.anechoicGeneration),
-  ("manifest_sha256", .str b.input.manifest),
-  ("declared_hashes", Json.mkObj [
-    ("model_manifests", .str b.input.hashes.modelManifests),
-    ("templates", .str b.input.hashes.templates),
-    ("component_identities", .str b.input.hashes.componentIdentities),
-    ("architecture_declarations", .str b.input.hashes.architectureDeclarations)]),
-  ("model_sha256", .str b.model), ("structure_sha256", .str b.structurePin),
-  ("architecture_sha256", .str b.architecturePin)]
-private def batchJson (b : LoaderBatch) : Json := Json.mkObj [
-  ("scope", scopeJson b.scope), ("watcher_id", .str b.watcher), ("generation", .str b.generation),
-  ("previous_generation", toJson b.previousGeneration), ("phase", .str (phaseTag b.phase)),
-  ("covered_paths", toJson b.coveredPaths), ("basis", match b.basis with
-    | none => .null
-    | some basis => basisJson basis),
-  ("covered_since", toJson b.coveredSince), ("covered_through", toJson b.coveredThrough),
-  ("observed_changes", toJson (b.observedEffects.map effectJson))]
-private def statementJson (s : SqlStatement) : Json :=
-  Json.mkObj [("sql", .str s.sql), ("params", toJson s.parameters)]
 private def stageJson (c : Case) : Json :=
   let tx := stage_transaction database.writer c.request c.capture.changes
   Json.mkObj [("transaction_id", .str tx.transaction_id),
@@ -59,10 +23,7 @@ private def captureResult (c : Case) : String :=
     | .internal_error .invalid_capture _ => "invalid_capture"
     | _ => "other_error"
 private def jsonCase (c : Case) (modelAccepts : Option Bool := none) : Json := Json.mkObj <| [
-  ("name", .str c.name), ("request", Json.mkObj [("attempt_id", .str c.request.attempt_id),
-    ("batch", batchJson c.request.batch)]),
-  ("capture", Json.mkObj [("changes", toJson (c.capture.changes.map capturedJson)),
-    ("enumerated_roots", toJson c.capture.enumerated_roots)]),
+  ("name", .str c.name), ("request", requestJson c.request), ("capture", captureJson c.capture),
   ("start", statementJson (StageSql.start_attempt c.request.attempt_id)),
   ("fail", statementJson (StageSql.fail_attempt c.request.attempt_id)),
   ("expected", Json.mkObj [("admitted", toJson (admits_load database watcher c.request)),

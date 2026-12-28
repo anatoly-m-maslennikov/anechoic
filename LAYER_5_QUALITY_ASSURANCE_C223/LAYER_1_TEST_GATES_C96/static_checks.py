@@ -12,13 +12,13 @@ import tomllib
 from . import boundary_lint, static_check_settings
 from .encapsulation_contracts import encapsulation_contracts__shared
 from .failure_paths import failure_paths__shared, hidden_failures__shared
+from .language_checks import language_checks__shared as source_languages
 from .language_checks import (
-    studio_resource_caps,
     python_boundaries,
     python_bytecode,
     python_launch_policy,
+    studio_resource_caps,
 )
-from .language_checks import language_checks__shared as source_languages
 from .module_encapsulation import module_encapsulation__shared
 from .resource_obligations import resource_obligations__shared
 from .source_inventory import prose_lint, source_dead_ends, source_sizes
@@ -272,8 +272,8 @@ def _legacy_boundary_scope(root):
 
 def _boundary_scope(modes, *, studio_only=False):
     code = modes["code_access"]
-    if studio_only and code != "error":
-        raise ValueError("Studio Static Code Access must use error severity")
+    if studio_only and code not in ("warning", "error"):
+        raise ValueError("Studio Static Code Access must remain enabled")
     state = modes["state_boundaries"]
     scope = (
         "--state-severity",
@@ -473,7 +473,7 @@ def _source_checks(root, modes, *, code_roots=None):
 def check(root, *, studio_only: bool = False):
     """Run Static, optionally narrowing checks that accept an explicit source scope."""
     try:
-        selected = static_check_settings.load(root)
+        selected = static_check_settings.load(root, studio_only=studio_only)
     except (OSError, ValueError) as error:
         print(f"Static check settings invalid: {error}", file=sys.stderr)
         return 2

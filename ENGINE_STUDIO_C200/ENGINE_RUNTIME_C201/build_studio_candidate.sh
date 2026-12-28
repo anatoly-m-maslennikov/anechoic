@@ -183,7 +183,7 @@ fi
 PYTHONPATH="$PWD:$PWD/$studio:$PWD/LAYER_5_QUALITY_ASSURANCE_C223:$PWD/LAYER_6_RELEASE_C27" \
     STUDIO_BOUNDARY_MODEL="$static_model" STUDIO_BOUNDARY_MODEL_SHA256="$static_model_digest" \
     STUDIO_BOUNDARY_REALIZATION="$realization" STUDIO_BOUNDARY_CARRIERS="$carrier_pins" \
-    C46_FORMAL_PYTHON="$engine_python" \
+    PYTHONDONTWRITEBYTECODE=1 LEAN_BIN="$host_package/lean/bin/lean" C46_FORMAL_PYTHON="$engine_python" \
     "$engine_python" -B -m LAYER_1_TEST_GATES_C96.test_suite__pub --phase static --studio-source-scope \
     > "$evidence/static.log" 2>&1 || rc=$?
 printf '%s\n' "$rc" > "$evidence/static.exit"

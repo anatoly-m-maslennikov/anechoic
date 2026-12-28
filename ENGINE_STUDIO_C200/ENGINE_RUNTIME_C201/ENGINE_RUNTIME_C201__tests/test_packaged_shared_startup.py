@@ -1,21 +1,32 @@
 """Focused checks of fixed-path packaged preflight and Engine C202 ownership."""
 
 import json
+import os
 from collections.abc import Callable
+from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from stat import S_IMODE
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 from pydantic import BaseModel
 
+from ...LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import C209Adapter
+from ...LIBRARIES.schema_setup.declarations import owner_catalog
 from ...LIBRARIES.schema_setup.schema_setup__shared import OwnerCatalog
 from ...PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relations__shared import (
     ImageBasis,
     PublishedLayout,
 )
-from .. import _c202_process, _resident_staging, packaged_admission
+from .. import (
+    _atomic_resident,
+    _c202_process,
+    _loader_replies,
+    _resident_staging,
+    packaged_admission,
+)
 from .._atomic_resident import AtomicPublication, AtomicResidentProject
 from .._loader_launch import LoaderChild, project_launch_row
 from ..packaged_admission import (
@@ -24,11 +35,33 @@ from ..packaged_admission import (
     RetainedStartupUnavailable,
 )
 from ..project_discovery import ProjectSelection
+from .native_fixture import ATOM_ROOT
+
+_NATIVE_BINARY = os.environ.get("C201_TEST_C202_BINARY")
 
 
 class _VerifiedImage(BaseModel):
     basis: str
     recheck: Callable[[], None]
+
+
+class _StartupModelImage(_VerifiedImage):
+    document: dict[str, list[dict[str, str]]]
+
+
+class _StartupProjection(BaseModel):
+    project: str
+    runtime: str
+    instance_id: str
+    database: str
+    storage_id: str
+    server_instance: str
+    declaration: str
+    model: str
+    artifact: str
+
+    def loader_grant(self):
+        return {"model": self.model, "artifact": self.artifact}
 
 
 class PackagedSharedStartupTests(TestCase):
@@ -135,7 +168,13 @@ class PackagedSharedStartupTests(TestCase):
                     ),
                 )
                 resident_a, resident_b = (
-                    AtomicResidentProject(owner, Mock(), {})
+                    AtomicResidentProject(
+                        owner,
+                        Mock(),
+                        {},
+                        startup_id="fixture",
+                        startup_reader=None,
+                    )
                     for owner in (a, b)
                 )
                 for resident in (resident_a, resident_b):
@@ -302,6 +341,7 @@ class PackagedSharedStartupTests(TestCase):
             ("C211", "RO", "read_sql", False),
             ("C217", "RO", "read_sql", False),
             ("C213", "RO", "read_sql", False),
+            ("C201", "RO", "read_sql", False),
             ("C211", "RW", "load_anechoic", False),
             ("C211", "RW", "load_anechoic", True),
             ("C217", "RW", "publish_atoms_and_relations", True),
@@ -317,6 +357,28 @@ class PackagedSharedStartupTests(TestCase):
             )
         for (owner, mode, _, _), ref in statements.items():
             self.assertEqual(opened[owner, mode]["authority_ref"], ref)
+        for project in (retained, fresh):
+            (opening,) = [
+                row
+                for row in config["open_database"]
+                if row["instance_id"] == project.admission.scope.instance_id
+                and row["original_component"] == "C201"
+            ]
+            (query,) = [
+                row
+                for row in config["execute_query"]
+                if row["instance_id"] == project.admission.scope.instance_id
+                and row["original_component"] == "C201"
+            ]
+            self.assertEqual(
+                (opening["operation"], opening["mode"]), ("open_read", "RO")
+            )
+            self.assertEqual(
+                (query["operation"], query["mode"]), ("read_sql", "RO")
+            )
+            self.assertEqual(
+                query["open_authority_ref"], opening["authority_ref"]
+            )
 
         layout = PublishedLayout("definition", "table", "view")
         fresh_row = project_launch_row(self.selections[1], fresh.admission)
@@ -375,6 +437,141 @@ class PackagedSharedStartupTests(TestCase):
                     config["server_instance"],
                 )
         self.assertEqual(target.read_bytes(), b"retained database fixture")
+
+    @skipUnless(
+        _NATIVE_BINARY, "Set C201_TEST_C202_BINARY to the native C202 binary"
+    )
+    def test_atomic_startup_reads_once_opened_c201_port_on_fresh_and_reopen(
+        self,
+    ):
+        assert _NATIVE_BINARY is not None
+        binary = Path(_NATIVE_BINARY).resolve(strict=True)
+        image = self.startup.image
+        document = {"templates": [{"id": "startup-reader-fixture"}]}
+        model = json.dumps(document).encode()
+        image.model.write_bytes(model)
+        verified = _StartupModelImage(
+            basis=sha256(model).hexdigest(), document=document, recheck=Mock()
+        )
+        artifact = "a" * 64
+        startup = replace(
+            self.startup,
+            binary=binary,
+            loader=owner_catalog(ATOM_ROOT, "C211"),
+            projector=owner_catalog(ATOM_ROOT, "C217"),
+            model=owner_catalog(ATOM_ROOT, "C213"),
+            structure=owner_catalog(ATOM_ROOT, "C214", regular_canon=True),
+        )
+
+        def projection_fixture(
+            image, catalog, *, adapter, reader, context, declaration, **_
+        ):
+            return _StartupProjection(
+                project=reader.project,
+                runtime=reader.runtime,
+                instance_id=reader.instance_id,
+                database=reader.database,
+                storage_id=reader.storage_id,
+                server_instance=adapter._server_instance,
+                declaration=declaration,
+                model=verified.basis,
+                artifact=artifact,
+            )
+
+        native_open = C209Adapter.open_read
+        opened = []
+
+        def track_open(adapter, invocation):
+            connection = native_open(adapter, invocation)
+            if connection.original_component == "C201":
+                opened.append(connection)
+            return connection
+
+        def run_branch(state, *, fresh):
+            (owner,), running = startup.prepare_projects(
+                self.selections[:1], state, resident_staging=True
+            )
+            with (
+                running,
+                patch.object(_atomic_resident, "launch_loader") as launch,
+                patch.object(
+                    _loader_replies,
+                    "start_loaders",
+                    return_value=_loader_replies.LoaderStart(
+                        None, None, None, not_dispatched=True
+                    ),
+                ) as start,
+                patch.object(
+                    _atomic_resident,
+                    "read_foreground",
+                    wraps=_atomic_resident.read_foreground,
+                ) as read,
+            ):
+                child = Mock(spec=LoaderChild, writer_ids=("fixture-writer",))
+                child.process = Mock()
+                child.process.poll.return_value = None
+                launch.return_value.__enter__.return_value = child
+                before = len(opened)
+                with _atomic_resident.atomic_resident_projects(
+                    (owner,), state / "c211.sock"
+                ) as (resident,):
+                    self.assertEqual(len(opened), before + 1)
+                    self.assertIsNone(resident.start().stage)
+                    self.assertFalse(
+                        resident._read_startup_foreground("foreground-tick-1")
+                    )
+                    self.assertFalse(
+                        resident._read_startup_foreground("foreground-tick-2")
+                    )
+                    self.assertEqual(len(opened), before + 1)
+                    self.assertEqual(read.call_count, 2)
+                    _, handle, grant, _, expected = read.call_args.args
+                    self.assertIs(handle, opened[-1])
+                    self.assertEqual(handle.mode, "RO")
+                    self.assertEqual(
+                        (grant.original_component, grant.operation),
+                        ("C201", "read_sql"),
+                    )
+                    roster = launch.call_args.args[1]
+                    self.assertEqual(expected.startup_id, roster["launch_id"])
+                    self.assertEqual(
+                        (expected.attempt_id, expected.generation),
+                        start.call_args.args[2:4],
+                    )
+                    self.assertNotEqual(
+                        expected.startup_id, expected.attempt_id
+                    )
+                    self.assertEqual(
+                        (expected.model_sha256, expected.artifact_sha256),
+                        (verified.basis, artifact),
+                    )
+                    self.assertIsNone(resident.readiness)
+                    if fresh:
+                        assert isinstance(owner, PackagedProject)
+                        assert owner._tool_grants is not None
+                        packaged_admission.open_schema(
+                            owner._adapter,
+                            owner._tool_grants[0],
+                            startup.structure,
+                            "fixture-C214",
+                        )
+            return owner.admission.database_path.stat().st_ino
+
+        reopen = self.state.parent / "reopen"
+        reopen.mkdir(mode=0o700)
+        with (
+            patch.object(ImageBasis, "verify", return_value=verified),
+            patch.object(
+                packaged_admission,
+                "prepare_packaged_atomic_projection",
+                side_effect=projection_fixture,
+            ),
+            patch.object(C209Adapter, "open_read", track_open),
+        ):
+            self.assertEqual(
+                run_branch(self.state, fresh=True),
+                run_branch(reopen, fresh=False),
+            )
 
     def test_retained_basis_refusal_does_not_verify_layout_or_retry(self):
         target = self._retained(self.selections[0])

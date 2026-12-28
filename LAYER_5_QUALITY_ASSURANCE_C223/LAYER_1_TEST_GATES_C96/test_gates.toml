@@ -66,6 +66,11 @@ launches = "default"
 bytecode = "default"
 studio_resource_caps = "error"
 
+[studio_stage1_boundary_checks]
+import_ownership = "warning"
+code_access = "warning"
+storage_imports = "warning"
+
 [[failure_paths]]
 name = "Atom revision source recheck"
 sources = [

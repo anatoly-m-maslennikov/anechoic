@@ -30,6 +30,7 @@ from ._types import (
 )
 from ._watcher import ProjectWatcher, Registration, _absolute
 from .load_anechoic__shared import (
+    _AtomicStageNotDispatched,
     _load_anechoic_atomic,
     _writer_admitted,
     load_anechoic,
@@ -60,6 +61,7 @@ class AdmittedProject:
     statement_grant: AdmissionContext = field(repr=False)
     batch_grant: BatchAdmissionContext = field(repr=False)
     projection: AtomicProjectionGrant | None = field(default=None, repr=False)
+    startup_id: str | None = None
 
     def verify(self) -> None:
         """Verify the writer and grants against the issuing adapter.
@@ -146,14 +148,16 @@ def _correlates_error(
 ) -> bool:
     """Match EP23 failure evidence to the confirmed transaction sequence.
 
-    An empty sequence has no confirmed attempt start. EP23 skips the failure
-    marker after an unknown stage commit; otherwise, after a confirmed start,
-    a missing marker receipt must have a corresponding marker error.
+    An empty sequence has no confirmed attempt start. An atomic stage that
+    was not dispatched is terminal with only its start receipt and no marker.
+    An unknown stage commit likewise skips the marker but remains unresolved.
     """
     additional = error.additional_errors
+    start = attempt_id + "/start"
+    if isinstance(error, _AtomicStageNotDispatched):
+        return atomic and transactions == (start,) and not additional
     if not transactions:
         return not additional
-    start = attempt_id + "/start"
     if atomic and error.code == "projection_failed":
         return (
             transactions == (start, attempt_id + "/stage") and not additional
@@ -319,6 +323,11 @@ class ProjectRegistrations:
                     server_instance=project.server_instance,
                     projection_basis=basis,
                     checked_projection=statements,
+                    startup_id=(
+                        project.startup_id
+                        if request.phase == "foreground"
+                        else None
+                    ),
                 )
             except LoadError as error:
                 reply = PipelineReply(

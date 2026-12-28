@@ -10,6 +10,7 @@ from pydantic.dataclasses import dataclass
 from ._c202_process import ServerUnavailable
 from ._loader_launch import launch_loader
 from ._resident_staging import ResidentStaging, _binding
+from ._startup_marker import ForegroundSelection, read_foreground
 
 
 @dataclass(
@@ -42,11 +43,16 @@ class AtomicPublication:
 class AtomicResidentProject:
     """Hold the exact foreground receipt and its independently bound tool ports."""
 
-    def __init__(self, owner, staging, projection):
+    def __init__(
+        self, owner, staging, projection, *, startup_id, startup_reader
+    ):
         self._owner = owner
         self.staging = staging
         self._projection = projection.copy()
+        self._startup_id = startup_id
+        self._startup_reader = startup_reader
         self._lifecycle = RLock()
+        self._foreground: ForegroundSelection | None = None
         self._publication: AtomicPublication | None = None
         self._tools = None
         self._stopped = False
@@ -86,16 +92,35 @@ class AtomicResidentProject:
                 raise RuntimeError("No active atomic Project Runtime")
             self._owner._alive()
             self.staging.require_alive()
-            instance = self.admission.scope.instance_id
-            attempt, generation = f"start-{instance}", f"generation-{instance}"
+            scope = self.admission.scope
+            instance = scope.instance_id
+            selection = AtomicStageSelection(
+                f"start-{instance}", f"generation-{instance}"
+            )
+            _, _, read = self._startup_reader
+            self._foreground = ForegroundSelection(
+                project=scope.project,
+                runtime=scope.runtime,
+                instance_id=instance,
+                database=read.database,
+                storage_id=read.storage_id,
+                server_instance=self.admission.server_instance,
+                startup_id=self._startup_id,
+                attempt_id=selection.attempt_id,
+                generation=selection.generation,
+                model_sha256=self._projection["model"],
+                artifact_sha256=self._projection["artifact"],
+            )
             reply = self.staging.start(
-                attempt, generation, projection=self._projection
+                selection.attempt_id,
+                selection.generation,
+                projection=self._projection,
             )
             if reply.stage is None:
                 self.uncertain = reply.registration_settlement == "unknown"
                 return reply
             self._publication = AtomicPublication(
-                AtomicStageSelection(attempt, generation),
+                selection,
                 self._projection["model"],
                 self._projection["artifact"],
                 AtomicStageCommit(**reply.stage["database_commit"]),
@@ -115,6 +140,16 @@ class AtomicResidentProject:
                 self._publication = None
                 raise
             return reply
+
+    def _read_startup_foreground(self, invocation: str) -> bool:
+        """Observe one tick on the held reader without changing readiness."""
+        with self._lifecycle:
+            if self._stopped or self._foreground is None:
+                raise RuntimeError("No active foreground startup selection")
+            adapter, handle, context = self._startup_reader
+            return read_foreground(
+                adapter, handle, context, invocation, self._foreground
+            )
 
     def bind_lifecycle(self):
         with self._lifecycle:
@@ -154,19 +189,20 @@ def atomic_resident_projects(owners, address):
             "Atomic Projects require one admitted shared C202 server"
         )
     ((socket, server),) = bindings
-    rows = [owner.prepare_atomic_loader() for owner in owners]
+    prepared = [owner.prepare_atomic_loader() for owner in owners]
     watcher = uuid4().hex
+    launch_id = uuid4().hex
     roster = {
-        "launch_id": uuid4().hex,
+        "launch_id": launch_id,
         "watcher_id": watcher,
         "server_instance": server,
         "c202_socket": str(socket),
-        "projects": rows,
+        "projects": [row for row, _ in prepared],
     }
     with launch_loader(address, roster) as child, ExitStack() as stops:
         residents = []
-        for owner, row, writer in zip(
-            owners, rows, child.writer_ids, strict=True
+        for owner, (row, startup_reader), writer in zip(
+            owners, prepared, child.writer_ids, strict=True
         ):
             staging = ResidentStaging(
                 child, _binding(owner, row, watcher), writer
@@ -174,7 +210,13 @@ def atomic_resident_projects(owners, address):
             identity = {
                 name: row["projection"][name] for name in ("model", "artifact")
             }
-            resident = AtomicResidentProject(owner, staging, identity)
+            resident = AtomicResidentProject(
+                owner,
+                staging,
+                identity,
+                startup_id=launch_id,
+                startup_reader=startup_reader,
+            )
             stops.callback(resident.stop)
             residents.append(resident)
         yield tuple(residents)

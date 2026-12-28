@@ -66,6 +66,7 @@ class _RetainedResidentGrants:
     projection_write: OwnerGrants
     lifecycle: tuple[OwnerGrants, OwnerGrants, OwnerGrants] | None
     query: OwnerGrants | None
+    startup_read: OwnerGrants
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,7 @@ class _ProjectGrants:
     projection_read: OwnerGrants
     lifecycle: tuple[OwnerGrants, OwnerGrants, OwnerGrants] | None
     query: OwnerGrants | None
+    startup_read: OwnerGrants | None = None
 
     @property
     def storage_id(self) -> str:
@@ -133,7 +135,12 @@ def _plan_shared_startup_grants(
             issuer = _Issuer(
                 binding.database, binding.scope, config, ref_prefix=prefix
             )
-            grants.append(issuer.plan(lifecycle=binding.lifecycle))
+            grants.append(
+                issuer.plan(
+                    lifecycle=binding.lifecycle,
+                    resident_staging=resident_staging,
+                )
+            )
     return config, tuple(grants)
 
 
@@ -162,7 +169,17 @@ def issue_startup_grants(
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         json.dump(config, stream)
     return StartupGrants(
-        path, config["server_instance"], token_urlsafe(32), **vars(grants)
+        path,
+        config["server_instance"],
+        token_urlsafe(32),
+        grants.adapter_bearer,
+        grants.create,
+        grants.loader,
+        grants.model,
+        grants.projection_write,
+        grants.projection_read,
+        grants.lifecycle,
+        grants.query,
     )
 
 
@@ -272,6 +289,7 @@ class _Issuer:
                 ),
                 tools,
                 query,
+                self.owner("C201", "RO", (("read_sql", False),)),
             )
         return _RetainedProjectGrants(
             self.bearer,
@@ -281,7 +299,7 @@ class _Issuer:
             resident,
         )
 
-    def plan(self, *, lifecycle) -> _ProjectGrants:
+    def plan(self, *, lifecycle, resident_staging=False) -> _ProjectGrants:
         if self._expected_file_identity is not None:
             raise ValueError("Cannot provision an existing Project database")
         create = self.context("C201", "provision_database")
@@ -318,4 +336,7 @@ class _Issuer:
             projection_read,
             tools,
             query,
+            self.owner("C201", "RO", (("read_sql", False),))
+            if resident_staging
+            else None,
         )

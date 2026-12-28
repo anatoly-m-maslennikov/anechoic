@@ -1,10 +1,10 @@
 """Verify Test Package ownership without building a Realization Graph."""
 
+import unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 from LAYER_1_TEST_GATES_C96.gate_suite import (
     static_checks,
@@ -64,7 +64,22 @@ class TestPackageImportRuleTests(unittest.TestCase):
         self.write(policy._SUITE, "from alpha.alpha__tests import helper\n")
         status, errors = self.diagnostics()
         self.assertEqual(1, status)
-        self.assertIn(f"Test Package import denied: {_PRIVATE}", errors)
+        self.assertIn(
+            f"{policy._SUITE}:1: Test Package import denied: {_PRIVATE}",
+            errors,
+        )
+
+    def test_suite_cannot_import_unregistered_shared_entries(self):
+        target = f"{_STUDIO}/alpha/alpha__tests/other__shared.py"
+        self.write(target, "")
+        self.write(
+            policy._SUITE, "from alpha.alpha__tests import other__shared\n"
+        )
+        status, errors = self.diagnostics()
+        self.assertEqual(1, status)
+        self.assertIn(
+            f"{policy._SUITE}:1: Test Package import denied: {target}", errors
+        )
 
     def test_shared_support_is_available_only_to_test_code(self):
         shared = f"{_STUDIO}/alpha/test_support/test_support__shared.py"

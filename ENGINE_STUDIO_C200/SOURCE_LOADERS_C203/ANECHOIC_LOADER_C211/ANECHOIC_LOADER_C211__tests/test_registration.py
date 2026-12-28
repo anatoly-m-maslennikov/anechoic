@@ -11,14 +11,26 @@ from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from uuid import uuid4
 
+import pytest
 from c211_process import check
+from pydantic import BaseModel
 from test_project_watcher import _ControlledObserver, _IdleEmitter
 from watchdog.events import FileModifiedEvent
 
+from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
+    AdmissionContext,
+    BatchAdmissionContext,
+    C209Adapter,
+    DatabaseNotDispatched,
+)
 from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210 import file_adapter__shared
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211 import (
     _registration,
+)
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._atomic_launch import (
+    AtomicProjectionGrant,
 )
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._loader_endpoints import (
     LoaderEndpoints,
@@ -34,6 +46,8 @@ from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._loader_wire im
 )
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     Change,
+    CommitReceipt,
+    Scope,
     WatcherAdmission,
 )
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._watcher import (
@@ -775,3 +789,338 @@ class RegistrationTests(unittest.TestCase):
             )
 
         check(self.binary, registration_cases=verify)
+
+
+def _fixture_projection(
+    *, coverage="true", filter_rows="", foreign_generation=False, extra=()
+):
+    generation = (
+        "?::VARCHAR || '/foreign'" if foreign_generation else "?::VARCHAR"
+    )
+    return AtomicProjectionGrant.decode(
+        {
+            "model": "0" * 64,
+            "artifact": "1" * 64,
+            "statements": [
+                {"sql": "SELECT ?", "parameters": [{"bind": "project_path"}]},
+                *extra,
+                {
+                    "sql": (
+                        f"SELECT a.attempt_id AS attempt, {generation} AS generation, "  # noqa: S608 - fixed test fragments
+                        "?::VARCHAR AS model, ?::VARCHAR AS artifact, "
+                        f"{coverage} AS coverage_ok FROM anechoic_loader.stg_ops_load_attempts a "
+                        f"{filter_rows} WHERE a.attempt_id = ?"
+                    ),
+                    "parameters": [
+                        {"bind": slot}
+                        for slot in (
+                            "generation",
+                            "model",
+                            "artifact",
+                            "attempt",
+                        )
+                    ],
+                },
+            ],
+        }
+    )
+
+
+class _TestCredential(BaseModel):
+    socket_path: Path
+    instance_id: str
+    component: str
+    token: str
+    operations: tuple[str, ...]
+
+
+def test_atomic_stage_not_dispatched_retains_start_and_allows_exact_removal(
+    tmp_path, monkeypatch
+):
+    root = tmp_path.resolve()
+    scope = Scope("project", "runtime", "instance")
+    opening = AdmissionContext(
+        scope.project,
+        scope.runtime,
+        scope.instance_id,
+        "database",
+        "storage",
+        "target",
+        "open_write",
+        "open",
+        original_component="C211",
+    )
+    statement = replace(
+        opening, operation="load_anechoic", authority_ref="statement"
+    )
+    batch = BatchAdmissionContext(
+        **(vars(statement) | {"authority_ref": "batch"})
+    )
+    adapter = C209Adapter(
+        root / "db.sock",
+        opening,
+        credential=_TestCredential(
+            socket_path=root / "db.sock",
+            instance_id=scope.instance_id,
+            component="C209",
+            token=uuid4().hex,
+            operations=(
+                "open_database",
+                "execute_query",
+                "execute_query_batch",
+            ),
+        ),
+        server_instance="server",
+    )
+    started = CommitReceipt("writer", "start-1/start", "native-start")
+    refusal = DatabaseNotDispatched("C202 connection was not established")
+    writes = []
+
+    def call(route, request, *, effectful, verify):
+        if route == "/open_database":
+            assert not effectful
+            reply = dict(request, connection_id=started.connection_id)
+        else:
+            assert route == "/execute_query" and effectful
+            transaction = request["execution"]["transaction_id"]
+            writes.append(transaction)
+            if transaction == "start-1/stage":
+                assert request["authority_ref"] == batch.authority_ref
+                raise refusal
+            assert transaction == started.transaction_id
+            reply = {
+                "invocation_id": transaction,
+                "outcome": dict(asdict(started), settlement="committed"),
+                "results": [None],
+            }
+        assert verify(reply, request)
+        return reply
+
+    monkeypatch.setattr(adapter, "_call", call)
+    project = RegistrationTests.project(
+        root,
+        scope,
+        adapter,
+        adapter.open_write("open"),
+        statement,
+        batch,
+        "server",
+    )
+    projection = _fixture_projection()
+    project = replace(project, projection=projection, startup_id="launch")
+    backend = _ControlledObserver(_IdleEmitter)
+    monkeypatch.setattr(file_adapter__shared, "Observer", lambda: backend)
+    watcher = ProjectWatcher("shared-watcher")
+    try:
+        owner = _registration.ProjectRegistrations(watcher)
+        endpoints = LoaderEndpoints((project,), owner)
+        binding = json.loads(json.dumps(asdict(project_binding(project))))
+        registration = {"project": binding, "attempt_id": "start-1"}
+
+        def exchange(method, context):
+            reply = dispatch(
+                endpoints,
+                {
+                    "method": method,
+                    "folder": project.folder,
+                    "context": context,
+                },
+            )
+            return json.loads(json.dumps(reply))
+
+        with patch.object(
+            _registration, "_correlates", wraps=_registration._correlates
+        ) as correlation:
+            reply = exchange(
+                "start_loaders",
+                {
+                    **registration,
+                    "foreground_generation": "generation-1",
+                    "projection": projection.identity,
+                },
+            )
+        correlation.assert_called_once()
+        observed, request, writer, basis = correlation.call_args.args
+        assert observed.error is not None
+        assert observed.error.code == "server_unavailable"
+        assert observed.error.cause is refusal
+        assert observed.confirmed_effects == (started,)
+        assert observed.additional_errors == ()
+        assert not observed.is_unknown
+        assert reply == {
+            "registration": registration,
+            "staging": {
+                "error": {
+                    "code": "server_unavailable",
+                    "trace": None,
+                    "additional_errors": [],
+                },
+                "confirmed_effects": [asdict(started)],
+                "warnings": [],
+            },
+        }
+        unphased = _registration.LoadError(
+            observed.error.code, cause=refusal, confirmed_effects=(started,)
+        )
+        assert not _registration._correlates(
+            replace(observed, error=unphased), request, writer, basis
+        )
+        assert not _registration._correlates(observed, request, writer)
+        assert not _registration._correlates(
+            observed, request, replace(writer, connection_id="foreign"), basis
+        )
+        retained = owner.registered(scope)
+        assert retained is not None and retained.attempt_id == "start-1"
+        with pytest.raises(KeyError):
+            owner.remove(replace(retained), "stop-foreign")
+        path = root / "extra/b.md"
+        backend.deliver(path.parent, True, FileModifiedEvent(str(path)))
+        assert owner.drain() == ()
+        removal = {
+            "project": binding,
+            "registered_by": "start-1",
+            "invocation_id": "stop-1",
+        }
+        assert "error" in exchange(
+            "stop_loaders", removal | {"registered_by": "other"}
+        )
+        assert exchange("stop_loaders", removal) == {"removal": removal}
+        assert owner.registered(scope) is None
+        assert backend.scheduled() == set()
+        assert writes == ["start-1/start", "start-1/stage"]
+    finally:
+        watcher.close()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("C211_TEST_C202"), reason="requires pinned native C202"
+)
+@pytest.mark.parametrize(
+    "case",
+    (
+        "missing-startup",
+        "blank-startup",
+        "exact",
+        "missing",
+        "incomplete",
+        "foreign-generation",
+        "duplicate",
+        "missing-target",
+    ),
+)
+def test_atomic_foreground_completion_against_active_ddl(case, monkeypatch):
+    backend = _ControlledObserver(_IdleEmitter)
+    monkeypatch.setattr(file_adapter__shared, "Observer", lambda: backend)
+    watcher = ProjectWatcher("shared-watcher")
+    owner = _registration.ProjectRegistrations(watcher, _new_id=lambda: "next")
+
+    def verify(
+        root,
+        scope,
+        rows,
+        adapter,
+        writer,
+        statement,
+        batch,
+        _sock,
+        _via,
+        server,
+    ):
+        project = RegistrationTests.project(
+            root, scope, adapter, writer, statement, batch, server
+        )
+        projection = _fixture_projection(
+            coverage="false" if case == "incomplete" else "true",
+            foreign_generation=case == "foreign-generation",
+            filter_rows={
+                "missing": "CROSS JOIN (SELECT 1 WHERE false)",
+                "duplicate": "CROSS JOIN range(2)",
+            }.get(case, ""),
+            extra=(
+                {
+                    "sql": "UPDATE anechoic_loader.stg_ops_load_attempts SET status = 'failed' WHERE attempt_id = ?",
+                    "parameters": ["initial"],
+                },
+            )
+            if case == "missing-target"
+            else (),
+        )
+        startup = {"missing-startup": None, "blank-startup": " \t"}.get(
+            case, "launch"
+        )
+        project = replace(project, projection=projection, startup_id=startup)
+        reply = owner.start(project, "initial", "first").staging
+        marker_sql = (
+            "SELECT attempt_id, status, generation, generation_no, retained, startup_id, "
+            "project_id, runtime_id, instance_id, database_id, storage_id, server_instance, "
+            "model_sha256, artifact_sha256, stage_transaction_id "
+            "FROM anechoic_loader.stg_ops_load_attempts ORDER BY generation_no"
+        )
+        if case != "exact":
+            assert reply.result is None and reply.error is not None
+            assert rows("SELECT filepath FROM anechoic_loader.stg_atoms") == []
+            if not (startup and startup.strip()):
+                assert reply.error.code == "invalid_input"
+                assert reply.confirmed_effects == ()
+                assert rows(marker_sql) == []
+            else:
+                assert reply.error.code == "transaction_aborted"
+                assert [r.transaction_id for r in reply.confirmed_effects] == [
+                    "initial/start",
+                    "initial/failed",
+                ]
+                assert rows(marker_sql) == [
+                    ["initial", "failed", None, None, False, *([None] * 10)]
+                ]
+            return
+
+        assert reply.result is not None and reply.error is None
+        assert [r.transaction_id for r in reply.confirmed_effects] == [
+            "initial/start",
+            "initial/stage",
+        ]
+        initial = [
+            "initial",
+            "done",
+            "first",
+            1,
+            True,
+            "launch",
+            scope.project,
+            scope.runtime,
+            scope.instance_id,
+            writer.database,
+            writer.storage_id,
+            server,
+            projection.model,
+            projection.artifact,
+            "initial/stage",
+        ]
+        assert rows(marker_sql) == [initial]
+        path = root / "extra/b.md"
+        backend.deliver(path.parent, True, FileModifiedEvent(str(path)))
+        (continuous,) = owner.drain()
+        assert isinstance(continuous.outcome, _registration.PipelineReply)
+        assert (
+            continuous.outcome.result is not None
+            and continuous.outcome.error is None
+        )
+        assert rows(marker_sql) == [
+            initial,
+            [
+                "c211-attempt-next",
+                "done",
+                "c211-generation-next",
+                2,
+                True,
+                *([None] * 10),
+            ],
+        ]
+
+    try:
+        check(
+            Path(os.environ["C211_TEST_C202"]).resolve(strict=True),
+            registration_cases=verify,
+        )
+    finally:
+        watcher.close()

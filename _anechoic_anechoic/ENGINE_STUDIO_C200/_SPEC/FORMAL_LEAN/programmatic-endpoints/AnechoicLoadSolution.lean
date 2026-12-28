@@ -62,7 +62,7 @@ def access : Api.Access where
 def contract (binding : Api.IpcBinding) : Api.IpcContract access where
   binding := binding
   call_scope := .project_runtime_instance
-  caller := .only [.component "Engine Runtime", .component "Source Loaders"]
+  caller := .only []
   input := .call "load_anechoic" LoadRequest
   output := PipelineReply StagingCommit
   typed_errors := PipelineReply.typed_errors StagingCommit

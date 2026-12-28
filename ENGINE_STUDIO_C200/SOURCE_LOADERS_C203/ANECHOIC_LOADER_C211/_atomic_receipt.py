@@ -34,9 +34,23 @@ class IssuedAtomicLoad:
     format_issues: tuple[str, ...]
 
 
+def _matches_startup(phase: str, startup_id: str | None) -> bool:
+    if phase == "foreground":
+        return isinstance(startup_id, str) and bool(startup_id.strip())
+    return startup_id is None
+
+
 def require_projection_basis(
-    request, writer, server_instance, basis, checked_projection
+    request,
+    writer,
+    server_instance,
+    basis,
+    checked_projection,
+    *,
+    startup_id: str | None,
 ):
+    if not _matches_startup(request.phase, startup_id):
+        raise LoadError("invalid_input")
     if (
         not checked_projection
         or request.scope != basis.scope
@@ -55,14 +69,30 @@ def require_projection_basis(
 
 
 def issue_atomic_load(
-    request, changes, writer, server_instance, basis, checked_projection
+    request,
+    changes,
+    writer,
+    server_instance,
+    basis,
+    checked_projection,
+    *,
+    startup_id: str | None,
 ):
     """Apply only the projection program paired by the issuer to this attempt."""
     require_projection_basis(
-        request, writer, server_instance, basis, checked_projection
+        request,
+        writer,
+        server_instance,
+        basis,
+        checked_projection,
+        startup_id=startup_id,
     )
     statements, checked_index = atomic_stage_transaction(
-        request, changes, checked_projection
+        request,
+        changes,
+        checked_projection,
+        basis=basis,
+        startup_id=startup_id,
     )
     paths = tuple(
         dict.fromkeys(

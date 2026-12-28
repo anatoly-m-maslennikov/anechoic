@@ -1,4 +1,5 @@
 import AnechoicLoadSolution
+import DraftC211ForegroundCompletion
 
 namespace Anechoic.AnechoicLoad.AtomicReview
 open Lean LocalDatabase Foreground
@@ -68,21 +69,25 @@ def versionWrites (foreground : Bool) (rows : Json) : List SqlStatement :=
    ⟨"DROP TABLE temp.main.c211_capture;", []⟩]
 
 structure ProjectionStatements where
-  first : SqlStatement
-  rest : List SqlStatement
+  body : List SqlStatement
+  result : SqlStatement
 
-def plan (writer : Connection .rw) (attempt generation : String) (previous : Option String)
-    (foreground : Bool) (rows : Json) (issues : List SqlStatement) (projection : ProjectionStatements) : TransactionRequest :=
-  ⟨writer, attempt ++ "/stage", allocate attempt previous foreground,
-    versionWrites foreground rows ++ issues ++ [projection.first] ++ projection.rest ++ [finish attempt generation, dropPin]⟩
+private def plan (writer : Connection .rw) (attempt generation model artifact : String)
+    (previous : Option String) (startup : Option StartupBinding) (rows : Json)
+    (issues : List SqlStatement) (projection : ProjectionStatements) : TransactionRequest :=
+  let completion := match startup with
+    | some marker => [guardedFinish marker attempt generation model artifact projection.result]
+    | none => [projection.result, finish attempt generation]
+  ⟨writer, attempt ++ "/stage", allocate attempt previous startup.isSome,
+    versionWrites startup.isSome rows ++ issues ++ projection.body ++ completion ++ [dropPin]⟩
 
-theorem completion_after_projection (writer : Connection .rw) (attempt generation : String)
-    (previous : Option String) (foreground : Bool) (rows : Json) (issues : List SqlStatement)
-    (projection : ProjectionStatements) :
-    let tx := plan writer attempt generation previous foreground rows issues projection
-    tx.first = allocate attempt previous foreground ∧
-    tx.rest = versionWrites foreground rows ++ issues ++ [projection.first] ++ projection.rest ++ [finish attempt generation, dropPin] :=
-  ⟨rfl, rfl⟩
+theorem completion_after_projection (writer : Connection .rw) (attempt generation model artifact : String)
+    (startup : StartupBinding) (rows : Json) (issues : List SqlStatement) (projection : ProjectionStatements) :
+    let tx := plan writer attempt generation model artifact none (some startup) rows issues projection
+    tx.first = allocate attempt none true ∧
+    tx.rest = versionWrites true rows ++ issues ++ projection.body ++
+      [guardedFinish startup attempt generation model artifact projection.result, dropPin] := by
+  simp [plan, List.append_assoc]
 
 private def stage_carriers (changes : List CapturedChange) : Json :=
   let captures := changes.foldl (init := ({} : Std.HashMap String CarrierCapture)) fun rows item =>
@@ -117,22 +122,25 @@ structure CheckedProjectionBasis where
   model : String
   artifact : String
   writes : ProjectionStatements
+  startup : Option StartupBinding
 
 def CheckedProjectionBasis.matches (projection : CheckedProjectionBasis) (database : ProjectDatabase)
     (request : LoadRequest) : Bool :=
   let batch := request.batch
   projection.scope == batch.scope && projection.scope == database.scope &&
     projection.database == database.writer.database && projection.attempt == request.attempt_id &&
-    projection.generation == batch.generation && !projection.model.isEmpty && !projection.artifact.isEmpty
+    projection.generation == batch.generation && !projection.model.isEmpty && !projection.artifact.isEmpty &&
+    (batch.phase == .foreground) == projection.startup.isSome &&
+    (projection.startup.all (·.matches database))
 
 def prepareCapture (database : ProjectDatabase) (request : LoadRequest)
     (changes : List CapturedChange) (projection : CheckedProjectionBasis) : Except String TransactionRequest := do
   let batch := request.batch
   unless projection.matches database request do
     throw "C217 projection basis does not match the admitted C211 attempt"
-  return plan database.writer request.attempt_id batch.generation batch.previousGeneration
-    (batch.phase == .foreground) (stage_carriers changes) (ingestion_statements request.attempt_id changes)
-    projection.writes
+  return plan database.writer request.attempt_id batch.generation projection.model projection.artifact
+    batch.previousGeneration projection.startup (stage_carriers changes)
+    (ingestion_statements request.attempt_id changes) projection.writes
 
 structure IssuedLoad where
   private mk ::
@@ -164,7 +172,8 @@ def issueCapture (database : ProjectDatabase) (request : LoadRequest)
   let issues := (changes.filterMap fun entry => match entry.carrier with
     | .malformed issue => some issue.filepath
     | _ => none).eraseDups
-  return ⟨projection, tx, tx.rest.length - 2, request.batch, issues⟩
+  let checkedIndex := tx.rest.length - (if projection.startup.isSome then 1 else 2)
+  return ⟨projection, tx, checkedIndex, request.batch, issues⟩
 
 private def coverageMatches (p : CheckedProjectionBasis) (rows : QueryRows) : Bool :=
   rows.columns.map (·.name) == ["attempt", "generation", "model", "artifact", "coverage_ok"] &&

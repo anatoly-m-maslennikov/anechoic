@@ -4,7 +4,6 @@ import json
 
 from ._types import IngestionIssue, StagedAtom
 
-
 START_ATTEMPT = (
     "INSERT INTO anechoic_loader.stg_ops_load_attempts "
     "(attempt_id, status) VALUES (?, 'started');"
@@ -112,7 +111,7 @@ def _version_statements(captures, foreground, *, attempt):
             ],
         ),
         (
-            "UPDATE anechoic_loader.stg_atoms AS old SET valid_until = "
+            "UPDATE anechoic_loader.stg_atoms AS old SET valid_until = "  # noqa: S608 - fixed generation expression; values bound
             + serial
             + " WHERE old.valid_until IS NULL AND (EXISTS "
             "(SELECT 1 FROM temp.main.c211_capture AS captured WHERE captured.filepath = old.filepath "
@@ -122,7 +121,7 @@ def _version_statements(captures, foreground, *, attempt):
             [*pin_params, foreground],
         ),
         (
-            "INSERT INTO anechoic_loader.stg_atoms (filepath, valid_from, filename, header, content) "
+            "INSERT INTO anechoic_loader.stg_atoms (filepath, valid_from, filename, header, content) "  # noqa: S608 - fixed generation expression; values bound
             "SELECT captured.filepath, "
             + serial
             + ", captured.filename, captured.header, captured.content "
@@ -134,7 +133,47 @@ def _version_statements(captures, foreground, *, attempt):
     ]
 
 
-def atomic_stage_transaction(request, changes, checked_projection):
+def _guarded_finish(basis, startup_id, result):
+    """Lower DraftC211ForegroundCompletion.guardedFinish in its result slot."""
+    sql, parameters = result
+    return (
+        f"WITH observed AS MATERIALIZED ({sql}), coverage AS ("  # noqa: S608 - admitted C217 SQL; all values bound
+        "SELECT CASE WHEN count(*) = 1 AND coalesce(bool_and(attempt = ? AND generation = ? AND "
+        "model = ? AND artifact = ? AND coverage_ok IS TRUE), false) "
+        "THEN true ELSE error('Expected one exact covered foreground result') END AS exact FROM observed"
+        "), completed AS (UPDATE anechoic_loader.stg_ops_load_attempts SET status = 'done', generation = ?, "
+        f"generation_no = {_GENERATION_PIN}, retained = true, "
+        "startup_id = ?, project_id = ?, runtime_id = ?, instance_id = ?, database_id = ?, storage_id = ?, "
+        "server_instance = ?, model_sha256 = ?, artifact_sha256 = ?, stage_transaction_id = attempt_id || '/stage' "
+        "FROM coverage WHERE exact AND attempt_id = ? AND status = 'started' "
+        "RETURNING attempt_id AS attempt, generation, model_sha256 AS model, artifact_sha256 AS artifact) "
+        "SELECT first(attempt) AS attempt, first(generation) AS generation, first(model) AS model, "
+        "first(artifact) AS artifact, CASE WHEN count(*) = 1 THEN true "
+        "ELSE error('Expected one foreground completion') END AS coverage_ok FROM completed;",
+        [
+            *parameters,
+            basis.attempt,
+            basis.generation,
+            basis.model,
+            basis.artifact,
+            basis.generation,
+            startup_id,
+            basis.scope.project,
+            basis.scope.runtime,
+            basis.scope.instance_id,
+            basis.database,
+            basis.storage_id,
+            basis.server_instance,
+            basis.model,
+            basis.artifact,
+            basis.attempt,
+        ],
+    )
+
+
+def atomic_stage_transaction(
+    request, changes, checked_projection, *, basis, startup_id
+):
     """Compose the bound C217 program after staging, before the final transition."""
     if not checked_projection:
         raise ValueError("Expected the issued C217 projection statements")
@@ -158,16 +197,19 @@ def atomic_stage_transaction(request, changes, checked_projection):
         *checked_projection,
     ]
     projection_result_index = len(statements) - 1
-    statements.extend(
-        [
+    if foreground:
+        statements[projection_result_index] = _guarded_finish(
+            basis, startup_id, statements[projection_result_index]
+        )
+    else:
+        statements.append(
             (
                 "WITH completed AS (UPDATE anechoic_loader.stg_ops_load_attempts SET status='done',generation=?,"
                 "generation_no=(SELECT number FROM temp.main.c211_attempt_generation),retained=true "
                 "WHERE status='started' AND attempt_id=? RETURNING attempt_id) "
                 "SELECT CASE WHEN count(*)=1 THEN true ELSE error('Invalid staged attempt completion') END FROM completed;",
                 [request.generation, attempt],
-            ),
-            ("DROP TABLE temp.main.c211_attempt_generation;", []),
-        ]
-    )
+            )
+        )
+    statements.append(("DROP TABLE temp.main.c211_attempt_generation;", []))
     return statements, projection_result_index

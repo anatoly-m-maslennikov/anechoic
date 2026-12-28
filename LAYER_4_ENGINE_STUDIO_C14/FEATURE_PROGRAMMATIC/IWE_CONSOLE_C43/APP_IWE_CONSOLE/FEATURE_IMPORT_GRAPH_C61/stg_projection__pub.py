@@ -289,6 +289,7 @@ def _dispatch(root, request):
             request["check_state"],
             request["require_state"],
             check_calls=request.get("check_calls", False),
+            state_authority=request.get("state_authority"),
             storage_import_owners=(
                 StorageImportOwners.model_validate(
                     request["storage_import_owners"]

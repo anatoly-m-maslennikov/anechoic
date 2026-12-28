@@ -1,15 +1,16 @@
 """Check authored boundary declarations against a captured source inventory."""
 
-from pathlib import PurePosixPath
 import sys
+from dataclasses import replace
+from pathlib import PurePosixPath
 
+from FEATURE_PROGRAMMATIC.FEATURE_TOOLS.ADAPTERS_C30.structure.\
+    structure__shared import (
+    build_code_access_ownership,
+)  # fmt: skip
 from FEATURE_PROGRAMMATIC.runtime_contracts.runtime_contracts__shared import (
     check_realization_access,
 )
-from FEATURE_PROGRAMMATIC.FEATURE_TOOLS.ADAPTERS_C30.structure.\
-    structure__shared import (
-        build_code_access_ownership,
-    )  # fmt: skip
 
 from .RESOLUTION.code_access_occurrences import code_access_occurrences
 from .RESOLUTION.RESOLUTION__shared import resolve_realization
@@ -30,6 +31,7 @@ def lint_realization(
     require_state,
     *,
     check_calls=False,
+    state_authority=None,
     storage_import_owners=None,
 ):
     sources = capture(root, None, tuple(config.get("include", ())))
@@ -58,7 +60,12 @@ def lint_realization(
         else 0
     )
     state = (
-        analyze_state(root, sources, ownership, require_lean=require_state)
+        analyze_state(
+            root,
+            sources,
+            _state_ownership(ownership, state_authority),
+            require_lean=require_state,
+        )
         if check_state
         else []
     )
@@ -68,6 +75,22 @@ def lint_realization(
     if storage_import_owners is not None:
         result += (report_storage_imports(sources, storage_import_owners),)
     return result
+
+
+def _state_ownership(ownership, authority):
+    if authority is None:
+        return ownership
+    path = authority["path"]
+    entry = ownership.entries.get(path)
+    if entry is None or entry["kind"] != "package" or entry["fields"]:
+        raise ValueError(
+            f"Cannot bind {authority['ref']} state authority: {path}"
+        )
+    return replace(
+        ownership,
+        entries=ownership.entries
+        | {path: {**entry, "fields": {"boundaries": authority["boundaries"]}}},
+    )
 
 
 def _report_calls(root, config, ownership, sources, snapshot):
