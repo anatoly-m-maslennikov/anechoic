@@ -90,8 +90,8 @@ for root in "$fixture" "$peer"; do
     control="$root/_anechoic_anechoic"
     bucket="$control/01_TIER_1_ARCHITECTURE"
     mkdir -p "$bucket" "$control/LAYER_4_ENGINE_STUDIO_C14" "$root/.anechoic_runtime"
-    # Only this disposable fixed DB directory is writable on read-only roots.
-    chmod a+rwx "$root/.anechoic_runtime"
+    # C202 requires a runtime-owned database directory without shared write bits.
+    chmod 0700 "$root/.anechoic_runtime"
     cp AN-S-3037-SWE-PROJECT_DECLARATION--declare-anechoic.md "$root/"
     cp "_anechoic_anechoic/01_TIER_1_ARCHITECTURE/AN-S-3039-SWE-COMPONENT_DECLARATION--declare-engine-studio.md" \
         "$bucket/"
