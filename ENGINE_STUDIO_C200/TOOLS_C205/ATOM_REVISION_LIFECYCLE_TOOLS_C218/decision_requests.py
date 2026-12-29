@@ -45,9 +45,10 @@ class DeriveDraft:
 
 
 @dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
-class ReadyDraft:
+class StatusChange:
     atom_id: str
-    version: int
+    version: int | None
+    target_status: str
 
 
 def require_text(value, field, *, multiline=False):
@@ -164,17 +165,20 @@ def parse_request(tool, args):
     if not isinstance(args, dict):
         raise TypeError("Expected a tool argument object")
     if tool == CHANGE_STATUS:
-        if (
-            args.keys() != {"atom_id", "version", "target_status"}
-            or args["target_status"] != "ready"
-        ):
-            raise ValueError("Expected an explicit Draft to Ready request")
-        atom_id = require_text(args["atom_id"], "Atom ID")
+        if args.keys() - {"atom_id", "version", "target_status"}:
+            raise ValueError("Unexpected status arguments")
+        atom_id = require_text(args.get("atom_id"), "Atom ID")
         if ATOM_ID.fullmatch(atom_id) is None:
             raise ValueError(
                 "Status change requires a bare Specification Atom ID"
             )
-        return ReadyDraft(atom_id, require_version(args["version"]))
+        version = args.get("version")
+        target = require_text(args.get("target_status"), "target status")
+        return StatusChange(
+            atom_id,
+            None if version is None else require_version(version),
+            target,
+        )
     supported = {
         "atom_id",
         "copy",

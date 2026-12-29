@@ -8,7 +8,7 @@ context:
   template: declared_package
   viewpoint: SWE
 state:
-  status: ready
+  status: archived
   version: 4
   updated_at: '2026-12-26T01:04:00+04:00'
 relations:

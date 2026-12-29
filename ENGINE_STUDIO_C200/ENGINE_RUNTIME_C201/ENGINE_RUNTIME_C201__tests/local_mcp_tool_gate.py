@@ -11,15 +11,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
-from .local_mcp_atom_effects import check_atom_effects
-from .orbstack_mcp_smoke import check_peer_absence, check_session
+from .local_mcp_atom_effects import DISPOSABLE_OWNER, check_atom_effects
+from .orbstack_mcp_smoke import (
+    STUDIO_CARRIER,
+    check_peer_absence,
+    check_session,
+    session_bindings,
+)
 from .stage1_effect_cases import Stage1EffectCases
 
 ENTRYPOINT = "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.runtime_start__shared"
 ROOT_CARRIER = Path("AN-S-3037-SWE-PROJECT_DECLARATION--declare-anechoic.md")
-STUDIO_CARRIER = Path(
-    "_anechoic_anechoic/01_TIER_1_ARCHITECTURE/AN-S-3039-SWE-COMPONENT_DECLARATION--declare-engine-studio.md"
-)
 
 
 def wait_for_session(path, child):
@@ -57,10 +59,11 @@ def check(package, evidence, *, stage1_effect_cases=None):
         base = Path(scratch).resolve()
         project, peer, state = base / "project", base / "peer", base / "state"
         for root in (project, peer):
-            control = root / "_anechoic_anechoic"
-            control.mkdir(parents=True)
+            (root / DISPOSABLE_OWNER).mkdir(parents=True)
+            declaration = root / STUDIO_CARRIER
+            declaration.parent.mkdir()
             shutil.copy2(ROOT_CARRIER, root)
-            shutil.copy2(STUDIO_CARRIER, control)
+            shutil.copy2(STUDIO_CARRIER, declaration)
         state.mkdir(mode=0o700)
         settings = base / "settings.toml"
         settings.write_text(
@@ -89,19 +92,8 @@ def check(package, evidence, *, stage1_effect_cases=None):
             )
             try:
                 session = wait_for_session(state / "session.json", child)
-                bindings = {row["root"]: row for row in session["projects"]}
-                if len(session["projects"]) != 2 or set(bindings) != {
-                    str(project),
-                    str(peer),
-                }:
-                    raise RuntimeError(
-                        "Local launcher did not return the two exact disposable Projects"
-                    )
+                bindings = session_bindings(session, {str(project), str(peer)})
                 binding, neighbor = bindings[str(project)], bindings[str(peer)]
-                if binding["instance"] == neighbor["instance"]:
-                    raise RuntimeError(
-                        "Expected independent Project instances"
-                    )
                 url = f"http://127.0.0.1:{session['port']}"
                 authored = check_session(
                     binding,
@@ -115,7 +107,12 @@ def check(package, evidence, *, stage1_effect_cases=None):
                 check_session(
                     neighbor,
                     url,
-                    check_local_effects=partial(check_peer_absence, authored),
+                    check_local_effects=partial(
+                        check_peer_absence,
+                        authored,
+                        peer_root=peer,
+                        wire_root=neighbor["root"],
+                    ),
                 )
             finally:
                 exit_code = stop(child)

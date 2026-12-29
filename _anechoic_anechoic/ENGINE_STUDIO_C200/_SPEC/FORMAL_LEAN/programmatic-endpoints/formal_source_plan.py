@@ -2,15 +2,20 @@
 
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
 from stage1_lean_parallel import GROUP
-from static_endpoint_integrity import ROOT, without_comments
+from static_endpoint_integrity import EP_ID, ROOT, without_comments
 
 SCHEMA = "studio-formal-source-plan/v1"
+PARSER_SCHEMA = "studio-formal-parser-inputs/v1"
+PARSER_RECEIPT = "parser-inputs.json"
 MODULE = r"[A-Za-z_][A-Za-z_0-9']*(?:\.[A-Za-z_][A-Za-z_0-9']*)*"
 IMPORT = re.compile(rf"(?:(?:public|meta)[ \t]+)*import[ \t]+({MODULE})[ \t]*")
 IMPORT_START = re.compile(r"(?:(?:public|meta)\s+)*import\b")
@@ -162,9 +167,15 @@ def record_import_failures(scratch, carrier, *paths):
             if match is None or match[1] not in files:
                 raise ValueError(f"Unexpected component import check diagnostic: {failure}")
             path, line = files[match[1]], int(match[2])
-            text = path.read_text(encoding="utf-8").split("\n")[line - 1]
-            log.write(json.dumps({"level": "error", "code": "component-id-import", "carrier": carrier or None,
-                                  "section_source": path.name, "line": line, "statement": text}) + "\n")
+            fragment = path.read_text(encoding="utf-8")
+            source = Path(carrier).read_text(encoding="utf-8")
+            ids = EP_ID.findall(source)
+            position = source.find(fragment)
+            carrier_line = (source.count("\n", 0, position) + line
+                            if position >= 0 and source.count(fragment) == 1 else None)
+            log.write(json.dumps({"level": "error", "code": "component-id-import", "carrier": carrier,
+                                  "endpoint_id": ids[0] if len(ids) == 1 else None, "carrier_line": carrier_line,
+                                  "section_source": path.name, "line": line, "statement": fragment.split("\n")[line - 1]}) + "\n")
 
 
 def c213_boundary(repo):
@@ -241,7 +252,10 @@ def get_steps(repo, scratch, output):
     for work, search, phase, *args in read_events(scratch):
         cwd = Path(work).resolve()
         search_roots = [Path(root).resolve() for root in search.split(":") if root]
-        if phase in {"parser-cap", "exporter"}:
+        if phase == "parser-cap":
+            special[phase] = parser_roster(repo, scratch, cwd, args, deferred=deferred_parser_inputs(steps))
+            continue
+        if phase == "exporter":
             special[phase] = {"cwd": normalize(cwd, repo, scratch), "argv": [normalize(a, repo, scratch) for a in args]}
             continue
         index = len(steps)
@@ -299,6 +313,98 @@ def check_schedule(steps, source_roots, external):
     return findings
 
 
+def parser_input_path(repo, scratch, cwd, arg):
+    path = (cwd / arg).resolve()
+    if path.is_relative_to(scratch):
+        return path, "$SCRATCH/" + path.relative_to(scratch).as_posix()
+    if path.is_relative_to(repo):
+        return path, "$REPO/" + path.relative_to(repo).as_posix()
+    raise ValueError(f"Unexpected parser input outside the checkout or verifier scratch: {path}")
+
+
+def roster_digest(inputs):
+    return sha(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode())
+
+
+def parser_roster(repo, scratch, cwd, args, *, deferred=()):
+    if len(args) < 4 or not args[0].startswith("--root=") or args[1] != "--run":
+        raise ValueError("Expected the verifier's statement cap command and input roster")
+
+    def record(arg, *, allow_deferred=False):
+        path, name = parser_input_path(repo, scratch, cwd, arg)
+        if not path.is_file():
+            if allow_deferred and name in deferred and not path.exists():
+                return {"path": name, "sha256": None}
+            raise ValueError(f"Missing parser input: {name}")
+        return {"path": name, "sha256": sha(path.read_bytes())}
+
+    inputs = [record(arg, allow_deferred=True) for arg in args[3:]]
+    return {"cwd": normalize(cwd, repo, scratch), "argv": [normalize(a, repo, scratch) for a in args],
+            "driver": record(args[2]), "inputs": inputs, "inputs_sha256": roster_digest(inputs)}
+
+
+def deferred_parser_inputs(steps):
+    return {"$SCRATCH/" + step["origin"].removeprefix("generated:") for step in steps
+            if step.get("deferred_emitter") and step["origin"].startswith("generated:")}
+
+
+def verify_parser_roster(planned, emitted, deferred):
+    expected, actual = planned["inputs"], emitted["inputs"]
+    if planned["inputs_sha256"] != roster_digest(expected):
+        raise ValueError("Source plan parser roster digest does not match its ordered inputs")
+    if len(expected) != len(actual):
+        raise ValueError(f"Parser roster size changed: planned {len(expected)}, emitted {len(actual)}")
+    for index, (pin, current) in enumerate(zip(expected, actual, strict=True), 1):
+        if pin["path"] != current["path"]:
+            raise ValueError(f"Parser input {index} changed: planned {pin['path']}, emitted {current['path']}")
+        if pin["sha256"] is None:
+            if pin["path"] not in deferred:
+                raise ValueError(f"Parser input {index} has no planned digest or declared deferred emitter: {pin['path']}")
+        elif pin["sha256"] != current["sha256"]:
+            raise ValueError(f"Parser input {index} bytes changed: {pin['path']}")
+    if any(planned[key] != emitted[key] for key in ("driver", "cwd", "argv")):
+        raise ValueError("Statement cap driver or invocation changed since the source plan")
+
+
+def review_parser(repo, scratch, path, lean, *args):
+    receipt = path.with_name(PARSER_RECEIPT)
+    if os.path.lexists(receipt):
+        raise ValueError(f"Expected a fresh parser receipt: {receipt}")
+    raw = path.read_bytes()
+    try:
+        plan = json.loads(raw)
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Malformed no-Lean source plan: {path}") from error
+    if plan["schema"] != SCHEMA or plan["lean_executed"] is not False or any(
+        f["level"] == "error" for f in plan["findings"]
+    ):
+        raise ValueError("Parser review requires a passing no-Lean source plan")
+    pins_path = path.with_name("active-pins.json")
+    pin_bytes, pins = validate_pins(repo, pins_path, carrier_capture)
+    if sha(pin_bytes) != plan["carrier_pins_sha256"]:
+        raise ValueError("Exact Active pins do not match the source plan")
+    cwd = Path.cwd()
+    emitted = parser_roster(repo, scratch, cwd, args)
+    verify_parser_roster(plan["parser_cap"], emitted, deferred_parser_inputs(plan["steps"]))
+    result = subprocess.run([str(lean), *args], check=False)
+    if result.returncode:
+        return result.returncode if result.returncode > 0 else 128 - result.returncode
+    if parser_roster(repo, scratch, cwd, args) != emitted:
+        raise ValueError("Statement cap inputs changed during parsing")
+    after, _ = validate_pins(repo, pins_path, carrier_capture)
+    if path.read_bytes() != raw or after != pin_bytes:
+        raise ValueError("Source plan or Active pins changed during parsing")
+    payload = {"schema": PARSER_SCHEMA, "plan_sha256": sha(raw), "carrier_pins_sha256": sha(pin_bytes),
+               "active_carriers": pins, **emitted}
+    # Publish a complete receipt atomically, without replacing existing evidence.
+    with tempfile.NamedTemporaryFile(dir=receipt.parent) as pending:
+        pending.write((json.dumps(payload, indent=2) + "\n").encode())
+        pending.flush()
+        os.link(pending.name, receipt)
+    print(f"Bound parser inputs: {len(emitted['inputs'])}; {emitted['inputs_sha256']}; {receipt}")
+    return 0
+
+
 def finish(repo, scratch, output, path):
     raw, pins = validate_pins(repo, path, carrier_capture)
     if raw != (output / "active-pins.json").read_bytes():
@@ -335,15 +441,17 @@ def finish(repo, scratch, output, path):
 
 def main():
     actions = {"begin": begin, "bootstrap": record_bootstrap, "policy": record_policy,
-               "import-failures": record_import_failures, "finish": finish}
+               "import-failures": record_import_failures, "finish": finish, "review-parser": review_parser}
     action, *args = sys.argv[1:]
     if action == "import-failures":
         call_args = (Path(args[0]), args[1], *map(Path, args[2:]))
+    elif action == "review-parser":
+        call_args = (*map(Path, args[:3]), *args[3:])
     else:
         call_args = tuple(map(Path, args))
     try:
         return actions[action](*call_args) or 0
-    except (OSError, ValueError, ImportError) as error:
+    except (OSError, ValueError, ImportError, KeyError, TypeError) as error:
         print(f"Cannot emit Studio source plan: {error}", file=sys.stderr)
         return 2
 

@@ -4,12 +4,13 @@ from contextlib import nullcontext
 from functools import partial
 from itertools import count
 from pathlib import Path
-from time import monotonic, sleep
 from uuid import uuid4
 
 import yaml
 
-from .orbstack_mcp_smoke import CREATE, STATUS, probed_atoms, rpc_result
+from .orbstack_mcp_smoke import CREATE, STATUS, rpc_result
+
+DISPOSABLE_OWNER = Path("_anechoic_anechoic/LAYER_4_ENGINE_STUDIO_C14")
 
 
 def source_file(root, result):
@@ -18,14 +19,13 @@ def source_file(root, result):
     if relative.is_absolute():
         raise RuntimeError("Expected a Project-relative Atom source")
     path = root / relative
-    control = root / "_anechoic_anechoic"
     if (
         path.resolve(strict=True) != path
-        or not path.is_relative_to(control)
+        or path.parent != root / DISPOSABLE_OWNER / "01_draft"
         or not path.is_file()
     ):
         raise RuntimeError(
-            "Atom source is outside the disposable control tree"
+            "Atom source is outside the exact disposable Draft directory"
         )
     return source, path
 
@@ -64,40 +64,11 @@ def draft(root, result, marker, *, version, live_files=None, component=None):
         raise RuntimeError("Retained Atom file does not match the Draft reply")
     if marker not in body:
         raise RuntimeError("New Draft does not contain the requested content")
+    if header["container"] != {"component": component}:
+        raise RuntimeError("Draft file is not in the selected Component")
     if live_files is not None:
-        if header["container"] != {"component": component}:
-            raise RuntimeError("Draft file is not in the selected Component")
         live_files.confirm(atom_id, path, raw)
     return source, path
-
-
-def await_revisions(call, expected, *, atom_ids=None):
-    selected = probed_atoms(
-        (row[0] for row in expected) if atom_ids is None else atom_ids
-    )
-    sql = f'SELECT "Header.Identity.ID", "Header.Revision.version", "Header.Revision.status" {selected}'
-    deadline = monotonic() + 15
-    while (remaining := deadline - monotonic()) > 0:
-        result = call(
-            "query_run",
-            {"sql": sql, "result_format": "json_matrix"},
-            read_budget=remaining,
-        )
-        rows = result.get("rows")
-        if (
-            not isinstance(rows, list)
-            or result.get("has_more") is not False
-            or any(not isinstance(row, list) or len(row) != 3 for row in rows)
-        ):
-            raise RuntimeError(
-                "Expected complete inline revision rows for the selected Project"
-            )
-        if len(rows) == len(expected) and all(row in rows for row in expected):
-            return
-        sleep(1)
-    raise RuntimeError(
-        "Expected revisions did not reach the committed publication; no write replayed"
-    )
 
 
 def _effect_context(live_files, operation):
@@ -114,27 +85,18 @@ def _call(
     stage1_cases,
     name,
     arguments,
-    *,
-    generated=False,
-    read_budget=None,
 ):
     if stage1_cases is not None:
-        if generated:
-            case = stage1_cases.next_case()
-            if case is None:
-                raise RuntimeError(
-                    "Generated Stage 1 trace has no row to invoke"
-                )
-            name = stage1_cases.dispatch(case, arguments)
-        elif name != "query_run" or read_budget is None:
+        case = stage1_cases.next_case()
+        if case is None or case["endpoint_binding"]["public_tool"] != name:
             raise RuntimeError(
-                "Generated Stage 1 dispatch is missing its generated row"
+                "Generated Stage 1 route does not match its lifecycle oracle"
             )
+        stage1_cases.dispatch(case, arguments)
     result = rpc_result(
         request(
             "tools/call",
             number=next(sequence),
-            read_budget=read_budget,
             params={"name": name, "arguments": arguments},
         ),
         name,
@@ -143,14 +105,6 @@ def _call(
     if result.get("isError", False) or not isinstance(payload, dict):
         raise RuntimeError(f"{name} did not settle successfully")
     return payload
-
-
-def _settle(call, live_files, expected, *, ids=None):
-    await_revisions(call, expected, atom_ids=ids)
-    if live_files is not None:
-        live_files.evidence.record(
-            "publication_verified", revisions=expected, atom_ids=ids
-        )
 
 
 def _change_status(
@@ -163,22 +117,28 @@ def _change_status(
     *,
     component,
     live_files,
-    stage1_cases,
 ):
     with effect("status"):
         ready = call(
             STATUS,
             {"atom_id": atom_id, "version": 1, "target_status": "ready"},
-            generated=stage1_cases is not None,
         )
-        if ready != {"ref_id": f"{atom_id}@1"} or old_path.exists():
+        if (
+            ready != {"ref_id": f"{atom_id}@1"}
+            or old_path.exists()
+            or old_path.is_symlink()
+        ):
             raise RuntimeError(
                 "Status change did not settle the expected move"
             )
         if live_files is None:
-            (ready_path,) = (root / "_anechoic_anechoic").rglob(
+            (ready_path,) = (root / DISPOSABLE_OWNER / "02_ready").glob(
                 f"{atom_id}-*.md"
             )
+            if ready_path.resolve(strict=True) != ready_path:
+                raise RuntimeError(
+                    "Status change did not write the exact disposable carrier"
+                )
         else:
             ready_path = live_files.expected_path(atom_id, 1, "ready")
         ready_bytes, ready_header, ready_body = carrier(ready_path)
@@ -190,11 +150,9 @@ def _change_status(
             raise RuntimeError("Moved carrier does not match the Ready reply")
         if marker not in ready_body:
             raise RuntimeError("Status change lost the authored content")
+        if ready_header["container"] != {"component": component}:
+            raise RuntimeError("Ready file is not in the selected Component")
         if live_files is not None:
-            if ready_header["container"] != {"component": component}:
-                raise RuntimeError(
-                    "Ready file is not in the selected Component"
-                )
             live_files.confirm(atom_id, ready_path, ready_bytes)
     return ready, ready_path, ready_bytes
 
@@ -211,7 +169,6 @@ def _revise_atom(
     *,
     component,
     live_files,
-    stage1_cases,
 ):
     with effect("revise"):
         revised, revised_path = draft(
@@ -219,7 +176,6 @@ def _revise_atom(
             call(
                 CREATE,
                 {"atom_id": ready["ref_id"]},
-                generated=stage1_cases is not None,
             ),
             marker,
             version=2,
@@ -250,15 +206,14 @@ def _copy_atom(
     *,
     component,
     live_files,
-    stage1_cases,
 ):
     with effect("copy"):
+        revised_bytes = revised_path.read_bytes()
         copied, copied_path = draft(
             root,
             call(
                 CREATE,
                 {"atom_id": ready["ref_id"], "copy": True},
-                generated=stage1_cases is not None,
             ),
             marker,
             version=1,
@@ -269,6 +224,7 @@ def _copy_atom(
             copied["atom_id"] == atom_id
             or copied_path in (ready_path, revised_path)
             or ready_path.read_bytes() != ready_bytes
+            or revised_path.read_bytes() != revised_bytes
         ):
             raise RuntimeError(
                 "Copy did not preserve its source and allocate a distinct Atom ID"
@@ -276,42 +232,26 @@ def _copy_atom(
     return copied
 
 
-def _settle_copy_effect(settle, expected, live_files):
-    if live_files is None:
-        settle(expected)
-    else:
-        live_files.finish(
-            settle_present=lambda ids: settle(expected, ids=ids),
-            settle_absent=lambda ids: settle([], ids=ids),
+def _lifecycle_variants(stage1_cases):
+    """Use the generated trace, or run receipt-free standalone diagnostics."""
+    if stage1_cases is None:
+        yield from (
+            "authoring.create",
+            "status.change",
+            "authoring.derived_revision",
+            "authoring.derived_copy",
         )
+        return
+    while (case := stage1_cases.next_case()) is not None:
+        yield case["input_variant"]
 
 
-def check_atom_effects(
-    root, request, *, component="C14", live_files=None, stage1_cases=None
+def _run_lifecycle_effects(
+    root, call, effect, marker, *, component, live_files, stage1_cases
 ):
-    sequence = count(10)
-    marker = (
-        live_files.marker
-        if live_files is not None
-        else f"Studio local release probe {uuid4().hex}"
-    )
-    if live_files is not None and root != live_files.root:
-        raise ValueError(
-            "Live canary Project differs from the smoke session mount"
-        )
-
-    effect = partial(_effect_context, live_files)
-    call = partial(_call, request, sequence, stage1_cases)
-    settle = partial(_settle, call, live_files)
-
     state = {}
-    while stage1_cases is None or stage1_cases.next_case() is not None:
-        variant = (
-            None
-            if stage1_cases is None
-            else stage1_cases.next_case()["input_variant"]
-        )
-        if variant in (None, "authoring.create"):
+    for variant in _lifecycle_variants(stage1_cases):
+        if variant == "authoring.create":
             with effect("create"):
                 created, old_path = draft(
                     root,
@@ -330,7 +270,6 @@ def check_atom_effects(
                             "summary": marker,
                             "content": f"## Decision\n\n{marker}\n\n## Details\n\nTemporary release probe.\n",
                         },
-                        generated=stage1_cases is not None,
                     ),
                     marker,
                     version=1,
@@ -338,7 +277,6 @@ def check_atom_effects(
                     component=component,
                 )
             state.update(atom_id=created["atom_id"], old_path=old_path)
-            settle([[state["atom_id"], 1, "draft"]])
         elif variant == "status.change":
             state["ready"], state["ready_path"], state["ready_bytes"] = (
                 _change_status(
@@ -350,11 +288,8 @@ def check_atom_effects(
                     marker,
                     component=component,
                     live_files=live_files,
-                    stage1_cases=stage1_cases,
                 )
             )
-            state["original"] = [state["atom_id"], 1, "ready"]
-            settle([state["original"]])
         elif variant == "authoring.derived_revision":
             state["revised_path"] = _revise_atom(
                 root,
@@ -367,9 +302,7 @@ def check_atom_effects(
                 marker,
                 component=component,
                 live_files=live_files,
-                stage1_cases=stage1_cases,
             )
-            settle([state["original"], [state["atom_id"], 2, "draft"]])
         elif variant == "authoring.derived_copy":
             state["copied"] = _copy_atom(
                 root,
@@ -383,25 +316,45 @@ def check_atom_effects(
                 marker,
                 component=component,
                 live_files=live_files,
-                stage1_cases=stage1_cases,
             )
-            expected = [
-                state["original"],
-                [state["atom_id"], 2, "draft"],
-                [state["copied"]["atom_id"], 1, "draft"],
-            ]
-            _settle_copy_effect(settle, expected, live_files)
         else:
             raise RuntimeError(
                 f"No lifecycle oracle for generated variant: {variant}"
             )
         if stage1_cases is not None:
             stage1_cases.verified_effect()
-        if stage1_cases is None:
-            break
+    return state
+
+
+def check_atom_effects(
+    root, request, *, component="C14", live_files=None, stage1_cases=None
+):
+    marker = (
+        live_files.marker
+        if live_files is not None
+        else f"Studio local release probe {uuid4().hex}"
+    )
+    if live_files is not None and root != live_files.root:
+        raise ValueError(
+            "Live canary Project differs from the smoke session mount"
+        )
+
+    state = _run_lifecycle_effects(
+        root,
+        partial(_call, request, count(10), stage1_cases),
+        partial(_effect_context, live_files),
+        marker,
+        component=component,
+        live_files=live_files,
+        stage1_cases=stage1_cases,
+    )
     if "copied" not in state:
         raise RuntimeError(
-            "Generated Stage 1 lifecycle trace omitted the copy receipt"
+            "Generated Stage 1 lifecycle trace omitted the copy effect"
         )
-    print("PASS Studio MCP generated lifecycle effects and publication")
+    if stage1_cases is not None:
+        stage1_cases.complete()
+    if live_files is not None:
+        live_files.finish()
+    print("PASS Studio MCP lifecycle effects verified on disk")
     return frozenset((state["atom_id"], state["copied"]["atom_id"]))

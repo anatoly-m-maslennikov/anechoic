@@ -37,9 +37,6 @@ class AdmittedProject(Protocol):
 
 
 class ProjectRuntime(AdmittedProject, Protocol):
-    @property
-    def readiness(self) -> object: ...
-
     def start(self) -> object: ...
 
     def bind_lifecycle(self) -> object: ...
@@ -99,7 +96,7 @@ def supervise_enabled_projects(
     mcp_host="127.0.0.1",
     mcp_port=0,
 ):
-    """Launch shared services only after all Projects are Ready, not just staged."""
+    """Complete each ordinary Project start before launching shared tools."""
     from .startup_diagnostics import startup_step
 
     run_id = uuid4().hex
@@ -128,11 +125,6 @@ def supervise_enabled_projects(
                 project_ordinal=ordinal,
             ):
                 owner.start()
-                if owner.readiness is None:
-                    raise RuntimeError(
-                        "Enabled Project startup did not confirm readiness: "
-                        "startup_owner_evidence_missing"
-                    )
                 tools[owner.admission.scope.instance_id] = (
                     owner.bind_lifecycle()
                 )

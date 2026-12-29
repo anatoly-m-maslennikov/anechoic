@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 6
-  updated_at: '2026-12-25T16:27:53Z'
+  version: 8
+  updated_at: '2026-12-28T16:31:25Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5382@5
+  - AN-S-5382@6
 ---
 
 ## Summary
@@ -22,17 +22,18 @@ query_run
 
 ## Purpose
 
-Run one DuckDB-parsed `SELECT`, including a `WITH` clause, against the
-explicitly selected Ready Project connection. Reject SQL that does not parse
-and prepare as exactly one `SELECT`; report the refusal as a SQL error.
-Return exactly one complete inline `json_matrix`, or an explicit
-representability or settlement failure. The reply is never truncated. A query
-ID identifies this response only. Do not save SQL, retain Results, paginate,
-export, or retry an unsettled call.
+Run exactly one DuckDB-parsed read-only SELECT, including WITH, on the exact
+selected Project database through C221's existing C209 scoped read handle.
+Establish or verify the C221 RO handle as normal owner operation: bind exact
+Project/runtime/instance, database/storage and credential, then match the SQL
+and exchange and check the actual observation. No Ready, startup attestation
+or data-publication pin is required. Do not widen the adapter's existing RO
+policy or permit C206/C207 to acquire a handle.
 
-Do not add a separate access policy, SQL object allowlist, or external-read
-restriction to this endpoint. The adapter's existing RO operation is the
-SQL execution boundary. The endpoint does not change trusted RW behavior.
+Return the complete inline `json_matrix` also above 4 KiB; retain explicit SQL,
+representability and unknown-settlement failures. No result retention, paging,
+export, CSV, filesystem effect or retry. This is an alternative to the
+unpromoted @7 adaptive-delivery draft.
 
 ## Formal Identity
 
@@ -64,5 +65,9 @@ def query_run : FormalSpec.Api.ApcContract access := queryOwner
 
 ```lean
 @[endpoint]
-def query_run : queryOwnerSolutionType Contract.query_run := solveQueryOwner
+def query_run := Stage1.CanonicalTool.solveQueryOwner
+
+example : Stage1.CanonicalTool.QueryReadBinding → Stage1.CanonicalTool.NativeRead →
+    (DatabaseCall → Option Stage1.CanonicalTool.NativeQueryReply) → String →
+    Contract.query_run.input.parameters → Contract.query_run.output := query_run
 ```

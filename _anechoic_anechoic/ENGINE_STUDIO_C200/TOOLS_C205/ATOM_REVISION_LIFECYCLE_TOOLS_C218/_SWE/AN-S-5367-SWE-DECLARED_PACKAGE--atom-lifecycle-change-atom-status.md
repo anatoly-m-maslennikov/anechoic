@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 6
-  updated_at: '2026-12-27T14:13:22Z'
+  version: 7
+  updated_at: '2026-12-28T16:31:25Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5367@5
+  - AN-S-5367@6
 ---
 
 ## Summary
@@ -22,40 +22,34 @@ atom_lifecycle_change_atom_status
 
 ## Purpose
 
-Apply the admitted Model transition to the exact Atom revision in the
-Project binding admitted by Backend. Use the published selector contract:
-a bare Atom ID and any explicit version, never a suffixed selector or file
-path. Find and read exactly one source revision directly on the selected
-Project filesystem. Read published Model and Structure rows for rules and
-placement only; do not select the source from projected Atoms or require a
-staging, publication, or startup receipt. Return only the saved revision's
-Ref ID in the existing reply shape. The ANECHOIC Loader stages file updates
-independently. Confirmed file settlement does not establish staging or
-publication. Unknown settlement stays unknown through Backend and MCP; do
-not retry or infer success from later publication.
+Apply the shipped Canonical Model transition to the exact Atom revision on the
+Backend-admitted Project/control filesystem. Preserve the bare Atom ID and
+optional explicit version contract and return the saved Ref ID in the existing
+shape. Select the exact Current/explicit revision and population from disk,
+never `mrt_atoms` or retained staging. Do not require a C214 persisted
+Structure image, projection, startup or Ready evidence.
 
-Resolve the source family, Role and Template and the requested lifecycle
-edge from the applicable Model. Do not enumerate allowed status values or
-transition pairs in C218, Backend, or MCP. The Model determines which edge
-is legal, which authored fields are preserved, whether to validate the
-revision and its formal sections, and whether to rekey or archive replaced
-revisions. Admit all declared transitions on all supported effective Model
-Templates; an unresolved rule is an explicit error, not permission to use
-a different Model or skip validation.
+Resolve Model family, Role, Template, edge, validation and replacement rules.
+Before mutation and under the C218 writer guard, verify the exact checked
+filesystem owner placement, source, population and destination(s); validate the
+complete effect plan including rekeys/archives if the edge requires them and
+preserve the existing validation and warning policy. Confirm the planned file
+effects through C218 only; unknown settlement remains unknown, never retried,
+and file settlement asserts neither indexing nor publication.
 
-Apply `Use Declared Model` for preflight and the owner-boundary
-recheck before any file effect. Build the transition plan from the exact
-source, checked destination and applicable on-disk revision population,
-including any required replacement links,
-Current/Version uniqueness, family and Role consistency, and Summary
-consistency. Validate the resulting population and every planned file effect
-before dispatching mutation. Recheck the exact source, applicable on-disk
-population, and destination under the writer guard before writing. Report a
-missing, ambiguous, or changed required input as an explicit error. Enforce
-the admitted file authority on each
-effect; a read projection cannot grant write or promotion authority. Preserve
-the planned effect evidence and the exact outcome. Do not report Ready or
-publication from the file reply.
+### Internal filesystem placement
+
+Bind the existing checked owner ports with C218's native reader/writer and
+C210 RO only. Resolve a Component's unique Active declaration in the
+resolved parent's native Tier/Viewpoint bucket and observe the unique matching
+direct child directory beneath that parent. C00 resolves to control root.
+Non-Active declarations never authorize ownership; already selected Draft or
+Archived revisions remain available according to the existing selector and
+Model edge. The writer derives the path from the resulting status: Active
+uses the Tier/Viewpoint bucket, and Draft/Ready/Archived use the existing
+owner-relative revision folders. Under C218's guard re-read all used placement
+inputs and recheck every planned path, revision, occupancy and effect. Keep
+existing companion placement and settlement rules.
 
 ## Formal Identity
 
@@ -88,7 +82,7 @@ open AtomLifecycle.Solution
 @[endpoint]
 def atom_lifecycle_change_atom_status (ports : StatusPorts Contract.atom_lifecycle_change_atom_status.input.parameters)
     (request : Contract.atom_lifecycle_change_atom_status.input.parameters) : Contract.atom_lifecycle_change_atom_status.output := settle do
-  -- Read revision inputs on disk and read rules and placement from the published tables.
+  -- Read shipped Model and exact on-disk revision/placement inputs via the owner ports.
   let basis ← (ports.read_basis request).mapError Subtype.val
   let move ← validate_status_request request.val basis
   let some entry := toolEntries.find? (fun candidate => candidate.identity == endpoint_identity.key)

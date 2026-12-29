@@ -5,13 +5,12 @@ from dataclasses import asdict
 from ._loader_endpoints import (
     AtomicStartExpectation,
     LoaderEndpoints,
-    ProjectBinding,
     RemovalEvidence,
     StartExpectation,
     project_binding,
 )
 from ._registration import ForegroundStart, RegisteredProject
-from ._types import AtomicLoadReceipt, LoadError, Scope
+from ._types import AtomicLoadReceipt, LoadError, ProjectBinding, Scope
 
 
 def _record(value, *fields):
@@ -20,7 +19,7 @@ def _record(value, *fields):
     return value
 
 
-def _text(value):
+def _text(value: object) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError("Expected a nonempty loader correlation field")
     return value
@@ -148,11 +147,11 @@ def _start_reply(
 def dispatch(
     endpoints: LoaderEndpoints, message: dict[str, object]
 ) -> dict[str, object]:
-    """Dispatch only the two owner calls; explicit errors do not imply settlement."""
+    """Dispatch only the declared EP38 start and EP39 stop calls."""
     method = None
     try:
         record = _record(message, "method", "folder", "context")
-        method, folder = record["method"], _text(record["folder"])
+        method, folder = _text(record["method"]), _text(record["folder"])
         if method == "start_loaders":
             call = record["context"]
             fields = ("project", "attempt_id", "foreground_generation")

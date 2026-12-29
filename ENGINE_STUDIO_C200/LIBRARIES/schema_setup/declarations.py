@@ -9,11 +9,10 @@ from .schema_setup__shared import (
     CANON_LABELS,
     CANON_TABLES,
     CANON_VIEWS,
-    CREATE,
-    CREATE_VIEW,
     OWNED_TABLES,
     Declaration,
     OwnerCatalog,
+    _targets_declared_object,
 )
 
 REFLECTION_SCHEMAS = {
@@ -56,11 +55,11 @@ def extract(path, component, required, *, view=False):
     name, sql = identity[2], block[1]
     if name not in required:
         return None
-    target = (CREATE_VIEW if view else CREATE).match(sql)
-    if not target or target[1] != name:
-        raise ValueError(f"DDL targets the wrong object: {path}")
     revision = f"{data['atom_id']}@{data['state']['version']}"
-    return Declaration(revision, component, name, sql, "")
+    row = Declaration(revision, component, name, sql, "")
+    if not _targets_declared_object(row, view=view):
+        raise ValueError(f"DDL does not match the declared CREATE: {path}")
+    return row
 
 
 def reflected(catalog, dependencies=()):

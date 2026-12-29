@@ -1,16 +1,22 @@
 """Transport controls for the Studio release MCP smoke harness."""
 
 import csv
-import json
 import tempfile
+from functools import partial
 from pathlib import Path
 from typing import ClassVar
 from unittest import TestCase
 from unittest.mock import patch
 
 import httpx
+import yaml
 
 from . import orbstack_mcp_smoke as smoke
+from .local_mcp_atom_effects import DISPOSABLE_OWNER, check_atom_effects
+from .stage1_effect_cases import Stage1EffectCases
+
+_PROJECT = {"root": "/project", "instance": "instance", "token": "token"}
+_DECLARATION = "AN-S-3037-SWE-PROJECT_DECLARATION--declare-anechoic.md"
 
 
 class RecordingClient:
@@ -28,7 +34,9 @@ class RecordingClient:
         return False
 
     def post(self, *args, **kwargs):
-        self.posts.append((args, kwargs))
+        self.posts.append(
+            (args, {**kwargs, "headers": dict(kwargs["headers"])})
+        )
         method = kwargs["json"]["method"]
         response = {"result": {}}
         headers = None
@@ -40,36 +48,91 @@ class RecordingClient:
                 }
             }
             headers = {"Mcp-Session-Id": "session"}
-        elif method == "resources/read":
-            response = {
-                "result": {"contents": [{"text": json.dumps({"ready": True})}]}
-            }
         elif method == "tools/list":
             response = {
                 "result": {
                     "tools": [{"name": name} for name in smoke.REQUIRED_TOOLS]
                 }
             }
-        elif (
-            method == "tools/call"
-            and kwargs["json"]["params"]["name"] == "query_run"
-        ):
-            response = {
-                "result": {
-                    "structuredContent": {
-                        "rows": [["basis"]],
-                        "column_count": 1,
-                        "query_id": "query",
-                        "has_more": False,
-                    }
-                }
-            }
+        elif method == "tools/call":
+            response = {"result": self.tool(**kwargs["json"]["params"])}
+        elif method not in ("notifications/initialized", "ping"):
+            raise AssertionError(f"Unexpected MCP operation: {method}")
         return httpx.Response(
             202 if method == "notifications/initialized" else 200,
             json=response,
             headers=headers,
             request=httpx.Request("POST", "http://studio.test/mcp"),
         )
+
+    def tool(self, name, arguments):
+        raise httpx.ReadTimeout("Synthetic missing effect reply")
+
+
+def _plan():
+    """Build synthetic control input without release provenance."""
+    cases = {}
+    for index, (variant, tool, fields) in enumerate(
+        (
+            ("query.inline_read_only", "query_run", ("sql", "result_format")),
+            (
+                "authoring.create",
+                smoke.CREATE,
+                ("header", "summary", "content"),
+            ),
+            (
+                "status.change",
+                smoke.STATUS,
+                ("atom_id", "version", "target_status"),
+            ),
+            ("authoring.derived_revision", smoke.CREATE, ("atom_id",)),
+            ("authoring.derived_copy", smoke.CREATE, ("atom_id", "copy")),
+        )
+    ):
+        case_id = f"control-{index}"
+        cases[case_id] = {
+            "case_id": case_id,
+            "input_variant": variant,
+            "prior_receipts": [f"control-{index - 1}"] if index else [],
+            "endpoint_binding": {"public_tool": tool},
+            "argument_fields": fields,
+        }
+    return Stage1EffectCases(cases=cases, plan_sha256="control")
+
+
+def _write_carrier(root, atom_id, version, status, content):
+    owner = root / DISPOSABLE_OWNER
+    ref = atom_id if status == "ready" else f"{atom_id}@{version}-draft"
+    parent = owner / ("02_ready" if status == "ready" else "01_draft")
+    parent.mkdir(parents=True, exist_ok=True)
+    path = parent / f"{ref}-SPEC-DECISION--control.md"
+    header = {
+        "atom_id": atom_id,
+        "container": {"component": "C14"},
+        "state": {"status": status, "version": version},
+    }
+    with path.open("x", encoding="utf-8") as carrier:
+        carrier.write(f"---\n{yaml.safe_dump(header)}---\n{content}")
+    return path, {
+        "source": {
+            "path": path.relative_to(root).as_posix(),
+            "atom_id": atom_id,
+            "version": version,
+            "status": status,
+            "ref_id": ref,
+        }
+    }
+
+
+def _matrix(rows):
+    return {
+        "structuredContent": {
+            "rows": rows,
+            "column_count": 1,
+            "query_id": "query",
+            "has_more": False,
+        }
+    }
 
 
 class OrbStackMcpSmokeTransportTests(TestCase):
@@ -115,40 +178,10 @@ class OrbStackMcpSmokeTransportTests(TestCase):
                 require_tools=True,
             )
 
-    def test_duplicated_old_commits_do_not_prove_atomic_foreground(self):
-        project = {
-            "staging_commit": "same-commit",
-            "projection_commit": "same-commit",
-            "model_basis": "basis",
-        }
-        with patch.object(smoke.httpx, "Client") as client:
-            with self.assertRaisesRegex(
-                RuntimeError, "one atomic foreground receipt"
-            ):
-                smoke.check_session(project, "http://studio.test")
-            client.assert_not_called()
-
-    def test_effect_reads_have_no_deadline_and_writes_are_not_retried(self):
+    def test_routes_with_transport_only_and_does_not_retry_uncertain_write(
+        self,
+    ):
         RecordingClient.instances.clear()
-        project = {
-            "root": "/project",
-            "instance": "instance",
-            "token": "token",
-            "model_basis": "a" * 64,
-            "atomic_foreground": {
-                "model_basis": "a" * 64,
-                "artifact": "b" * 64,
-                "selection": {
-                    "attempt_id": "start-instance",
-                    "generation": "generation-instance",
-                },
-                "database_commit": {
-                    "connection_id": "writer",
-                    "transaction_id": "start-instance/stage",
-                    "commit_id": "commit",
-                },
-            },
-        }
 
         def effect(request):
             request(
@@ -156,16 +189,13 @@ class OrbStackMcpSmokeTransportTests(TestCase):
                 number=10,
                 params={"name": smoke.STATUS, "arguments": {}},
             )
-            request(
-                "tools/call",
-                number=11,
-                read_budget=17.0,
-                params={"name": "query_run", "arguments": {}},
-            )
 
-        with patch.object(smoke.httpx, "Client", RecordingClient):
+        with (
+            patch.object(smoke.httpx, "Client", RecordingClient),
+            self.assertRaises(httpx.ReadTimeout),
+        ):
             smoke.check_session(
-                project, "http://studio.test", check_local_effects=effect
+                _PROJECT, "http://studio.test", check_local_effects=effect
             )
 
         (client,) = RecordingClient.instances
@@ -174,18 +204,170 @@ class OrbStackMcpSmokeTransportTests(TestCase):
             (timeout.connect, timeout.read, timeout.write, timeout.pool),
             (5.0, None, 5.0, 5.0),
         )
-        effects = [
-            kwargs
-            for _, kwargs in client.posts
-            if kwargs["json"]["method"] == "tools/call"
-        ]
-        writes = [
-            call
-            for call in effects
-            if call["json"]["params"]["name"] == smoke.STATUS
-        ]
-        poll_reads = [call for call in effects if call.get("timeout") == 17.0]
-        self.assertEqual(len(writes), 1)
-        self.assertNotIn("timeout", writes[0])
-        self.assertEqual(len(poll_reads), 1)
-        self.assertEqual(poll_reads[0]["json"]["params"]["name"], "query_run")
+        self.assertEqual(
+            [kwargs["json"]["method"] for _, kwargs in client.posts],
+            [
+                "initialize",
+                "notifications/initialized",
+                "ping",
+                "tools/list",
+                "tools/call",
+            ],
+        )
+        for args, kwargs in client.posts:
+            self.assertEqual(args, ("/mcp",))
+            self.assertEqual(
+                kwargs["params"], {"root": "/project", "instance": "instance"}
+            )
+            self.assertEqual(
+                kwargs["headers"]["Authorization"], "Bearer token"
+            )
+        write = client.posts[-1][1]
+        self.assertEqual(write["json"]["params"]["name"], smoke.STATUS)
+        self.assertEqual(write["headers"]["Mcp-Session-Id"], "session")
+        self.assertNotIn("timeout", write)
+
+    def test_five_generated_effects_use_inline_rows_and_actual_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve(strict=True)
+            (root / _DECLARATION).touch()
+            plan = _plan()
+            calls = []
+            original = "AN-S-9871"
+            copied = "AN-S-9872"
+
+            def tool(name, arguments):
+                calls.append(name)
+                if name == "query_run":
+                    self.assertEqual(arguments["result_format"], "json_matrix")
+                    value = f"/project/{_DECLARATION}" + "é" * 2048
+                    self.assertGreater(len(value.encode()), 4096)
+                    return _matrix([[value]])
+                if "header" in arguments:
+                    nonlocal content, draft_path
+                    content = arguments["content"]
+                    draft_path, payload = _write_carrier(
+                        root, original, 1, "draft", content
+                    )
+                elif name == smoke.STATUS:
+                    self.assertEqual(
+                        arguments,
+                        {
+                            "atom_id": original,
+                            "version": 1,
+                            "target_status": "ready",
+                        },
+                    )
+                    self.assertIsNotNone(draft_path)
+                    assert draft_path is not None
+                    draft_path.unlink()
+                    _write_carrier(root, original, 1, "ready", content)
+                    payload = {"ref_id": f"{original}@1"}
+                else:
+                    self.assertEqual(arguments["atom_id"], f"{original}@1")
+                    atom_id, version = (
+                        (copied, 1) if arguments.get("copy") else (original, 2)
+                    )
+                    _, payload = _write_carrier(
+                        root, atom_id, version, "draft", content
+                    )
+                return {"structuredContent": payload}
+
+            content = ""
+            draft_path = None
+            with (
+                patch.object(smoke.httpx, "Client", RecordingClient),
+                patch.object(RecordingClient, "tool", side_effect=tool),
+            ):
+                ids = smoke.check_session(
+                    _PROJECT,
+                    "http://studio.test",
+                    project_host_path=root,
+                    stage1_cases=plan,
+                    check_local_effects=partial(
+                        check_atom_effects, root, stage1_cases=plan
+                    ),
+                )
+            self.assertEqual(ids, {original, copied})
+            self.assertEqual(
+                calls,
+                [
+                    "query_run",
+                    smoke.CREATE,
+                    smoke.STATUS,
+                    smoke.CREATE,
+                    smoke.CREATE,
+                ],
+            )
+            self.assertEqual(
+                plan.receipt()["verified_case_ids"], list(plan.cases)
+            )
+
+    def test_wrong_project_rows_block_lifecycle_before_first_write(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve(strict=True)
+            (root / _DECLARATION).touch()
+            plan = _plan()
+            with (
+                patch.object(smoke.httpx, "Client", RecordingClient),
+                patch.object(
+                    RecordingClient,
+                    "tool",
+                    return_value=_matrix(
+                        [[f"/peer/{_DECLARATION}" + "é" * 2048]]
+                    ),
+                ),
+                self.assertRaisesRegex(
+                    RuntimeError, "exact selected Project rows"
+                ),
+            ):
+                smoke.check_session(
+                    _PROJECT,
+                    "http://studio.test",
+                    stage1_cases=plan,
+                    project_host_path=root,
+                    check_local_effects=lambda _request: self.fail(
+                        "inline failure allowed a lifecycle write"
+                    ),
+                )
+            self.assertEqual(plan.verified, [])
+
+    def test_peer_query_requires_its_exact_fixture_rows_and_no_authored_files(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as temporary:
+            peer = Path(temporary).resolve(strict=True)
+            (peer / _DECLARATION).touch()
+            rows = [
+                [f"/peer/{_DECLARATION}"],
+                [f"/peer/{smoke.STUDIO_CARRIER.as_posix()}"],
+            ]
+            authors = {"AN-S-9871", "AN-S-9872"}
+            request = partial(
+                smoke.check_peer_absence,
+                authors,
+                peer_root=peer,
+                wire_root="/peer",
+            )
+            request(
+                lambda *_args, **_kwargs: httpx.Response(
+                    200, json={"result": _matrix(rows)}
+                )
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "exact selected Project rows"
+            ):
+                request(
+                    lambda *_args, **_kwargs: httpx.Response(
+                        200, json={"result": _matrix([])}
+                    )
+                )
+            _write_carrier(peer, "AN-S-9872", 1, "draft", "leaked")
+            with self.assertRaisesRegex(
+                RuntimeError, "authored in another Project"
+            ):
+                request(
+                    lambda *_args, **_kwargs: httpx.Response(
+                        200, json={"result": _matrix(rows)}
+                    )
+                )

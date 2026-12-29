@@ -20,11 +20,15 @@ def main():
         os.environ[key]
         for key in ("ANECHOIC_SERVICE_LAUNCH", "ANECHOIC_SERVICE_HEALTH_TOKEN")
     )
-    readiness = os.environ.get("ANECHOIC_READINESS_PORT", "")
-    if readiness and not readiness.isdecimal():
-        parser.error("Invalid readiness bridge port")
+    tool_port = os.environ.get("ANECHOIC_TOOL_PORT", "")
+    if (
+        not tool_port.isascii()
+        or not tool_port.isdecimal()
+        or not 0 < int(tool_port) < 65536
+    ):
+        parser.error("Invalid private tool bridge port")
     if args.service == "backend":
-        app = backend_app(launch_id, token, readiness_port=readiness or None)
+        app = backend_app(launch_id, token, tool_port=int(tool_port))
     else:
         backend = BackendProbe(
             int(os.environ["ANECHOIC_BACKEND_PORT"]),
@@ -35,8 +39,7 @@ def main():
             launch_id,
             token,
             backend,
-            shared_projects=bool(readiness),
-            lifecycle_tools=os.environ.get("ANECHOIC_LIFECYCLE_TOOLS") == "1",
+            lifecycle_tools=True,
         )
     config = uvicorn.Config(
         app,

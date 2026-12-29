@@ -331,7 +331,7 @@ class EndpointIntegrityTests(unittest.TestCase):
         # Read the existing verifier's exact awk program, not the shell function.
         shell = (advisory.ROOT / "verify.sh").read_text(encoding="utf-8")
         match = re.search(
-            r"check_component_imports\(\) \{\n    compile_only awk '(.*?)' \"\$@\"",
+            r"\n    import_rule='(.*?)\n    '",
             shell,
             re.S,
         )

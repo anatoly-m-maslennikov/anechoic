@@ -38,20 +38,11 @@ from ..PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relat
     prepare_packaged_atomic_projection,
     verify_retained_projection_layout,
 )
-from ..PROCESSORS_C204.PROJECT_STRUCTURE_C214.regular_structure import (
-    StructureCommit,
-    StructureStore,
-    publish_structure,
-    settle_retained_structure,
-)
 from ..SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
     Scope,
 )
-from ..TOOLS_C205.ATOM_REVISION_LIFECYCLE_TOOLS_C218.decision_basis import (
-    DecisionBasis,
-)
 from ..TOOLS_C205.ATOM_REVISION_LIFECYCLE_TOOLS_C218.decision_files__shared import (
-    DecisionFiles,
+    bind_canonical_tools,
 )
 from ._c202_process import SharedC202
 from ._live_admission import BoundProjectAdmission, _AdapterCredential
@@ -136,7 +127,7 @@ def open_schema(adapter_for, issued: OwnerGrants, catalog, invocation):
     return adapter, writer
 
 
-def _prepare_atomic_launch(owner, catalog, startup_read, invocation, *, fresh):
+def _prepare_atomic_launch(owner, catalog, invocation, *, fresh):
     config = owner._projection
     adapter = owner._adapter(config.read_open)
     reader = adapter.open_read(f"{invocation}/open-ro")
@@ -155,36 +146,24 @@ def _prepare_atomic_launch(owner, catalog, startup_read, invocation, *, fresh):
         declaration=str(owner._selection.declaration),
         install_layout=install,
     )
-    row = project_launch_row(
+    return project_launch_row(
         owner._selection, owner.admission, projection=projection
     )
-    runtime = owner._adapter(startup_read.opening)
-    startup_handle = runtime.open_read(f"{invocation}/C201")
-    (read_context,) = startup_read.statements
-    return row, (runtime, startup_handle, read_context)
 
 
-def _bind_project_ports(owner, ready_owner, author, query, invocation):
-    native = owner._adapter(author.opening)
-    author_handle = native.open_read(f"{invocation}/C218")
-    basis = DecisionBasis(
-        ready_owner,
-        native,
-        author_handle,
-        author.statements[0],
-        ready_owner.committed_model_image,
-    )
-    basis.verify()
-    lifecycle = DecisionFiles(owner._selection, basis)
+def _bind_project_ports(owner, resident, query):
+    if resident.admission is not owner.admission:
+        raise ValueError("Tool binding does not match the admitted Project")
     if query is None:
-        raise RuntimeError("Expected the packaged query reader grant")
+        raise RuntimeError("Expected the issued C221 read grant")
+    lifecycle = bind_canonical_tools(
+        owner._selection, resident, owner._projection.image
+    )
     query_adapter = owner._adapter(query.opening)
-    query_handle = query_adapter.open_read(f"{invocation}/C221")
+    query_handle = query_adapter.open_read(f"{uuid4().hex}/C221")
     (read_query,) = query.statements
     query_reader = BoundReadAdapter(query_adapter, query_handle, read_query)
-    return ProjectToolPorts(
-        lifecycle, QueryPort(ready_owner, query_reader.read)
-    )
+    return ProjectToolPorts(lifecycle, QueryPort(resident, query_reader.read))
 
 
 class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
@@ -193,22 +172,16 @@ class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
         admission,
         projection,
         selected,
-        structure,
         projector,
-        grants,
         query,
-        startup_read,
         require_database,
     ):
         projection.verify(admission)
         super().__init__(admission)
         self._projection = projection
         self._selection = selected
-        self._structure = structure
         self._projector = projector
-        self._tool_grants = grants
         self._query_grants = query
-        self._startup_read = startup_read
         self._require_database = require_database
 
     def _alive(self):
@@ -216,7 +189,7 @@ class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
 
     @property
     def readiness(self) -> None:
-        """Only the resident owner can report Ready after staging settles."""
+        """The preflight owner has not run foreground operations."""
         return None
 
     def stop(self) -> None:
@@ -247,16 +220,11 @@ class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
 
     def prepare_atomic_loader(self):
         with self._lifecycle:
-            if self._startup_read is None:
-                raise RuntimeError(
-                    "Atomic startup requires the issued C201 reader"
-                )
             self._prepare_resident_database()
             try:
                 return _prepare_atomic_launch(
                     self,
                     self._projector,
-                    self._startup_read,
                     f"cold-{self.admission.scope.instance_id}",
                     fresh=True,
                 )
@@ -266,55 +234,8 @@ class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
                     "C217 layout outcome unknown; no replay"
                 ) from error
 
-    def bind_atomic_tools(self, ready_owner):
-        return self._bind_fresh_tools(ready_owner)
-
-    def _bind_fresh_tools(self, ready_owner):
-        if ready_owner.admission is not self.admission:
-            raise ValueError(
-                "Tool binding does not match the admitted Project"
-            )
-        if self._structure is None or self._tool_grants is None:
-            return None
-        with ready_owner._lifecycle:
-            publication = ready_owner.readiness
-            if publication is None:
-                raise RuntimeError(
-                    "C218 startup requires the committed foreground publication"
-                )
-            invocation = f"{uuid4().hex}/C214"
-            write, read, author = self._tool_grants
-            adapter, writer = open_schema(
-                self._adapter, write, self._structure, invocation
-            )
-            reader_adapter = self._adapter(read.opening)
-            reader = reader_adapter.open_read(f"{invocation}/read")
-            store = StructureStore(
-                reader_adapter,
-                reader,
-                read.statements[0],
-                adapter,
-                writer,
-                require_batch(write.statements[1]),
-            )
-            receipt = publish_structure(
-                store, invocation, publication.model_basis
-            )
-            if (
-                receipt.writer != writer
-                or receipt.server_instance != self.admission.server_instance
-                or receipt.model_basis != publication.model_basis
-                or not receipt.structure_basis
-                or receipt.transaction != f"{invocation}/structure"
-                or not receipt.commit_id
-                or ready_owner.readiness != publication
-            ):
-                raise RuntimeError(
-                    "Expected a C214 commit for the held foreground publication"
-                )
-            return _bind_project_ports(
-                self, ready_owner, author, self._query_grants, invocation
-            )
+    def bind_atomic_tools(self, resident):
+        return _bind_project_ports(self, resident, self._query_grants)
 
 
 @dataclass(
@@ -392,9 +313,7 @@ class _ResidentRetainedProject(_RetainedProject):
         selected,
         projection,
         projector,
-        lifecycle,
         query,
-        startup_read,
         adapter_for,
         alive,
     ):
@@ -404,9 +323,7 @@ class _ResidentRetainedProject(_RetainedProject):
         self._projection = projection
         self._projector = projector
         self._verify_fixed = verify_fixed
-        self._tool_grants = lifecycle
         self._query_grants = query
-        self._startup_read = startup_read
         self._adapter = adapter_for
         self._alive = alive
 
@@ -426,80 +343,16 @@ class _ResidentRetainedProject(_RetainedProject):
             if self._started or self._stopped:
                 raise RuntimeError("Retained Project preflight is single-use")
             self._started = True
-            self._verify_fixed(include_structure=True)
+            self._verify_fixed()
             return _prepare_atomic_launch(
                 self,
                 self._projector,
-                self._startup_read,
                 f"retained-{self.admission.scope.instance_id}",
                 fresh=False,
             )
 
-    def bind_atomic_tools(self, ready_owner):
-        if (
-            ready_owner.admission is not self.admission
-            or self._tool_grants is None
-        ):
-            raise ValueError(
-                "Retained tool binding requires the admitted Project and C214/C218 grants"
-            )
-        with ready_owner._lifecycle:
-            publication = ready_owner.readiness
-            if publication is None:
-                raise RuntimeError(
-                    "Retained tools require the confirmed foreground publication"
-                )
-            invocation = f"{uuid4().hex}/retained-C214"
-            write, read, author = self._tool_grants
-            adapter = self._adapter(read.opening)
-            reader = adapter.open_read(f"{invocation}/read")
-            (read_context,) = read.statements
-            store = None
-
-            def open_writer():
-                nonlocal store
-                writer_adapter = self._adapter(write.opening)
-                writer = writer_adapter.open_write(f"{invocation}/write")
-                (publish,) = write.statements
-                store = StructureStore(
-                    reader_adapter=adapter,
-                    reader=reader,
-                    read=read_context,
-                    writer_adapter=writer_adapter,
-                    writer=writer,
-                    publish=require_batch(publish),
-                )
-                return store
-
-            bound = settle_retained_structure(
-                adapter,
-                reader,
-                read_context,
-                invocation,
-                publication.model_basis,
-                open_writer,
-            )
-            if (
-                bound.model_basis != publication.model_basis
-                or not bound.structure_basis
-                or ready_owner.readiness != publication
-            ):
-                raise RuntimeError(
-                    "C214 retained Structure does not match the held publication"
-                )
-            if isinstance(bound, StructureCommit) and (
-                store is None
-                or bound.writer != store.writer
-                or bound.server_instance != self.admission.server_instance
-                or bound.transaction != f"{invocation}/structure"
-                or not bound.commit_id
-            ):
-                raise RuntimeError(
-                    "Expected one confirmed C214 commit for changed retained Structure"
-                )
-            return _bind_project_ports(
-                self, ready_owner, author, self._query_grants, invocation
-            )
+    def bind_atomic_tools(self, resident):
+        return _bind_project_ports(self, resident, self._query_grants)
 
 
 @dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
@@ -721,11 +574,8 @@ class InstalledStartup:
             admission,
             projection,
             selected,
-            self.structure,
             self.projector,
-            issued.lifecycle,
             issued.query,
-            issued.startup_read,
             require_database,
         )
         return owner
@@ -767,25 +617,10 @@ class InstalledStartup:
 
         read_adapter_for = adapters()
 
-        def verify_fixed(*, include_structure=False):
+        def verify_fixed():
             require_database()
             verified.recheck(self.image)
             invocation = f"retained-{uuid4().hex}"
-            checked_structure = None
-            if include_structure:
-                if (
-                    self.structure is None
-                    or issued.resident is None
-                    or issued.resident.lifecycle is None
-                ):
-                    raise ValueError(
-                        "Retained atomic tools require the installed C214 catalog and reader"
-                    )
-                checked_structure = RetainedOwner(
-                    self.structure,
-                    self.structure.basis,
-                    issued.resident.lifecycle[1],
-                )
             read = verify_retained_basis(
                 read_adapter_for,
                 invocation,
@@ -799,7 +634,6 @@ class InstalledStartup:
                 model=RetainedOwner(
                     self.model, self.model.basis, issued.model
                 ),
-                structure=checked_structure,
             )
             return read, invocation
 
@@ -853,9 +687,7 @@ class InstalledStartup:
             selected,
             projection,
             self.projector,
-            resident.lifecycle,
             resident.query,
-            resident.startup_read,
             adapters("execute_query_batch"),
             require_database,
         )

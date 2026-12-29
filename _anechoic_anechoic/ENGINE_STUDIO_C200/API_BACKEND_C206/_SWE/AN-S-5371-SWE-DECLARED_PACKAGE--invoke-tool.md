@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 3
-  updated_at: '2026-12-24T18:50:20Z'
+  version: 5
+  updated_at: '2026-12-28T16:31:25Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5371@2
+  - AN-S-5371@3
 ---
 
 ## Summary
@@ -22,31 +22,25 @@ invoke_tool
 
 ## Purpose
 
-Dispatch a registered Tool and return the owner's outcome. Require the
-explicit, authenticated Ready Project binding before choosing the owner.
+Dispatch only the public two C218 lifecycle tools and C221 `query_run`, on the
+same exact authenticated Project/control/instance selection and shipped
+Canonical Model used by the catalog. Do not request Project Ready or a startup
+receipt. Preserve owner routing, grants, scope and exchange correlation and
+terminal replies; unknown is not replayed and no route falls back to Current.
 
-For Beta Local Release, admit one query owner route: the checked
-C221 `query_run` contract, with the same admitted request, inline reply,
-and correlation. C221 executes read-only SQL. No query Result is retained,
-and C206 acquires neither a database handle nor storage authority. Do not expose other C221 operations or
-resolve ownership from a caller-supplied tool alias. Preserve the existing
-two C218 routes and their owner-settled file effects.
+C218 settles its own file effects. C221 owns its Project-scoped RO connection
+and returns one complete inline matrix regardless of size. C206 gets neither
+SQL access nor a storage/file writer, and never invokes a CSV or delivery
+shortcut. Keep the existing public method, request and reply types.
 
-The same release tool inventory must drive catalog and invocation. Verify
-exact owner/caller, request and reply types, and delegated effects through
-C207 and C206 before promotion. Unconfirmed settlement must not be replayed
-or reported as success. A missing route must not fall back to Current.
-
-The formal blocks below bind invocation to the release gateway contract and Solution. `ReleaseGatewayPeerChecks.lean`
-checks typed C201 readiness, both C218 calls, and C221's no-write query.
-`ReleaseCandidateRoutingChecks.lean` checks the exact three-tool catalog,
-scoped selection, and correlated inline reply. Both transports must preserve
-owner failure or unknown settlement. These checks do not grant runtime storage or database authority.
+This is an alternative to the unpromoted @4 split-delivery work; it does not
+promote, revise in place, or consume that proposal.
 
 ## Formal Identity
 
 ```lean
 import C206
+
 
 open FormalSpec Anechoic.Programmatic Anechoic.Programmatic.Endpoint
 open Anechoic.Programmatic.Endpoint.Stage1 Anechoic.Programmatic.Endpoint.Stage1.ReleaseCandidate
@@ -58,20 +52,20 @@ def endpoint_id : String := "EP32"
 ## Formal Access
 
 ```lean
-def access : Api.Access := releaseBackendAccess
+def access : Api.Access := CanonicalTool.backendAccess
 ```
 
 ## Formal Contract
 
 ```lean
-def invoke_tool : Api.HttpContract access := releaseInvoke
+def invoke_tool : Api.HttpContract access := CanonicalTool.invokeContract
 ```
 
 ## Formal Solution
 
 ```lean
 @[endpoint]
-def invoke_tool (context : BackendContext) (input : InvokeRequest) (delegation : EndpointGrant)
-    (ports : OwnerPorts) (trace : String) : InvocationReply :=
-  invoke context input delegation ports trace
+def invoke_tool (context : CanonicalTool.Context) (input : InvokeRequest) (delegation : EndpointGrant)
+    (ports : CanonicalTool.OwnerPorts) (trace : String) : InvocationReply :=
+  CanonicalTool.invoke context input delegation ports trace
 ```

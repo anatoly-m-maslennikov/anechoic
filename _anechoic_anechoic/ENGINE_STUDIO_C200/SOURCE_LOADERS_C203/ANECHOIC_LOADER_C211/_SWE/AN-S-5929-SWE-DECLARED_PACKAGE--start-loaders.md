@@ -9,8 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 1
-  updated_at: '2026-12-27T22:34:54+00:00'
+  version: 3
+  updated_at: '2026-12-29T01:30:50Z'
+relations:
+  IS_REPLACEMENT_FOR:
+  - AN-S-5929@2
 ---
 
 ## Summary
@@ -19,30 +22,22 @@ start_loaders
 
 ## Purpose
 
-Register the exact Project and stage its foreground input once through the
-resident ANECHOIC Loader. Engine Runtime dispatches once and does not wait
-for the application reply to decide Ready. Keep registration evidence
-separate from staging settlement. The initial EP23 load writes its completion
-marker in the same Project database transaction as staging and publication,
-after checking exact projection coverage. Do not add a post-commit reporting
-write. A refused, incomplete or unknown outcome does not count as Ready or
-authorize another dispatch. Preserve separately confirmed effects without
-reporting success.
+Register the exact admitted Project and capture/load its foreground once
+through the resident ANECHOIC Loader and shipped Canonical program. Return
+ordinary settlement on the same EP38 call. Registration is separate: it
+cannot imply a database commit. EP23 checks projection coverage inside the
+same atomic staging and publication transaction before recording its marker.
+Its existing correlated commit and result settle the load; no second write
+or independent startup observation is required.
 
-Report terminal errors on the existing EP38 call. This is independent of
-whether EP23 opened an attempt. In particular, if initial inventory fails
-with `read_source` after watcher registration but before EP23 dispatch,
-return that error with the exact registration and no confirmed database
-effects. Keep the registration for EP39 to remove; the error itself does not
-remove it. A missing or incomplete response does not confirm registration,
-removal or a database abort. Do not write another row to report these errors.
-The successful EP38 response is not a prerequisite for observing foreground
-completion.
-
-The Formal blocks below still describe the inline reply comparison. Keep this
-revision Draft until the persisted outcome and its relation to EP23, EP39 and
-the exact Runtime reader are specified and checked. Do not add a public tool
-or infer a settlement from the existing load-attempt status.
+On refused, incomplete or unknown settlement, return the terminal error and
+only confirmed effects. If inventory reports `read_source` after registration
+and before EP23 dispatch, keep the matched registration for EP39 and return no
+confirmed database effect. A broken exchange is not proof of abort or removal.
+Do not retry or capture/register again. Only after successful foreground,
+ordinary serialized continuous work uses the same registration, ordered
+observations and Canonical program; no startup barrier, continuation, or
+separate probe.
 
 ## Formal Identity
 

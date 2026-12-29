@@ -1,11 +1,11 @@
-"""Private C201 readiness bridge for explicitly admitted Project owners."""
+"""Private C201 tool bridge for explicitly admitted Project owners."""
 
 import json
 from contextlib import contextmanager
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 
 
 def binding_index(bindings):
@@ -43,30 +43,17 @@ def selected_owner(index, query, authorization):
     return binding[0]
 
 
-def resolve(index, path, authorization):
-    target = urlsplit(path)
-    owner = selected_owner(index, target.query, authorization)
-    if target.path != "/project-readiness" or owner is None:
-        return 404, {"error": "not_found"}
-    return 200, {"ready": owner.readiness is not None}
-
-
 @contextmanager
-def readiness_bridge(bindings, *, tools=None):
+def tool_bridge(bindings, *, tools):
     from .tool_dispatch_http import ToolDispatch
 
     index = binding_index(bindings)
-    dispatch = ToolDispatch(tools or {}, index)
+    dispatch = ToolDispatch(tools, index)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             try:
-                if urlsplit(self.path).path == "/":
-                    status, result = dispatch.catalog(self.path, self.headers)
-                else:
-                    status, result = resolve(
-                        index, self.path, self.headers.get("authorization", "")
-                    )
+                status, result = dispatch.catalog(self.path, self.headers)
             except ValueError:
                 status, result = 400, {"error": "invalid_input"}
             self.send_json(status, result)

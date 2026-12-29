@@ -35,11 +35,13 @@ def valid_lifecycle_input (request : RequestedTool) : Bool :=
     endpoint.name == request.name &&
       acceptsRequest (endpointContract endpoint) (normalizedLifecycleInput request.arguments)
 
+/-- Retained for the historical routing proofs; CanonicalTool does not call this. -/
 def backend_project_ready (context : BackendContext) : Bool :=
   let bound := context.access.binding.scope
-  match RuntimeReadiness.read_admitted_state context.runtime ⟨bound.project, bound.runtime, bound.instanceId⟩ with
-  | .ok report => report.ready
-  | .error _ => false
+  match context.runtime.config with
+  | some boot => boot.scope == ⟨bound.project, bound.runtime, bound.instanceId⟩ &&
+    (context.runtime.foreground.filter context.runtime.matchesForeground).isSome
+  | none => false
 
 def invoke_lifecycle_owner (context : BackendContext) (input : InvokeRequest) (delegation : EndpointGrant)
     (dispatch : SelectedTool → OwnerObservation) (trace : String) : InvocationReply :=

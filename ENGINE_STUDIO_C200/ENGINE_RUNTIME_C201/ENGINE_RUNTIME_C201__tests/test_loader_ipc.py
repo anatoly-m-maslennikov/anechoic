@@ -44,6 +44,7 @@ def _serve(listener, response):
         ),
         (b'{"registration":null}', None, "complete reply record"),
         (b"{broken}\n", None, "invalid JSON"),
+        (b'{"registration":{},"registration":null}\n', None, "invalid JSON"),
     ),
 )
 def test_one_terminal_loader_exchange(response, expected, error):

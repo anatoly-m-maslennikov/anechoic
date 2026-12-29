@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import signal
-from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from threading import Event
@@ -14,7 +13,7 @@ from ..LIBRARIES.schema_setup.declarations import owner_catalog
 from ..PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relations__shared import (
     ImageBasis,
 )
-from ._atomic_resident import AtomicPublication, atomic_resident_projects
+from ._atomic_resident import atomic_resident_projects
 from ._staging_binding import canonical_directory
 from .packaged_admission import InstalledStartup
 from .project_runtime_supervision import supervise_enabled_projects
@@ -34,35 +33,17 @@ def installed(root: Path) -> InstalledStartup:
         root / "formal-package",
         root / "rule-package",
     )
-    has_structure = any(atoms.rglob("AN-S-5886-SWE-TABLE_DDL--*.md"))
-    structure = (
-        owner_catalog(atoms, "C214", regular_canon=True)
-        if has_structure
-        else None
-    )
-    return InstalledStartup(
-        root / "bin/anechoic-db-kernel",
-        image,
-        *catalogs,
-        structure=structure,
-    )
+    return InstalledStartup(root / "bin/anechoic-db-kernel", image, *catalogs)
 
 
 def write_session(path, bindings, port):
     records = []
     for owner, token in bindings:
-        publication = owner.readiness
-        if not isinstance(publication, AtomicPublication):
-            raise RuntimeError(
-                "Project readiness changed before the launcher published its session"
-            )
         records.append(
             {
                 "root": str(owner.admission.project_root),
                 "instance": owner.admission.scope.instance_id,
                 "token": token,
-                "model_basis": publication.model_basis,
-                "atomic_foreground": asdict(publication),
             }
         )
     pending = path.with_suffix(".pending")

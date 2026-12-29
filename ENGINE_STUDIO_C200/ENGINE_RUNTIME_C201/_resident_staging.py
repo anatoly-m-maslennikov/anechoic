@@ -88,12 +88,13 @@ class ResidentStaging:
                 "Project loader removal has already been attempted"
             )
         self.removal_attempted = True
-        settlement = (
-            self.started.registration_settlement if self.started else "unknown"
-        )
-        if settlement == "not_started":
+        started = self.started
+        if started is not None and started.not_dispatched:
             return None
-        if settlement == "unknown":
+        if started is None or started.registration != {
+            "project": self.binding,
+            "attempt_id": self.attempt,
+        }:
             return _loader_replies.LoaderStop(
                 None, {"code": "stop_outcome_unknown"}
             )

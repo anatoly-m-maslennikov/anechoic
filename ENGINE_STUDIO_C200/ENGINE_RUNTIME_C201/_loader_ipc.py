@@ -8,6 +8,13 @@ from pathlib import Path
 from threading import Lock
 
 
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError("Duplicate C211 reply field")
+    return record
+
+
 class LoaderNotDispatched(RuntimeError):
     """The transport failed before sending any request bytes."""
 
@@ -86,7 +93,9 @@ def exchange(
             "C211 IPC did not return a complete reply record"
         )
     try:
-        message = json.loads(line.decode("utf-8"))
+        message = json.loads(
+            line.decode("utf-8"), object_pairs_hook=_unique_fields
+        )
     except (UnicodeError, ValueError) as error:
         raise LoaderExchangeUnknown(
             "C211 returned an invalid JSON reply"

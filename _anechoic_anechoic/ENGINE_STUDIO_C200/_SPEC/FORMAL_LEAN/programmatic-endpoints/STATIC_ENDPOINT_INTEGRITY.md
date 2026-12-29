@@ -9,7 +9,26 @@
 
 Carrier discovery uses `studio_atoms` plus the policy verifier's Active provenance and package helpers, and reads the existing registration for Component declarations. Draft, Ready and archived paths are not considered Active, including under review environment flags. The initial run saw 39 literal Active Endpoint/Seed identities, 43 literal calls with 29 distinct matched targets, no duplicates, two confirmed import findings (EP27 `import SolutionImports`, EP28 `import DraftC217Publication`), nine unresolved edges, one computed tail and ten coverage hints.
 
-## Reproduce from the repository root
+## Ordered review of an Active change
+
+Use `review_active_formal.sh` for a blocking, scoped review of an emitted entry or proof. Unlike the advisory above, it uses the release verifier’s own source emission and component-ID import predicate. It does not replace configured Static or the full Architecture gate, and does not execute the exported cases.
+
+```sh
+formal=_anechoic_anechoic/ENGINE_STUDIO_C200/_SPEC/FORMAL_LEAN/programmatic-endpoints
+sh "$formal/review_active_formal.sh" \
+  "$host_package/lean/bin/lean" "$host_package/model-package" "$host_package/model.json" \
+  "$static_evidence/static-active-carriers.json" /absolute/new-review-dir c201_start_project
+```
+
+Run from the repository root with the Engine Python environment and the existing verifier prerequisites on `PATH`. Supply absolute paths, a fresh evidence directory outside the checkout, the pinned Lean and verified C213 Canonical package, and exact Active carrier pins from the checkout under review. Specify one or more emitted module names or uniquely named checks; use `source-plan/plan.json` to find them.
+
+1. **Source plan, no Lean:** verify exact Active pins, the existing entry import rule, and scheduled producers for literal Lean imports. Keep the emitted snapshots and diagnostics as evidence. A deferred generated input is reported as such, not replaced by a cached output.
+2. **Parser cap:** run the existing 25-statement parser on the verifier’s actual emitted roster, including deferred emission, and bind the passing input digests to that source plan.
+3. **Focused compile and export:** in a fresh directory, follow the selected entry through its dependent proofs and only their transitive dependencies plus the named Stage 1 exporter’s dependencies. Run the unchanged exporter and verify the ordered case IDs and current Active carrier digests. Keep the export, Lean logs, and review receipt in that directory.
+
+The command stops at the first failing phase and reports its log path. The previously observed EP27 and EP28 import violations blocked the first phase until their corrected carriers became Active. There is no switch to skip import findings or include Drafts.
+
+## Reproduce the advisory from the repository root
 
 For a quick local scan, run:
 

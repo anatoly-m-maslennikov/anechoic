@@ -38,6 +38,7 @@ SCHEMA_ATOMS = (
     "5911",
     "5912",
     "5913",
+    "5931",
 )
 NON_ACTIVE_FOLDERS = {"01_draft", "02_ready", "09_archived"}
 STATUS = re.compile(r"^  status: ([a-z_]+)$", re.MULTILINE | re.IGNORECASE)

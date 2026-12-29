@@ -4,11 +4,9 @@ import argparse
 import csv
 import io
 import json
-import re
 import subprocess
 from functools import partial
-from pathlib import Path
-from urllib.parse import urlencode
+from pathlib import Path, PurePosixPath
 
 import httpx
 
@@ -17,6 +15,9 @@ from .stage1_effect_cases import Stage1EffectCases
 CREATE = "atom_lifecycle_create_update_atom"
 STATUS = "atom_lifecycle_change_atom_status"
 REQUIRED_TOOLS = {"query_run", CREATE, STATUS}
+STUDIO_CARRIER = Path(
+    "_anechoic_anechoic/01_TIER_1_ARCHITECTURE/AN-S-3039-SWE-COMPONENT_DECLARATION--declare-engine-studio.md"
+)
 EFFECT_TRANSPORT_TIMEOUT = httpx.Timeout(
     connect=5.0, read=None, write=5.0, pool=5.0
 )
@@ -43,7 +44,7 @@ def check_tool_catalog(request):
 
 def _checked_csv_file(project_root, payload, columns, rows):
     if not isinstance(project_root, Path):
-        raise RuntimeError(
+        raise TypeError(
             "CSV verification requires the explicit host Project root"
         )
     root = project_root.resolve(strict=True)
@@ -108,26 +109,11 @@ def _query_artifact_entries(project_root):
         return None
 
 
-def check_project_query(request, basis, *, stage1_cases=None):
-    expected = basis + "é" * 2048
-    arguments = {
-        "sql": "WITH model AS (SELECT basis FROM canon.mrt_model) "
-        "SELECT basis || repeat('é', 2048) AS basis FROM model",
-        "result_format": "json_matrix",
-    }
-    if stage1_cases is not None:
-        case = stage1_cases.next_case()
-        if case is None or case["input_variant"] != "query.inline_read_only":
-            raise RuntimeError(
-                "Generated trace did not select the query oracle"
-            )
-        tool = stage1_cases.dispatch(case, arguments)
-    else:
-        tool = "query_run"
+def _check_inline_rows(request, tool, arguments, expected, *, number):
     result = rpc_result(
         request(
             "tools/call",
-            number=5,
+            number=number,
             params={
                 "name": tool,
                 "arguments": arguments,
@@ -139,7 +125,7 @@ def check_project_query(request, basis, *, stage1_cases=None):
     if (
         result.get("isError", False)
         or not isinstance(payload, dict)
-        or payload.get("rows") != [[expected]]
+        or payload.get("rows") != expected
         or payload.get("column_count") != 1
         or not isinstance(payload.get("query_id"), str)
         or not payload["query_id"].strip()
@@ -148,67 +134,141 @@ def check_project_query(request, basis, *, stage1_cases=None):
         or "saved_query_id" in payload
     ):
         raise RuntimeError(
-            "query_run did not return the selected Project Model basis as an inline Result"
+            "query_run did not return the exact selected Project rows inline"
         )
-    print(
-        "PASS Studio query_run returns the selected Project Model basis and more than 4 KiB inline"
+
+
+def check_project_query(request, basis):
+    """Native startup controls compare the DB to their independently known Model."""
+    _check_inline_rows(
+        request,
+        "query_run",
+        {
+            "sql": "WITH model AS (SELECT basis FROM canon.mrt_model) "
+            "SELECT basis || repeat('é', 2048) AS basis FROM model",
+            "result_format": "json_matrix",
+        },
+        [[basis + "é" * 2048]],
+        number=5,
     )
 
 
-def _verify_inline_query(request, basis, stage1_cases, project_root):
+def project_declaration(project_root):
+    declarations = [
+        path
+        for path in project_root.glob("*-PROJECT_DECLARATION--*.md")
+        if path.is_file() and not path.is_symlink()
+    ]
+    if len(declarations) != 1:
+        raise RuntimeError(
+            "Expected one direct Project Declaration for the query oracle"
+        )
+    return declarations[0].name
+
+
+def _verify_inline_query(request, wire_root, stage1_cases, project_root):
     if project_root is None:
         raise RuntimeError(
             "Generated inline query check requires the mounted Project root"
         )
+    declaration = project_declaration(project_root)
+    expected = str(PurePosixPath(wire_root) / declaration) + "é" * 2048
+    if len(expected.encode("utf-8")) <= 4096:
+        raise RuntimeError(
+            "Stage 1 inline oracle must exceed 4096 UTF-8 bytes"
+        )
+    sql = """
+        WITH projected AS (
+            SELECT "Header.Carrier.File.Path" AS path
+            FROM atom_processor.mrt_atoms
+            WHERE "Header.Revision.status" = 'active'
+              AND "Header.Directive.Template" = 'project_declaration'
+        )
+        SELECT path || repeat('é', 2048) FROM projected CROSS JOIN canon.mrt_model
+        QUALIFY length(string_split(path, '/')) = min(length(string_split(path, '/'))) OVER ()
+    """
+    arguments = {"sql": sql, "result_format": "json_matrix"}
+    case = stage1_cases.next_case()
+    if (
+        case is None
+        or case["input_variant"] != "query.inline_read_only"
+        or case["endpoint_binding"]["public_tool"] != "query_run"
+    ):
+        raise RuntimeError("Generated trace did not select the query oracle")
     before = _query_artifact_entries(project_root)
-    check_project_query(request, basis, stage1_cases=stage1_cases)
+    tool = stage1_cases.dispatch(case, arguments)
+    _check_inline_rows(request, tool, arguments, [[expected]], number=5)
     if _query_artifact_entries(project_root) != before:
         raise RuntimeError(
             "Stage 1 inline query changed the Project query artifact inventory"
         )
     stage1_cases.verified_effect()
-
-
-def probed_atoms(atom_ids):
-    ids = sorted(set(atom_ids))
-    if not ids:
-        raise ValueError(
-            "Expected at least one exact Atom ID for the release probe"
-        )
-    literals = ", ".join(
-        "'" + atom_id.replace("'", "''") + "'" for atom_id in ids
+    print(
+        "PASS query_run returned the selected Project Declaration and more than 4 KiB inline"
     )
-    return f'FROM atom_processor.mrt_atoms WHERE "Header.Identity.ID" IN ({literals})'
 
 
-def check_peer_absence(atom_ids, request):
-    result = rpc_result(
-        request(
-            "tools/call",
-            number=7,
-            params={
-                "name": "query_run",
-                "arguments": {
-                    "sql": f'SELECT "Header.Identity.ID" {probed_atoms(atom_ids)}',
-                    "result_format": "json_matrix",
-                },
-            },
-        ),
-        "peer query_run",
+def check_peer_absence(atom_ids, request, *, peer_root, wire_root):
+    declaration = project_declaration(peer_root)
+    expected = sorted(
+        [str(PurePosixPath(wire_root) / path)]
+        for path in (declaration, STUDIO_CARRIER.as_posix())
     )
-    payload = result.get("structuredContent")
+    _check_inline_rows(
+        request,
+        "query_run",
+        {
+            "sql": 'SELECT "Header.Carrier.File.Path" FROM atom_processor.mrt_atoms ORDER BY 1',
+            "result_format": "json_matrix",
+        },
+        expected,
+        number=7,
+    )
+    for carrier in peer_root.rglob("*.md"):
+        if any(
+            carrier.name.startswith((f"{atom_id}-", f"{atom_id}@"))
+            for atom_id in atom_ids
+        ):
+            raise RuntimeError(
+                "Peer Project contains an Atom authored in another Project"
+            )
+    print("PASS peer Project has its own declaration and no authored Atom IDs")
+
+
+def session_bindings(session, roots, *, expected_port=None):
+    if not isinstance(session, dict) or set(session) != {"port", "projects"}:
+        raise RuntimeError("Launcher did not return a transport session")
+    port, projects = session["port"], session["projects"]
     if (
-        result.get("isError", False)
-        or not isinstance(payload, dict)
-        or payload.get("has_more") is not False
-        or not isinstance(payload.get("rows"), list)
+        type(port) is not int
+        or not 1 <= port <= 65535
+        or (expected_port is not None and port != expected_port)
     ):
-        raise RuntimeError("Expected complete peer Project Atom rows")
-    if payload["rows"]:
+        raise RuntimeError("Launcher did not return its issued transport port")
+    if not isinstance(projects, list) or len(projects) != len(roots):
         raise RuntimeError(
-            "Peer Project sees an Atom authored in another Project"
+            "Launcher did not return the exact intended Projects"
         )
-    print("PASS peer projection did not see authored Atom IDs")
+    bindings = {}
+    for project in projects:
+        if (
+            not isinstance(project, dict)
+            or set(project) != {"root", "instance", "token"}
+            or not all(
+                isinstance(value, str) and value for value in project.values()
+            )
+        ):
+            raise RuntimeError(
+                "Launcher did not return an exact Project transport binding"
+            )
+        bindings[project["root"]] = project
+    if set(bindings) != set(roots) or len(
+        {row["instance"] for row in projects}
+    ) != len(roots):
+        raise RuntimeError(
+            "Launcher did not return the exact independent Projects"
+        )
+    return bindings
 
 
 def check(
@@ -237,22 +297,22 @@ def check(
     raw = subprocess.check_output(
         [*docker, "exec", container, "cat", "/var/lib/anechoic/session.json"]
     )
-    projects = json.loads(raw)["projects"]
-    bindings = {project["root"]: project for project in projects}
-    if len(projects) != 2 or set(bindings) != {"/project", "/peer"}:
-        raise RuntimeError(
-            "Expected exactly the two disposable packaged Projects"
-        )
+    bindings = session_bindings(
+        json.loads(raw), {"/project", "/peer"}, expected_port=8000
+    )
     project, peer = bindings["/project"], bindings["/peer"]
-    if project["instance"] == peer["instance"]:
-        raise RuntimeError("Expected independent packaged Project instances")
-    effects = None
+    effects = peer_root = None
     if require_tools:
         from .local_mcp_atom_effects import check_atom_effects
 
         if fixture is None or not fixture.is_dir():
             raise ValueError(
                 "The packaged Atom effect probe needs the disposable host fixture"
+            )
+        peer_root = fixture.parent / "peer"
+        if not peer_root.is_dir():
+            raise ValueError(
+                "The packaged Atom effect probe needs the disposable peer fixture"
             )
         effects = partial(check_atom_effects, fixture, stage1_cases=cases)
     ids = check_session(
@@ -266,8 +326,13 @@ def check(
         peer,
         url,
         require_tools=require_tools,
-        check_local_effects=partial(check_peer_absence, ids)
-        if effects
+        check_local_effects=partial(
+            check_peer_absence,
+            ids,
+            peer_root=peer_root,
+            wire_root=peer["root"],
+        )
+        if peer_root is not None
         else None,
     )
     if cases is not None:
@@ -276,78 +341,6 @@ def check(
         with Path(effect_receipt).open("x", encoding="utf-8") as receipt:
             json.dump(cases.receipt(), receipt, sort_keys=True)
             receipt.write("\n")
-
-
-def _publication_read_options(method, params, budget):
-    if budget is None:
-        return {}
-    if method != "tools/call" or (params or {}).get("name") != "query_run":
-        raise ValueError("Only a publication read may use the polling budget")
-    return {"timeout": budget}
-
-
-def require_atomic_foreground(project):
-    receipt = project.get("atomic_foreground")
-    if (
-        not isinstance(receipt, dict)
-        or set(receipt)
-        != {"selection", "model_basis", "artifact", "database_commit"}
-        or {"staging_commit", "projection_commit"} & project.keys()
-    ):
-        raise RuntimeError(
-            "Project readiness requires one atomic foreground receipt"
-        )
-    instance = project.get("instance")
-    attempt = f"start-{instance}"
-    commit = receipt["database_commit"]
-    if (
-        not isinstance(instance, str)
-        or not instance
-        or receipt["selection"]
-        != {"attempt_id": attempt, "generation": f"generation-{instance}"}
-        or not isinstance(commit, dict)
-        or set(commit) != {"connection_id", "transaction_id", "commit_id"}
-        or commit["transaction_id"] != f"{attempt}/stage"
-        or any(
-            not isinstance(commit[key], str) or not commit[key]
-            for key in ("connection_id", "commit_id")
-        )
-        or receipt["model_basis"] != project.get("model_basis")
-        or any(
-            not isinstance(receipt[key], str)
-            or not re.fullmatch(r"[0-9a-f]{64}", receipt[key])
-            for key in ("model_basis", "artifact")
-        )
-    ):
-        raise RuntimeError(
-            "Atomic foreground receipt does not match the Project and Model"
-        )
-    return receipt
-
-
-def check_session(
-    project,
-    url,
-    *,
-    require_tools=False,
-    check_local_effects=None,
-    stage1_cases=None,
-    project_host_path=None,
-):
-    foreground = require_atomic_foreground(project)
-    observed = _check_ready_session(
-        project,
-        url,
-        require_tools=require_tools,
-        check_local_effects=check_local_effects,
-        stage1_cases=stage1_cases,
-        project_host_path=project_host_path,
-    )
-    print(f"model_basis: {foreground['model_basis']}")
-    print(
-        f"atomic_foreground_commit: {foreground['database_commit']['commit_id']}"
-    )
-    return observed
 
 
 def _check_session_effects(
@@ -359,38 +352,31 @@ def _check_session_effects(
             if check_local_effects is None
             else check_local_effects(request)
         )
-    observed = None
-    while (case := stage1_cases.next_case()) is not None:
-        if case["input_variant"] == "query.inline_read_only":
-            _verify_inline_query(
-                request,
-                project["model_basis"],
-                stage1_cases,
-                project_host_path,
-            )
-        elif check_local_effects is not None:
-            observed = check_local_effects(request)
-        else:
-            raise RuntimeError(
-                "Generated Stage 1 trace has no lifecycle oracle"
-            )
-    return observed
+    if check_local_effects is None:
+        raise RuntimeError("Generated Stage 1 trace has no lifecycle oracle")
+    _verify_inline_query(
+        request, project["root"], stage1_cases, project_host_path
+    )
+    return check_local_effects(request)
 
 
-def _check_ready_session(
+def check_session(
     project,
     url,
     *,
-    require_tools,
-    check_local_effects,
-    stage1_cases,
-    project_host_path,
+    require_tools=False,
+    check_local_effects=None,
+    stage1_cases=None,
+    project_host_path=None,
 ):
-    """Check a Ready session with normal connection, write, and pool timeouts.
+    """Use the issued transport; an in-flight operation is never replayed.
 
-    An in-flight effect read can wait for committed publication without a
-    timeout: replaying the write after a timeout would be unsafe.
+    The native startup case imports this helper as `_check_ready_session`.
     """
+    if stage1_cases is not None and len(stage1_cases.cases) != 5:
+        raise RuntimeError(
+            "Expected exactly five generated Stage 1 effect cases"
+        )
     headers = {
         "Authorization": f"Bearer {project['token']}",
         "Accept": "application/json, text/event-stream",
@@ -399,8 +385,7 @@ def _check_ready_session(
         base_url=url, trust_env=False, timeout=EFFECT_TRANSPORT_TIMEOUT
     ) as client:
 
-        def request(method, *, params=None, number=None, read_budget=None):
-            options = _publication_read_options(method, params, read_budget)
+        def request(method, *, params=None, number=None):
             data = {"jsonrpc": "2.0", "method": method}
             if params is not None:
                 data["params"] = params
@@ -414,7 +399,6 @@ def _check_ready_session(
                     "root": project["root"],
                     "instance": project["instance"],
                 },
-                **options,
             ).raise_for_status()
 
         reply = request(
@@ -431,17 +415,7 @@ def _check_ready_session(
         headers["Mcp-Session-Id"] = reply.headers["Mcp-Session-Id"]
         headers["MCP-Protocol-Version"] = result["protocolVersion"]
         assert request("notifications/initialized").status_code == 202
-        assert request("ping", number=2, params={}).json()["result"] == {}
-        query = urlencode(
-            {"root": project["root"], "instance": project["instance"]}
-        )
-        resource = request(
-            "resources/read",
-            number=3,
-            params={"uri": "anechoic://project/readiness?" + query},
-        ).json()
-        (resource_content,) = resource["result"]["contents"]
-        assert json.loads(resource_content["text"]) == {"ready": True}
+        assert rpc_result(request("ping", number=2, params={}), "ping") == {}
         if require_tools or check_local_effects is not None:
             check_tool_catalog(request)
         observed = _check_session_effects(
@@ -453,10 +427,11 @@ def _check_ready_session(
         )
     if stage1_cases is not None:
         stage1_cases.complete()
-    print(
-        "PASS Studio MCP initialize, notifications/initialized, ping, and Project readiness"
-    )
+    print("PASS Studio MCP initialize, notifications/initialized, and ping")
     return observed
+
+
+_check_ready_session = check_session
 
 
 if __name__ == "__main__":

@@ -8,23 +8,11 @@ from ._registration import (
     ForegroundStart,
     ProjectRegistrations,
     Removal,
+    project_binding,
 )
-from ._types import Scope
+from ._types import ProjectBinding
 
 _RECORD_CONFIG = ConfigDict(strict=True, extra="forbid")
-
-
-@dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
-class ProjectBinding:
-    scope: Scope
-    anechoic_folder: str
-    manifest: str
-    database: str
-    storage_id: str
-    server_instance: str
-    watcher_id: str
-    anechoic_roots: tuple[str, ...]
-    project_declaration: str | None
 
 
 @dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
@@ -44,22 +32,6 @@ class RemovalEvidence:
     project: ProjectBinding
     registered_by: str
     invocation_id: str
-
-
-def project_binding(project: AdmittedProject) -> ProjectBinding:
-    """Reduce the already-admitted record to correlation, without issuing access."""
-    watch = project.admission
-    return ProjectBinding(
-        watch.scope,
-        project.folder,
-        project.manifest,
-        project.writer.database,
-        project.writer.storage_id,
-        project.server_instance,
-        watch.watcher_id,
-        watch.roots,
-        watch.project_declaration,
-    )
 
 
 class LoaderEndpoints:

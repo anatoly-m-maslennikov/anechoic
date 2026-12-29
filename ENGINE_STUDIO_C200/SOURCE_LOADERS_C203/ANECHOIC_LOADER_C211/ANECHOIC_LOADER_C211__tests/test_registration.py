@@ -1048,7 +1048,11 @@ def test_atomic_foreground_completion_against_active_ddl(case, monkeypatch):
         startup = {"missing-startup": None, "blank-startup": " \t"}.get(
             case, "launch"
         )
-        project = replace(project, projection=projection, startup_id=startup)
+        project = replace(
+            project,
+            projection=projection,
+            startup_id=startup,
+        )
         reply = owner.start(project, "initial", "first").staging
         marker_sql = (
             "SELECT attempt_id, status, generation, generation_no, retained, startup_id, "

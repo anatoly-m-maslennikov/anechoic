@@ -7,11 +7,7 @@ import httpx
 from mcp import types
 from mcp.shared.exceptions import MCPError
 
-RELEASE_NAMES = {
-    "query_run",
-    "atom_lifecycle_create_update_atom",
-    "atom_lifecycle_change_atom_status",
-}
+from ..API_BACKEND_C206.service__shared import RELEASE_NAMES
 
 
 class DecisionToolsHttp:
@@ -19,13 +15,14 @@ class DecisionToolsHttp:
         self.url = backend.base + "/"
 
     async def forward(self, context, *, body=None):
+        """Relay one request without timing out the owner's settlement."""
         request = context.request
         if request is None or not request.url.query:
             raise MCPError(
                 types.INVALID_PARAMS, "Expected explicit Project selection"
             )
         headers = {"Authorization": request.headers.get("authorization", "")}
-        async with httpx.AsyncClient(trust_env=False, timeout=None) as client:
+        async with httpx.AsyncClient(trust_env=False, timeout=None) as client:  # noqa: S113
             try:
                 reply = await client.request(
                     "GET" if body is None else "POST",

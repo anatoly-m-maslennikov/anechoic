@@ -18,18 +18,16 @@ from tempfile import TemporaryDirectory, mkdtemp
 from time import monotonic, monotonic_ns, sleep
 from uuid import uuid4
 
+from ..project_discovery import declaration_selection
 from .live_canary_cleanup import CanaryFiles, Evidence
 from .live_canary_receipts import verify_receipts
 from .local_mcp_atom_effects import check_atom_effects
-from .orbstack_mcp_smoke import (
-    check_session,
-    require_atomic_foreground,
-    rpc_result,
-)
+from .orbstack_mcp_smoke import check_session, session_bindings
 from .stage1_effect_cases import Stage1EffectCases
 
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _CONTAINER_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,127}")
+_COMPONENT_DIRECTORY = re.compile(r"[^/]+_(C[0-9]+)")
 
 
 class CanaryDriverError(RuntimeError):
@@ -148,11 +146,11 @@ def _session(state, child, timeout=120):
                 payload = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as error:
                 raise CanaryDriverError(
-                    "Candidate wrote malformed session evidence"
+                    "Candidate wrote malformed transport session"
                 ) from error
             if not isinstance(payload, dict):
                 raise CanaryDriverError(
-                    "Candidate session evidence is not an object"
+                    "Candidate transport session is not an object"
                 )
             return payload
         if (
@@ -166,37 +164,19 @@ def _session(state, child, timeout=120):
             != "true"
         ):
             raise CanaryDriverError(
-                "Candidate exited before full Project readiness"
+                "Candidate exited before publishing its transport session"
             )
         sleep(0.1)
-    raise CanaryDriverError("Candidate did not publish full Project readiness")
+    raise CanaryDriverError("Candidate did not publish its transport session")
 
 
 def _selected_binding(session):
-    projects = session.get("projects") if isinstance(session, dict) else None
-    if not isinstance(projects, list) or len(projects) != 1:
-        raise CanaryDriverError(
-            "Candidate did not stage exactly the selected Project"
-        )
-    binding = projects[0]
-    if (
-        not isinstance(binding, dict)
-        or binding.get("root") != "/project"
-        or not isinstance(binding.get("instance"), str)
-        or not binding["instance"]
-        or not isinstance(binding.get("token"), str)
-        or not binding["token"]
-    ):
-        raise CanaryDriverError(
-            "Candidate session lacks complete selected Project readiness"
-        )
     try:
-        require_atomic_foreground(binding)
+        return session_bindings(session, {"/project"}, expected_port=8000)[
+            "/project"
+        ]
     except RuntimeError as error:
-        raise CanaryDriverError(
-            "Candidate session lacks matching atomic foreground evidence"
-        ) from error
-    return binding
+        raise CanaryDriverError(str(error)) from error
 
 
 def _teardown_candidate(container, *, required):
@@ -227,95 +207,35 @@ def _teardown_candidate(container, *, required):
         ) from errors[0]
 
 
-def _verify_admitted_component(
-    request, binding, project, component, component_id, files
-):
-    """Bind one Component directory to its published C214 placement.
+def _verify_write_scope(project, control, component, component_id):
+    """Reject an operator path mismatch before C218 can write anywhere.
 
-    The session already checks the expected Model basis. Query only the
-    admitted Component so preflight cannot spill the full Structure.
+    Follow native Component directories, not nested Projects or archives.
+    The lifecycle tool still owns declaration and transition admission.
     """
-    if not re.fullmatch(r"C[0-9]+", component_id):
-        raise CanaryDriverError("Expected an explicit Component ID")
-    sql = (
-        "SELECT c.id, json_extract_string(c.identity, '$.source') "
-        "FROM canon.mrt_components c "
-        "JOIN canon.mrt_project p ON c.basis = p.basis "
-        "JOIN canon.mrt_model m ON p.model_basis = m.basis "
-        f"WHERE c.id = '{component_id}'"
-    )
-    result = rpc_result(
-        request(
-            "tools/call",
-            number=6,
-            params={
-                "name": "query_run",
-                "arguments": {"sql": sql, "result_format": "json_matrix"},
-            },
-        ),
-        "published C214 Component placement",
-    )
-    payload = result.get("structuredContent")
-    if (
-        result.get("isError", False)
-        or not isinstance(payload, dict)
-        or payload.get("has_more") is not False
-        or payload.get("column_count") != 2
-        or not isinstance(payload.get("rows"), list)
-    ):
-        raise CanaryDriverError(
-            "Published C214 Component placement did not settle"
-        )
-    rows = [
-        row
-        for row in payload["rows"]
-        if isinstance(row, list) and len(row) == 2 and row[0] == component_id
-    ]
-    if len(rows) != 1 or not isinstance(rows[0][1], str):
-        raise CanaryDriverError(
-            "Selected Component is not exactly published by C214"
-        )
     try:
-        published = Path(rows[0][1]).relative_to("/project")
-    except ValueError as error:
+        selected = declaration_selection(project)
+    except (OSError, ValueError) as error:
         raise CanaryDriverError(
-            "Published C214 Component source is outside the selected Project mount"
+            "Cannot select the exact live Project Declaration"
         ) from error
-    expected = component.relative_to(project)
-    if published.parent != expected or not (project / published).is_file():
+    if selected.control != control:
         raise CanaryDriverError(
-            "Explicit Component directory differs from published C214 placement"
+            "Explicit control directory does not match the live Project Declaration"
         )
-    destinations = {
-        files.expected_path("AN-S-1", 1, "draft").parent.relative_to(project),
-        files.expected_path("AN-S-1", 1, "ready").parent.relative_to(project),
-        files.expected_path("AN-S-1", 2, "draft").parent.relative_to(project),
-    }
-    if destinations != {expected / "01_draft", expected / "02_ready"}:
+    pending = [control]
+    candidates = []
+    while pending:
+        for path in pending.pop().iterdir():
+            if match := _COMPONENT_DIRECTORY.fullmatch(path.name):
+                if match[1] == component_id:
+                    candidates.append(path)
+                if path.is_dir() and not path.is_symlink():
+                    pending.append(path)
+    if candidates != [component]:
         raise CanaryDriverError(
-            "Canary carrier destinations differ from C214 Component placement"
+            "Explicit Component directory is not the unique matching live Project directory"
         )
-    files.evidence.record(
-        "component_placement_verified",
-        component_id=component_id,
-        component_source=str(published),
-        carrier_directories=sorted(str(path) for path in destinations),
-    )
-
-
-def _check_admitted_effects(
-    request, binding, project, component, component_id, files, cases
-):
-    _verify_admitted_component(
-        request, binding, project, component, component_id, files
-    )
-    return check_atom_effects(
-        project,
-        request,
-        component=component_id,
-        live_files=files,
-        stage1_cases=cases,
-    )
 
 
 def _validate_scope(project, control, component):
@@ -350,8 +270,8 @@ def run(
 ):
     """Run one canary attempt without touching uncertain writes on error.
 
-    Success requires the effects check to verify query-published absence.
-    Earlier failures get best-effort teardown; strict teardown never repeats.
+    Success requires the selected Project query, saved file effects, and exact
+    cleanup. Earlier failures get best-effort teardown; strict teardown never repeats.
     """
     started_ns = monotonic_ns()
     receipts = verify_receipts(build_evidence, smoke_evidence, source_root)
@@ -370,6 +290,7 @@ def run(
         raise CanaryDriverError(
             "Candidate port must differ from the explicit production port"
         )
+    _verify_write_scope(project, control, component_directory, component_id)
     cases = Stage1EffectCases.load(
         Path(build_evidence) / "stage1-effect-cases.json"
     )
@@ -423,13 +344,11 @@ def run(
                     f"http://127.0.0.1:{candidate_port}",
                     require_tools=True,
                     check_local_effects=partial(
-                        _check_admitted_effects,
-                        binding=binding,
-                        project=project,
-                        component=component_directory,
-                        component_id=component_id,
-                        files=files,
-                        cases=cases,
+                        check_atom_effects,
+                        project,
+                        component=component_id,
+                        live_files=files,
+                        stage1_cases=cases,
                     ),
                     stage1_cases=cases,
                     project_host_path=project,
@@ -449,7 +368,6 @@ def run(
                     stage1_cases_sha256=cases.plan_sha256,
                     project_root=str(project),
                     project_instance=binding["instance"],
-                    model_basis=binding["model_basis"],
                     component_id=component_id,
                     container_id=child,
                     candidate_port=candidate_port,

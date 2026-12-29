@@ -19,7 +19,7 @@
       "layer": 1,
       "folder": "_anechoic_anechoic/ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/01_TIER_1_ARCHITECTURE/AN-S-5308-SWE-COMPONENT_DECLARATION--declare-engine-runtime.md",
-      "ref": "AN-S-5308@10"
+      "ref": "AN-S-5308@12"
     },
     {
       "key": "dbServer",
@@ -49,7 +49,7 @@
       "layer": 2,
       "folder": "_anechoic_anechoic/ENGINE_STUDIO_C200/PROCESSORS_C204",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/01_TIER_1_ARCHITECTURE/AN-S-5311-SWE-COMPONENT_DECLARATION--declare-processors.md",
-      "ref": "AN-S-5311@8"
+      "ref": "AN-S-5311@9"
     },
     {
       "key": "tools",
@@ -68,8 +68,8 @@
       "parent": "C200",
       "layer": 2,
       "folder": "_anechoic_anechoic/ENGINE_STUDIO_C200/API_BACKEND_C206",
-      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/_SWE/AN-S-5313-SWE-COMPONENT_DECLARATION--declare-api-backend.md",
-      "ref": "AN-S-5313@7"
+      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/01_TIER_1_ARCHITECTURE/AN-S-5313-SWE-COMPONENT_DECLARATION--declare-api-backend.md",
+      "ref": "AN-S-5313@9"
     },
     {
       "key": "mcp",
@@ -119,7 +119,7 @@
       "layer": 3,
       "folder": "_anechoic_anechoic/ENGINE_STUDIO_C200/SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/SOURCE_LOADERS_C203/01_TIER_1_ARCHITECTURE/AN-S-5318-SWE-COMPONENT_DECLARATION--declare-anechoic-loader.md",
-      "ref": "AN-S-5318@6"
+      "ref": "AN-S-5318@8"
     },
     {
       "key": "implementationLoader",
@@ -178,8 +178,8 @@
       "parent": "C204",
       "layer": 3,
       "folder": "_anechoic_anechoic/ENGINE_STUDIO_C200/PROCESSORS_C204/ATOM_AND_RELATION_PROJECTION_C217",
-      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/PROCESSORS_C204/_SWE/AN-S-5324-SWE-COMPONENT_DECLARATION--declare-atom-and-relation-projection.md",
-      "ref": "AN-S-5324@5"
+      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/PROCESSORS_C204/01_TIER_1_ARCHITECTURE/AN-S-5324-SWE-COMPONENT_DECLARATION--declare-atom-and-relation-projection.md",
+      "ref": "AN-S-5324@6"
     },
     {
       "key": "atomLifecycle",
@@ -188,8 +188,8 @@
       "parent": "C205",
       "layer": 3,
       "folder": "_anechoic_anechoic/ENGINE_STUDIO_C200/TOOLS_C205/ATOM_REVISION_LIFECYCLE_TOOLS_C218",
-      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/TOOLS_C205/_SWE/AN-S-5325-SWE-COMPONENT_DECLARATION--declare-atom-revision-lifecycle-tools.md",
-      "ref": "AN-S-5325@6"
+      "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/TOOLS_C205/01_TIER_1_ARCHITECTURE/AN-S-5325-SWE-COMPONENT_DECLARATION--declare-atom-revision-lifecycle-tools.md",
+      "ref": "AN-S-5325@7"
     },
     {
       "key": "componentLifecycle",
@@ -239,7 +239,7 @@
       "kind": "endpoint",
       "purpose": "Start the Project and publish bootstrap readiness.",
       "group": null,
-      "ref": "AN-S-5330@4",
+      "ref": "AN-S-5330@6",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/_SWE/AN-S-5330-SWE-DECLARED_PACKAGE--start-project.md",
       "owner_id": "C201"
     },
@@ -469,7 +469,7 @@
       "kind": "endpoint",
       "purpose": "Capture and stage ANECHOIC source and format parse issues.",
       "group": null,
-      "ref": "AN-S-5352@5",
+      "ref": "AN-S-5352@6",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211/_SWE/AN-S-5352-SWE-DECLARED_PACKAGE--load-anechoic.md",
       "owner_id": "C211"
     },
@@ -479,7 +479,7 @@
       "kind": "endpoint",
       "purpose": "Register the selected Project with the resident ANECHOIC Loader and report foreground startup settlement.",
       "group": null,
-      "ref": "AN-S-5929@1",
+      "ref": "AN-S-5929@3",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211/_SWE/AN-S-5929-SWE-DECLARED_PACKAGE--start-loaders.md",
       "owner_id": "C211"
     },
@@ -509,7 +509,7 @@
       "kind": "endpoint",
       "purpose": "Install the admitted Project database schema.",
       "group": null,
-      "ref": "AN-S-5354@4",
+      "ref": "AN-S-5354@5",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/PROCESSORS_C204/_SWE/AN-S-5354-SWE-DECLARED_PACKAGE--prepare-schema.md",
       "owner_id": "C204"
     },
@@ -569,7 +569,7 @@
       "kind": "endpoint",
       "purpose": "Publish the Component and Seed identities.",
       "group": null,
-      "ref": "AN-S-5360@4",
+      "ref": "AN-S-5360@5",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/PROCESSORS_C204/PROJECT_STRUCTURE_C214/_SWE/AN-S-5360-SWE-DECLARED_PACKAGE--compilestructure.md",
       "owner_id": "C214"
     },
@@ -579,7 +579,7 @@
       "kind": "endpoint",
       "purpose": "Publish the architecture and formal to-be graph.",
       "group": null,
-      "ref": "AN-S-5361@3",
+      "ref": "AN-S-5361@4",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/PROCESSORS_C204/ARCHITECTURE_C215/_SWE/AN-S-5361-SWE-DECLARED_PACKAGE--publishtobegraph.md",
       "owner_id": "C215"
     },
@@ -609,7 +609,7 @@
       "kind": "endpoint",
       "purpose": "Publish queryable Atoms and Relations.",
       "group": null,
-      "ref": "AN-S-5364@6",
+      "ref": "AN-S-5364@7",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/PROCESSORS_C204/ATOM_AND_RELATION_PROJECTION_C217/_SWE/AN-S-5364-SWE-DECLARED_PACKAGE--publish-atoms-and-relations.md",
       "owner_id": "C217"
     },
@@ -629,7 +629,7 @@
       "kind": "endpoint",
       "purpose": "Create or edit the requested Atom revision.",
       "group": null,
-      "ref": "AN-S-5366@7",
+      "ref": "AN-S-5366@8",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/TOOLS_C205/ATOM_REVISION_LIFECYCLE_TOOLS_C218/_SWE/AN-S-5366-SWE-DECLARED_PACKAGE--atom-lifecycle-create-update-atom.md",
       "owner_id": "C218"
     },
@@ -639,7 +639,7 @@
       "kind": "endpoint",
       "purpose": "Apply the admitted Atom status transition.",
       "group": null,
-      "ref": "AN-S-5367@6",
+      "ref": "AN-S-5367@7",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/TOOLS_C205/ATOM_REVISION_LIFECYCLE_TOOLS_C218/_SWE/AN-S-5367-SWE-DECLARED_PACKAGE--atom-lifecycle-change-atom-status.md",
       "owner_id": "C218"
     },
@@ -669,7 +669,7 @@
       "kind": "endpoint",
       "purpose": "Describe the tools exposed for the admitted Project.",
       "group": null,
-      "ref": "AN-S-5370@3",
+      "ref": "AN-S-5370@4",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/API_BACKEND_C206/_SWE/AN-S-5370-SWE-DECLARED_PACKAGE--tool-catalog.md",
       "owner_id": "C206"
     },
@@ -679,7 +679,7 @@
       "kind": "endpoint",
       "purpose": "Dispatch a registered Tool and return the owner's outcome.",
       "group": null,
-      "ref": "AN-S-5371@3",
+      "ref": "AN-S-5371@5",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/API_BACKEND_C206/_SWE/AN-S-5371-SWE-DECLARED_PACKAGE--invoke-tool.md",
       "owner_id": "C206"
     },
@@ -799,7 +799,7 @@
       "kind": "endpoint",
       "purpose": "Run one DuckDB SELECT, including CTEs, and return one complete inline JSON matrix.",
       "group": "queries",
-      "ref": "AN-S-5382@6",
+      "ref": "AN-S-5382@8",
       "path": "_anechoic_anechoic/ENGINE_STUDIO_C200/API_BACKEND_C206/IWE_CONSOLE_SERVICES_C221/_SWE/AN-S-5382-SWE-DECLARED_PACKAGE--query-run.md",
       "owner_id": "C221"
     },

@@ -16,7 +16,7 @@ from ..TOOLS_C205.ATOM_REVISION_LIFECYCLE_TOOLS_C218.decision_files__shared impo
 from ..TOOLS_C205.ATOM_REVISION_LIFECYCLE_TOOLS_C218.tool_catalog import (
     tool_catalog,
 )
-from .project_readiness_http import selected_owner
+from .project_tool_http import selected_owner
 
 MAX_REQUEST = 32 * 1024
 
@@ -69,30 +69,31 @@ class QueryDispatchPort(Protocol):
 )
 class ProjectToolPorts:
     lifecycle: DecisionFiles
-    query: InstanceOf[QueryDispatchPort] | None = None
+    query: InstanceOf[QueryDispatchPort]
 
 
 class ToolDispatch:
     def __init__(self, tools, index):
         self.index, self.tools = index, {}
-        for instance, tool in tools.items():
-            ports = (
-                tool
-                if isinstance(tool, ProjectToolPorts)
-                else ProjectToolPorts(tool)
-            )
-            owner = ports.lifecycle.basis.owner
+        for instance, ports in tools.items():
+            if not isinstance(ports, ProjectToolPorts):
+                raise TypeError("Expected the exact Stage 1 tool ports")
+            owner = ports.lifecycle.owner
             admission = owner.admission
             binding = index.get((str(admission.project_root), instance))
             if binding is None or binding[0] is not owner:
                 raise ValueError(
                     "C218 port does not belong to the registered Project owner"
                 )
-            if ports.query is not None and ports.query.owner is not owner:
+            if ports.query.owner is not owner:
                 raise ValueError(
                     "C221 port does not belong to the same Project owner"
                 )
             self.tools[instance] = ports
+        if set(self.tools) != {instance for _, instance in index}:
+            raise ValueError(
+                "Each admitted Project needs its own Stage 1 tool ports"
+            )
 
     def port(self, path, headers):
         target = urlsplit(path)
@@ -106,15 +107,14 @@ class ToolDispatch:
         port = self.tools.get(owner.admission.scope.instance_id)
         if port is None:
             return None, 404
-        return (port, 200) if owner.readiness is not None else (None, 503)
+        return port, 200
 
     def catalog(self, path, headers):
         port, status = self.port(path, headers)
         if port is None:
             return status, error("catalog_unavailable")
         entries = tool_catalog()
-        if port.query is not None:
-            entries.append(port.query.catalog())
+        entries.append(port.query.catalog())
         return status, {"tools": entries}
 
     def invoke(self, path, headers, stream):
@@ -123,12 +123,10 @@ class ToolDispatch:
             port, status = self.port(path, headers)
             if port is None:
                 return status, error("route_unavailable")
-            owner = port.lifecycle.basis.owner
+            owner = port.lifecycle.owner
             request = invocation(headers, stream)
             exchange = request["exchange_id"]
             if request["name"] == "query_run":
-                if port.query is None:
-                    return 503, error("route_unavailable", exchange)
                 status, payload = port.query.invoke(
                     exchange, request["arguments"]
                 )

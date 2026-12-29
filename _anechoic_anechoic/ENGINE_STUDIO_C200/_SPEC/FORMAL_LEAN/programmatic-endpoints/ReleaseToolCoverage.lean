@@ -1,4 +1,5 @@
 import ReleaseGatewayContracts
+import Stage1CanonicalTool
 import ActiveEndpointSources
 
 namespace Anechoic.Programmatic.Endpoint.Stage1.ReleaseCoverage
@@ -28,13 +29,13 @@ def routeGaps (frontier : RegistryTool → Bool) (registry : List RegistryTool) 
 
 def ownerAccess (endpoint : Contract) : Bool :=
   let target := ⟨componentId endpoint.owner, endpoint.name⟩
-  ReleaseCandidate.releaseBackendAccess.calls.contains target &&
-  ReleaseCandidate.releaseInvoke.calls.any (fun call => call.target == target) &&
+  CanonicalTool.backendAccess.calls.contains target &&
+  CanonicalTool.invokeContract.calls.any (fun call => call.target == target) &&
   endpoint.callers.contains (.component .apiBackend)
 
 def mcpAccess : Bool :=
-  ReleaseCandidate.releaseMcpCatalog.calls.any (fun call => call.target == ⟨"C206", ReleaseCandidate.releaseCatalog.input.endpoint⟩) &&
-  ReleaseCandidate.releaseMcpInvoke.calls.any (fun call => call.target == ⟨"C206", ReleaseCandidate.releaseInvoke.input.endpoint⟩) &&
+  ReleaseCandidate.releaseMcpCatalog.calls.any (fun call => call.target == ⟨"C206", CanonicalTool.catalogContract.input.endpoint⟩) &&
+  ReleaseCandidate.releaseMcpInvoke.calls.any (fun call => call.target == ⟨"C206", CanonicalTool.invokeContract.input.endpoint⟩) &&
   backend_tool_callers.permits (.component "C207")
 
 def check : IO UInt32 := do

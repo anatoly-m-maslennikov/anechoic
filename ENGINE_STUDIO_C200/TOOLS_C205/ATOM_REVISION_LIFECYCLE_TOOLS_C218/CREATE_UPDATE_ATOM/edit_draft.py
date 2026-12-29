@@ -76,10 +76,10 @@ def edit_draft(reader, writer, source, destination, header, content, verify):
             FileChange(
                 path,
                 target,
-                source_digest=carrier.digest if native else None,
+                source_digest=carrier.digest if carrier is not None else None,
             )
         )
-        if native:
+        if carrier is not None:
             moved.append((carrier, target))
     with writer.changes(changes):
         receipt = verify()

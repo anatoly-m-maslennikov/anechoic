@@ -16,6 +16,7 @@ _IMAGE = "sha256:" + "a" * 64
 _CHECKOUT = Path(__file__).resolve().parents[3]
 _TESTS = Path(__file__).resolve().parent.relative_to(_CHECKOUT)
 _RUNNER = _TESTS / "run_orbstack_smoke.sh"
+_LIBRARIES = Path("ENGINE_STUDIO_C200/LIBRARIES")
 
 
 def _run(*args, cwd):
@@ -25,6 +26,7 @@ def _run(*args, cwd):
 
 
 def _git_repository(root, generated_plan, native_plan):
+    """Freeze the real receipt checker and native case generator with their imports."""
     _run("git", "init", "-q", cwd=root)
     _run(
         "git",
@@ -64,6 +66,19 @@ def _git_repository(root, generated_plan, native_plan):
             _TESTS / "live_canary_receipts.py",
             _TESTS / "stage1_effect_cases.py",
             _TESTS / "startup_release_cases.py",
+            _LIBRARIES / "__init__.py",
+            _LIBRARIES / "schema_setup/__init__.py",
+            _LIBRARIES / "schema_setup/declarations.py",
+            _LIBRARIES / "schema_setup/schema_setup__shared.py",
+            _LIBRARIES / "DB_ADAPTER_C209/db_adapter__shared.py",
+            _LIBRARIES / "DB_ADAPTER_C209/_c209_receipt.py",
+            _LIBRARIES / "DB_ADAPTER_C209/_c209_request.py",
+            _LIBRARIES / "DB_ADAPTER_C209/open_read/open_read__shared.py",
+            _LIBRARIES / "DB_ADAPTER_C209/open_write/open_write__shared.py",
+            _LIBRARIES
+            / "DB_ADAPTER_C209/provision_database/provision_database__shared.py",
+            _LIBRARIES / "DB_ADAPTER_C209/read_sql/read_sql__shared.py",
+            _LIBRARIES / "DB_ADAPTER_C209/write_sql/write_sql__shared.py",
             Path("AN-S-3037-SWE-PROJECT_DECLARATION--declare-anechoic.md"),
             Path(
                 "_anechoic_anechoic/01_TIER_1_ARCHITECTURE/"

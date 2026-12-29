@@ -1,4 +1,4 @@
-import c201_solution
+import c201_legacy_owner_setup
 import ForegroundPipelineFixtures
 
 open Anechoic.Foreground Anechoic.SchemaInstallation Anechoic.SchemaInstallation.Owned

@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 10
-  updated_at: '2026-12-25T23:59:00Z'
+  version: 12
+  updated_at: '2026-12-29T01:30:50Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5308@9
+  - AN-S-5308@11
 ---
 
 ## Summary
@@ -22,159 +22,48 @@ Declare Engine Runtime
 
 ## Purpose
 
-Exactly one resident C201 process runs per Studio instance, hosting Engine
-Runtime and all admitted Project Runtime contexts. It follows the resident
-request process trait. Engine Runtime reads one explicitly
-selected Global Runtime settings carrier and each selected Project Manifest
-through C210 and the Runtime parser. It starts, registers, supervises, and
-explicitly stops one in-process context per admitted Project. Each context
-retains its own Runtime scope and binding. It owns the Project build queue,
-not the file watcher. Project Runtime contexts are not subprocesses,
-distinct process roles, new Components, or public endpoints.
-Across Component boundaries, Engine Runtime and its Project Runtime contexts
-import only the DB Adapter (C209) and File Adapter (C210). Start the Loader
-and only the Processors required by the admitted Project startup plan through
-adopted owner interfaces. Do not import Loader or Processor implementation
-or types, directly or through a forwarding module.
+One resident C201 process per Studio owns exact in-process admitted Project
+Runtime contexts and the Project build queue, not the shared file watcher.
+C201 imports only C209 and C210 across Component boundaries; use existing
+owner operations, not their runtime implementation or types. Keep one
+resident C202, C211, Backend, and MCP per Studio, with independent Project
+bindings and no fallback to Current.
 
-The Global settings reader accepts only the top-level TOML `enabled_projects`
-array of canonical absolute roots, deduplicated in first-occurrence order. It
-does not alter the Current container settings parser; an empty array selects
-no default Project. At each enabled root, require exactly one regular,
-non-symlink Project Declaration carrier directly in that directory. Read the
-literal Project Identity and startup settings without evaluating authored
-Lean. Resolve the control directory from the declared name and root-prefix
-mode; it must be a canonical direct child. Verify every declaration, C210
-manifest read, and binding before Project startup work. Unlisted Projects do
-not start or become routable; a missing or incoherent enabled declaration
-fails admission rather than inferring a default.
+Read the explicit Global settings and Project Manifest through C210. The
+TOML top-level `enabled_projects` lists canonical absolute roots, deduplicated
+in first-occurrence order; empty lists admit none. At each enabled root
+require exactly one regular non-symlink Project Declaration carrier directly
+in that directory. Read literal Project identity and startup settings without
+evaluating authored Lean. Resolve the canonical direct-child control root
+from the declaration's name and root-prefix mode; verify each declaration,
+manifest read and binding before Project work. Keep the existing shared C202
+process health check and C211 launch confirmation; neither is a Project state.
 
-Engine Runtime starts and supervises one shared resident C202 DB Server per
-Studio instance, not one per Project. Confirm readiness from that server's
-existing health probe before starting Project Runtime contexts. Each admitted
-Project has a distinct database and binding to that server instance; sharing
-C202 does not share databases, connections, grants, or receipt ownership.
+The admitted lookup chooses one branch at `<Project root>/.anechoic_runtime/project.duckdb`:
+open existing, or create then open if confirmed absent. Errors never select
+the other branch. The fresh branch uses the existing component-owned schema
+and shipped Canonical Model/Template installation, with the existing checked
+C217 projection; the retained branch verifies the existing schema, shipped
+Canonical basis and projection without repair or a fresh install. Setup does
+not transfer writer authority. Authored Project Config is neither edited nor
+applied; dynamic Model work and startup reprojection are deferred. Keep the
+100 ms formal-input hash cadence separate from startup; it is not a startup
+observation path and must not apply deferred Model work.
 
-Before dispatch, Project Runtime checks the fixed database at
-`<Project root>/.anechoic_runtime/project.duckdb`. An existing database is
-opened only; a confirmed absent database is created and then opened through
-C209 on the shared C202 server. There is no database path or mode setting.
-Select one branch from the admitted lookup; a lookup error is not absence,
-and a failed open, create, or verification never selects the other branch.
-For an existing database, verify the retained schema and installed Model
-basis before that Project can reach Ready. The current packaged startup uses
-this retained branch; it does not depend on the historical direct staging
-and separate-publication diagnostic. Local native evidence is not a released
-OrbStack image qualification.
-
-Each admitted Project Runtime, not the Engine plan, owns its singular
-provision/open branch, retained-basis verification, build queue and Ready
-settlement. Use the same 100 ms cadence for read-only startup observation
-and formal-input hash discovery. After issuing a startup operation once,
-read through C209 for that operation's exact persisted outcome on each tick
-while it is pending. A missing outcome leaves the operation pending and the
-Project not Ready. A tick does not re-dispatch work or impose a deadline.
-Stop observing that operation on verified completion, an observed terminal
-error or shutdown. Compare published formal-input hashes with the applied
-hashes and dispatch newly eligible queued builds in dependency order through
-adopted internal builder handoffs.
-Unchanged hashes and failed or unsettled work do not cause replay. No
-Stage 1 Architecture builder call is typed, so this Draft leaves that handoff
-as an explicit gap rather than naming an excluded public endpoint. It records
-Ready only from authoritative outcomes read through C209 from that Project's
-database. The outcomes must bind this exact startup, Project Runtime instance,
-database/storage, C202 server, selected generation, Model and C217 SQL
-artifact. Require full foreground coverage and the correlated commit, plus each
-required owner's success evidence. A stored attempt status or readable rows
-alone do not establish success. Read-only observation does not dispatch work
-or repeat an operation. Failure, unknown settlement, or shutdown leaves that
-Project not Ready and stops its owned work without retry or replay. A project-local failure or explicit context stop invalidates that
-Project's Ready evidence without changing other Projects' readiness. If the
-C201 process exits, none of its hosted contexts remain Ready. If the shared
-C202 instance is lost, mark the service unavailable and invalidate Ready
-evidence for every Project bound to that instance. A lost server or reply is
-not proof that a dispatched write failed or rolled back. Report a confirmed
-Project stop only after its queue and hash checks stop and C211 confirms
-removal of that Project's watcher registration and settlement of its loader
-work. Do not stop the shared watcher, C211 process, or C201 process to stop
-one Project. Neither a stop request nor a lost reply attests a settled stop.
-
-Backend calls and routing, and concrete C221, C214, and C218 construction,
-are not Engine Runtime or Project Runtime duties. Their owners may consume
-matching Ready evidence through their own declared ports. Public MCP
-contracts and routing remain unchanged. Studio retains one shared resident
-Backend and one shared resident MCP, not one of either per Project. C209 and
-C210 remain import-only libraries, not launched services.
-
-Only the fresh Project Runtime branch starts the required owners for fixed
-catalog installation and C213 Model and Template bootstrap. Each owner runs
-its own setup, rather than Runtime importing Schema Setup or the Processor.
-Correlate bootstrap with the separately settled C213 schema outcome on the
-issued C213 writer, not a combined catalog outcome. The existing branch
-performs neither fresh setup nor Model initialization. Runtime reads and
-verifies the retained installed schema and Model basis before watcher startup. The owner
-supplies its issued writer and exact pinned Table DDL or View DDL declarations;
-Runtime and the library do not acquire ownership or create another owner's
-objects under their own component identity. A schema receipt is not a staging
-receipt: bind C211's setup and later staging to C211 authority, C217's to
-C217, and C213 bootstrap installation to C213. The receipts need not share a
-connection. Unknown installation settlement starts no dependent work and is
-not retried. C217 verifies and installs the dynamic physical projection
-before first staging on a fresh database and verifies it on reopen. The
-objects are not part of fixed Schema Setup.
-
-One standalone resident background C211 process per Studio owns one shared
-watcher over admitted roots only. There are no per-Project watchers or C211
-processes. Once the required owners' persisted preparation outcomes settle the basis,
-Engine Runtime dispatches the ANECHOIC Loader's `start_loaders` (EP38) once
-with that Project's admitted ANECHOIC folder. The Loader registers the folder
-and its watcher triggers initial load. Engine Runtime does not wait for the
-startup operation reply to decide Ready. It reads the correlated registration
-and foreground outcome in the Project database. Stop remains separate:
-accept only the Loader's `stop_loaders` (EP39) settlement for the exact
-registration and stop invocation. Neither call
-controls the shared watcher or process. A shared watcher identity never
-authorizes another Project's roots, observations, batches, receipts or
-Ready. Engine Runtime retains registration evidence for correlation only.
-Its formal checks use the ANECHOIC Loader's wire contract; the caller does
-not import the Loader's runtime implementation or types.
-C201 launches C211 through its CLI. The inherited input pipe carries the
-admitted roster and C209 grants; after opening its writers and binding its
-single listener, C211 confirms the exact launch, server and writer roster on
-the inherited output pipe. C201 validates that receipt before using the
-EP38/39 Unix socket with JSON Lines. This confirms only the loader process,
-not Project readiness. C201 correlates registration against its own admitted
-binding, including the exact Project Declaration. A matching registration can
-be retained for explicit removal even when the first stage fails; it cannot
-make the Project Ready. Capture and subsequent watcher-to-loader events
-stay inside C211; EP23 is not a cross-component call. Other components read
-committed staging through C209, with no event subscription or new delivery
-transport. The Active formal Runtime stop helper still expects
-`StopLoadersRequest → Reply Unit`; it is not the packaged EP39 wire
-correlator. Replace that formal contract with exact registration and removal
-settlement before adoption.
-EP39 coordination alone is not proof of watcher stop or C211 process exit.
-
-Before first load, bind the exact checked C217 projection SQL to the
-admitted Model and foreground generation. DuckDB evaluates it in the same
-C202 transaction as the staging writes. Do not dispatch a separate C217
-publication job after the staging commit. Match the issued writer,
-invocation and transaction, exact coverage result, and one confirmed
-native commit as specified by `start_project`. C211 writes the completion
-marker after checking coverage inside that same transaction. Runtime reads the
-committed marker through C209; it does not depend on the opaque C202 reply
-commit ID or on a second write by the Loader. A failed, pending or unknown
-outcome does not make Runtime Ready; preserve any confirmed effects in the
-terminal error. The required Structure outcome and tool bindings must match the
-same Project and database before the public binding is exposed. Internal
-admission, launch confirmation and watcher registration cannot publish Ready.
-
-The existing Formal blocks still describe the inline foreground reply
-comparison, not the database-reported startup contract. This Draft is not
-Ready until the exact persisted outcomes and read authority are specified
-and the producer and consumer Formal blocks agree with the observation cadence.
-Verify actual database reporting and same-startup outcome consumption before
-adopting this revision.
+Invoke EP38 once for the exact admitted Project and Canonical program. The
+ordinary owner return settles the atomic foreground after the local coverage
+check and one matching native commit, not mere registration. Keep marker and
+receipt semantics in that transaction; do not read them through a separate
+startup observation. Use the normal operation return to sequence installed
+startup, without publishing a state or issuing a separate credential. Failure,
+unknown settlement or shutdown is terminal, with only confirmed effects
+retained. Stop only the exact Project queue, hash work, and matched C211
+registration via EP39; stop settlement requires correlated removal and
+settled work, not a stop request or lost reply. Neither EP38 nor EP39 controls
+the shared watcher or process. No second capture/registration, post-load
+refresh, or adoption exchange. C221 reads the selected DB for `query_run`;
+C218 lifecycle file effects are separate. Backend and MCP contracts and
+routing are unchanged by this Component draft.
 
 ## Formal Identity
 
@@ -222,21 +111,14 @@ def file_adapter_access : List Access := [.fileRead, .fileFind]
 
 def component_api :=
   selectedComponentInventory
-    ((activeEndpoints.filter isAdmittedEndpoint).map fun endpoint => ⟨endpoint.owner, endpoint.name⟩)
+    (activeEndpoints.map fun endpoint => ⟨endpoint.owner, endpoint.name⟩)
     .engineRuntime
 
 #guard component_api.direct.any (fun entry => entry.declaration.name == "start_project")
 #guard !component_api.direct.any (fun entry => entry.declaration.name == "reload_project_manifest")
+#guard !component_api.direct.any (fun entry => entry.declaration.name == "project_readiness")
 
 abbrev c201_start_input := Unit
-
-inductive c201_database_outcome where
-  | opened_existing | created_and_opened
-
-inductive c201_startup_outcome where
-  | project_ready (database : c201_database_outcome) (publication : ForegroundReceipt)
-  | failed (project : Option String) (error : SharedFailure)
-  | stopped (project : String)
 
 ```
 
@@ -244,7 +126,7 @@ inductive c201_startup_outcome where
 
 ```lean
 import c201_contract
-import DraftC201StartupEvidence
+import DraftC201CanonicalPlan
 import EndpointAdmission
 
 open Anechoic.Programmatic Anechoic.Programmatic.Endpoint
@@ -255,11 +137,7 @@ example :
     db_adapter_calls.all (fun call =>
       (adapterAction call.owner call.name).any db_adapter_access.contains) &&
     file_adapter_calls.all (fun call =>
-      (adapterAction call.owner call.name).any file_adapter_access.contains) &&
-    component_api.component.direct.any (fun endpoint =>
-      endpoint.name == project_readiness.name &&
-      endpoint.callers.contains (.component .apiBackend) &&
-      access endpoint.work) = true := by decide
+      (adapterAction call.owner call.name).any file_adapter_access.contains) = true := by decide
 
 example : c201_database_operations (.ok false) "/a" =
     .ok [.createAt "/a/.anechoic_runtime/project.duckdb", .openAt "/a/.anechoic_runtime/project.duckdb"] := by
@@ -307,45 +185,6 @@ example (descriptor : c201_project_runtime_descriptor) :
     owns_project_queue descriptor (project_queue descriptor) = true := by
   simp [owns_project_queue, project_queue]
 
-example (descriptor : c201_project_runtime_descriptor) (readiness : AtomicForegroundReview.AtomicReadyBinding) :
-    register_returned_project_readiness descriptor ⟨descriptor.project.boot.scope, readiness⟩ =
-      (readiness.foreground.publication.scope == descriptor.project.boot.scope &&
-        readiness.foreground.state.config == some descriptor.project.boot &&
-        readiness.foreground.database_commit.connection.database.path == descriptor.project.database_path) := by
-  simp [register_returned_project_readiness]
-
 example : project_build_hash_check_ms = 100 := rfl
 
-example (registry : ServingRegistry) (observed : WatcherAdmission) :
-    record_observed_c211_registration registry "studio-watcher" ({} : RuntimeState) observed = none := rfl
-
-example :
-    let boot := startupInput
-    let registry : ServingRegistry := ⟨[boot.scope]⟩
-    let state : RuntimeState := { stage := .schemaReady, config := some boot }
-    let observed : WatcherAdmission :=
-      ⟨boot.scope, "studio-watcher", boot.anechoicRoots, boot.implementationRoots⟩
-    (record_observed_c211_registration registry "studio-watcher" state observed).isSome = true ∧
-    (record_observed_c211_registration registry "other-watcher" state observed).isNone = true ∧
-    (record_observed_c211_registration registry "studio-watcher" state
-      { observed with scope := { boot.scope with project := "other-project" } }).isNone = true := by native_decide
-
-example (admission : RuntimeProjectAdmission.ProjectAdmission) (state : RuntimeState) (assigned : LoaderIssueTable)
-    (writer : Connection .rw) (expected : SourceLoaderWire.StartExpectation) (value : SourceLoaderWire.StartReceipt) :
-    settle_project_atomic_foreground admission state assigned writer "studio-watcher" none "/a/.anechoic"
-      expected.projection expected ⟨none, PipelineReply.ok value⟩ = none := by
-  let binding := project_loader_binding admission.project writer "studio-watcher" none
-  cases observed : record_observed_c211_registration admission.registry "studio-watcher" state
-      ⟨binding.scope, binding.watcher_id, binding.anechoic_roots, admission.project.boot.implementationRoots⟩ <;>
-    simp [settle_project_atomic_foreground, binding, observed, AtomicForegroundReview.recordAtomicForeground,
-      SourceLoaderWire.accept_start_receipt, SourceLoaderWire.confirmed_registration]
-
-example :
-    run_project_runtime_steps [.start_owned_build_queue,
-      .coordinate_loader_start ⟨"a", "runtime", "instance"⟩ "/a/.anechoic",
-      .await_atomic_foreground_commit, .verify_owner_bindings_and_settle_ready]
-      (fun step => match step with
-        | .await_atomic_foreground_commit => .error "EP38 outcome not confirmed"
-        | .verify_owner_bindings_and_settle_ready => .error "Ready binding must not start"
-        | _ => .ok ()) = .error "EP38 outcome not confirmed" := rfl
 ```

@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 8
-  updated_at: '2026-12-27T09:38:44Z'
+  version: 9
+  updated_at: '2026-12-28T23:41:32Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5311@7
+  - AN-S-5311@8
 ---
 
 ## Summary
@@ -69,6 +69,11 @@ not alter C214, C215 or C217, promote the other builder endpoints, or
 authorize a new caller, import, or public API. The provenance types and guards
 describe the pre-compilation admission seam; they grant no storage or runtime
 access on their own.
+
+For changed-Model startup only, the C217 task may check the exact C213
+Model outcome and write the C217 completion row. Its host gains no
+database authority. EP24 installs the fixed C217 completion table
+under that owner in fresh setup, not under another owner's writer.
 
 ## Formal Identity
 
@@ -144,10 +149,12 @@ def atom_projection_access_limit : FormalSpec.Api.ChildAccessLimit where
   ceiling := {
     imports := [.db_adapter .ro, .db_adapter .rw]
     db.ro := ["anechoic_loader.stg_atoms", "anechoic_loader.stg_ops_load_attempts", "canon.mrt_model", "canon.mrt_resolved_templates",
-      "atom_processor.int_parsed_atoms", "atom_processor.ops_parse_atom_issues", "atom_processor.mrt_atoms"]
+      "atom_processor.int_parsed_atoms", "atom_processor.ops_parse_atom_issues", "atom_processor.mrt_atoms",
+      "canon.ops_model_attempts"]
     db.rw := ["atom_processor.int_parsed_atoms", "atom_processor.int_parsed_atom_relations",
-      "atom_processor.ops_parse_atom_issues", "atom_processor.mrt_atoms"]
-    db.definitions := [.table "atom_processor.mrt_atoms", .view "atom_processor.mrt_current_hashes"] }
+      "atom_processor.ops_parse_atom_issues", "atom_processor.mrt_atoms", "atom_processor.ops_startup_reprojection"]
+    db.definitions := [.table "atom_processor.mrt_atoms", .view "atom_processor.mrt_current_hashes",
+      .table "atom_processor.ops_startup_reprojection"] }
 
 end Processors.Contract
 ```

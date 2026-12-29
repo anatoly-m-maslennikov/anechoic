@@ -1,8 +1,10 @@
 """Disposable process control for AN-S-4737@3; never connects to MCP or Docker."""
 
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from .live_canary_cleanup import (
     CanaryFiles,
@@ -67,33 +69,26 @@ def _apply_synthetic_drift(paths, outcome):
         paths[0].write_bytes(b"unrelated replacement draft\n")
 
 
-def _settlement_callbacks(outcome, paths, observed):
-    def settled_present(ids):
-        observed.append(("present", ids))
-        _require(ids == _IDS, "Wrong Atom IDs queried before cleanup")
-        if outcome == "uncertain_present":
-            raise TimeoutError("Synthetic pre-cleanup read timeout")
+def _finish(files, outcome, paths):
+    unlink = os.unlink
 
-    def settled_absent(ids):
-        observed.append(("absent", ids))
-        _require(ids == _IDS, "Wrong Atom IDs queried after cleanup")
-        _require(
-            not any(path.exists() for path in paths), "Carrier left behind"
-        )
-        if outcome == "uncertain_absent":
-            raise TimeoutError("Synthetic post-cleanup read timeout")
+    def reappear(name, *, dir_fd):
+        unlink(name, dir_fd=dir_fd)
+        if name == paths[-1].name:
+            fd = os.open(
+                name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600,
+                dir_fd=dir_fd,
+            )
+            os.close(fd)
 
-    return settled_present, settled_absent
-
-
-def _finish(files, outcome, paths, observed):
-    settled_present, settled_absent = _settlement_callbacks(
-        outcome, paths, observed
-    )
     try:
-        files.finish(
-            settle_present=settled_present, settle_absent=settled_absent
-        )
+        if outcome == "reappears_after_unlink":
+            with patch.object(os, "unlink", side_effect=reappear):
+                files.finish()
+        else:
+            files.finish()
     except CanaryUnsettled:
         _require(outcome != "success", "Cleanup should have been verified")
     else:
@@ -114,23 +109,21 @@ def _read_events(evidence):
         raise AssertionError("Expected readable per-run evidence") from error
 
 
-def _assert_outcome(outcome, neighbors, paths, before, observed, events):
+def _assert_outcome(outcome, neighbors, paths, before, events):
     _require(
         all(
             path.read_bytes() == b"pre-existing source\n" for path in neighbors
         ),
         "Cleanup changed a Project neighbor or archived carrier",
     )
-    if outcome in {"success", "uncertain_absent"}:
-        _require(
-            observed == [("present", _IDS), ("absent", _IDS)],
-            "Wrong read order",
-        )
+    if outcome in {"success", "reappears_after_unlink"}:
         _require(
             events.count("unlinked") == 3, "Expected exactly three unlinks"
         )
         _require(
-            not any(path.exists() for path in paths), "Expected file absence"
+            [path for path in paths if path.exists()]
+            == ([] if outcome == "success" else [paths[-1]]),
+            "Cleanup either left a confirmed carrier or touched its replacement",
         )
         _require(
             events[-1]
@@ -150,25 +143,17 @@ def _assert_outcome(outcome, neighbors, paths, before, observed, events):
         "Preflight failure did not preserve every candidate file",
     )
     _require("cleanup_verified" not in events, "Unexpected verified cleanup")
-    _require(
-        observed
-        == ([] if outcome == "uncertain_effect" else [("present", _IDS)]),
-        "Read settlement ran at the wrong time",
-    )
 
 
 def _control(workspace, number, outcome):
     root, owner, neighbors = _prepare_control(workspace, outcome)
-    observed = []
     with Evidence(workspace, f"{number:032x}") as evidence:
         files = CanaryFiles(root, owner.parent, owner, evidence)
         paths = _perform_effects(files, outcome)
         _apply_synthetic_drift(paths, outcome)
         before = {path: path.read_bytes() for path in paths if path.exists()}
-        _finish(files, outcome, paths, observed)
-    _assert_outcome(
-        outcome, neighbors, paths, before, observed, _read_events(evidence)
-    )
+        _finish(files, outcome, paths)
+    _assert_outcome(outcome, neighbors, paths, before, _read_events(evidence))
 
 
 def _csv_cleanup_control(workspace):
@@ -199,8 +184,7 @@ def main():
                 "uncertain_effect",
                 "carrier_drift",
                 "old_draft_reappeared",
-                "uncertain_present",
-                "uncertain_absent",
+                "reappears_after_unlink",
             )
         ):
             _control(workspace, number, outcome)

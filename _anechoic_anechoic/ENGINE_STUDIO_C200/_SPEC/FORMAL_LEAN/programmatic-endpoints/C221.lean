@@ -1,3 +1,4 @@
+import Stage1CanonicalTool
 import WorkbenchViewState
 import EndpointAdmission
 import ReleaseQueryOwnerSolution
@@ -22,3 +23,13 @@ example :
 
 
 end Anechoic.Programmatic.Endpoint
+
+namespace Anechoic.Programmatic.Endpoint.Stage1.CanonicalTool
+
+open FormalSpec
+
+def querySolutionType (spec : Api.ApcContract ReleaseQuery.c221Access) : Type :=
+  QueryReadBinding → NativeRead → (DatabaseCall → Option NativeQueryReply) → String →
+    spec.input.parameters → spec.output
+
+end Anechoic.Programmatic.Endpoint.Stage1.CanonicalTool

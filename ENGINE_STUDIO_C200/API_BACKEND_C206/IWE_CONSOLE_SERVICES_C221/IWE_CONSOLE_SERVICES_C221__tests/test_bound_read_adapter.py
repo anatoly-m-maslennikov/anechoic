@@ -1,10 +1,9 @@
 """Deterministic C221 binding and C209 failure translation controls."""
 
-from _thread import RLock
 from unittest import TestCase
 from unittest.mock import Mock
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
 from ENGINE_STUDIO_C200.API_BACKEND_C206.IWE_CONSOLE_SERVICES_C221.query_run__shared import (
     QueryPort,
@@ -19,17 +18,6 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.read_only.read_only__shared im
     BoundReadAdapter,
     ReadOutcome,
 )
-
-
-class _QueryOwner(BaseModel):
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    lifecycle: RLock
-    readiness: object
-
-    @property
-    def _lifecycle(self):
-        return self.lifecycle
 
 
 class _SuccessfulOutcome(BaseModel):
@@ -129,8 +117,10 @@ class BoundReadAdapterTests(TestCase):
 
 class QueryPortTests(TestCase):
     def make_port(self, outcome):
-        owner = _QueryOwner(lifecycle=RLock(), readiness=object())
-        return QueryPort(owner, lambda _exchange, _sql: outcome)
+        owner = object()
+        port = QueryPort(owner, lambda _exchange, _sql: outcome)
+        self.assertIs(port.owner, owner)
+        return port
 
     def test_structural_outcome_keeps_inline_success_shape(self):
         outcome = _SuccessfulOutcome(
@@ -172,6 +162,14 @@ class QueryPortTests(TestCase):
             ),
             (_FailedOutcome(failure="unexpected"), 502, "outcome_unknown"),
             (object(), 502, "outcome_unknown"),
+            (ReadOutcome(), 502, "outcome_unknown"),
+            (
+                ReadOutcome(
+                    data={"column_names": ["n"], "rows": [[b"invalid"]]}
+                ),
+                422,
+                "delivery",
+            ),
         )
         for outcome, status, error in cases:
             with self.subTest(outcome=outcome):

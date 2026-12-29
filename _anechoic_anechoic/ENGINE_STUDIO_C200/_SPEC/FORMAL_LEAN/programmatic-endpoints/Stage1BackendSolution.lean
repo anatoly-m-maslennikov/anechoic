@@ -67,12 +67,7 @@ def invocation_errors : Api.TypedErrorOutput InvocationReply where
   witness := .inl (.invalid_input "Invalid invocation")
 
 def backend_access : Api.Access where
-  calls := ⟨"C201", "project_readiness"⟩ :: lifecycle_tool_names.map (fun name => ⟨"C218", name⟩)
-
-def readiness_call : Api.CallDeclaration where
-  target := ⟨"C201", "project_readiness"⟩
-  request := RuntimeScope
-  reply := RuntimeReadiness.ReadinessReply
+  calls := lifecycle_tool_names.map (fun name => ⟨"C218", name⟩)
 
 def lifecycle_owner_calls : List Api.CallDeclaration :=
   [AtomLifecycle.Contract.atom_lifecycle_create_update_atom, AtomLifecycle.Contract.atom_lifecycle_change_atom_status]
@@ -108,7 +103,7 @@ def backend_invoke_contract : Api.HttpContract backend_access where
   output := InvocationReply
   typed_errors := invocation_errors
   side_effects := .none
-  calls := readiness_call :: lifecycle_owner_calls
+  calls := lifecycle_owner_calls
   delegated_effects := [.write_files]
 
 def admits_target (access : PublicAccess) (target : CatalogRequest) : Bool :=

@@ -8,7 +8,7 @@ context:
   template: component_declaration
   viewpoint: SWE
 state:
-  status: active
+  status: archived
   version: 7
   updated_at: '2026-12-25T08:02:27Z'
 relations:

@@ -11,8 +11,8 @@ from ._loader_endpoints import LoaderEndpoints
 from ._loader_socket import LoaderSocketServer
 from ._loader_wire import dispatch
 from ._registration import AdmittedProject, ProjectRegistrations
-from ._watcher import ProjectWatcher, _absolute, _watch_paths
 from ._types import PipelineReply
+from ._watcher import ProjectWatcher, _absolute, _watch_paths
 
 _LOG = logging.getLogger(__name__)
 
@@ -26,7 +26,9 @@ class ResidentLoader:
     """
 
     def __init__(
-        self, watcher_id: str, admitted: tuple[AdmittedProject, ...]
+        self,
+        watcher_id: str,
+        admitted: tuple[AdmittedProject, ...],
     ) -> None:
         self._watcher_id = watcher_id
         self._admitted = admitted
@@ -61,7 +63,10 @@ class ResidentLoader:
 
         watcher = ProjectWatcher(self._watcher_id)
         try:
-            registrations = ProjectRegistrations(watcher)
+            registrations = ProjectRegistrations(
+                watcher,
+                stopping=self._shutdown.is_set,
+            )
             endpoints = LoaderEndpoints(self._admitted, registrations)
             with LoaderSocketServer(
                 Path(raw_address),

@@ -9,12 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 4
-  updated_at: '2026-12-28T16:31:25Z'
+  version: 5
+  updated_at: '2026-12-29T00:00:00Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5360@3
-  - AN-S-5360@2
+  - AN-S-5360@4
 ---
 
 ## Summary
@@ -42,32 +41,33 @@ If the typed Identity and its admitted companion declarations do not carry
 those parameters, the owning Component declarations or the Model contract
 must be revised and reviewed before the conversion is admitted.
 
-For initial Stage 1 startup, the on-demand C214 owner consumes the final
-projection from the admitted Project database. Bind it to the original
-foreground marker and exact retained STG generation. If startup changed
-the Model, require the matching committed reprojection on that generation;
-the Canonical foreground marker alone is insufficient. The publication
-transaction rechecks the selected publication, Model and compiled identity
-snapshot before writing Structure and applied hashes. On success,
-write `committed` at the exact C214 `(instance_id, attempt_id)` in the
-existing `canon.ops_structure_attempts` table in that same
-transaction. Its `input_basis` records the original foreground, exact final
-projection and consumed identity basis. The published Project singleton has
-that identity basis and Model. `DraftC214StartupSettlement.lean` checks the
-selected retained generation and Model, requires the exact C217 completion
-for the changed branch, and surrounds the existing guarded Structure writes
-with that check and the final committed attempt insert. A mismatch or missing input prevents both publication and
-the committed attempt row. Do not add another success write or a new table.
+For a later stage that expressly admits the on-demand startup build, C214
+consumes the final projection from the admitted Project database. Bind it to
+the original foreground marker and exact retained STG generation. If startup
+changed the Model, require the matching committed reprojection on that
+generation; the Canonical foreground marker alone is insufficient. The
+publication transaction rechecks the selected publication, Model and compiled
+identity snapshot before writing Structure and applied hashes. On success,
+write `committed` at the exact C214 `(instance_id, attempt_id)` in the existing
+`canon.ops_structure_attempts` table in that same transaction. Its `input_basis`
+records the original foreground, exact final projection and consumed identity
+basis. The published Project singleton has that identity basis and Model.
+`DraftC214StartupSettlement.lean` checks the selected retained generation and
+Model, requires the exact C217 completion for the changed branch, and surrounds
+the guarded writes with that check and the final committed attempt insert. A
+mismatch or missing input prevents publication and the committed attempt row.
+Do not add another success write or table. A later authorized consumer of the
+persisted outcome must match both the original attempt and final projection;
+a reply, Model digest, or older Structure row does not substitute for it.
 
-Runtime reads the exact attempt and matching published singleton from the
-same Project database. It must match both the original startup and the final
-projection, not just a Model digest or an older committed Structure row. A reply alone does not
-make the Project Ready. Match the persisted outcome before enabling C218.
-No fixture-only identity roster, ignored active declaration, guessed
-flow or inferred success from a partial catalog is acceptable. The release
-functional check must include both active typed carriers and literal carriers
-from this Project. This Draft retains the existing build contract below;
-review the checked decoding and startup handoff before implementation.
+Stage 1 does not invoke this Endpoint to enable the three public tools
+and does not consume a C214 Structure row, attempt, or receipt as a
+prerequisite. C218 resolves and validates its native carrier placement
+inside its own filesystem boundary with the shipped Canonical Model and
+the existing C210 read-only surface. C214 neither supplies that placement
+nor lends an import, grant, writer, or publication helper. This defers the
+Stage 1 consumer requirement only; the Build Endpoint identity, access,
+contract, and Solution below are unchanged.
 
 ## Formal Identity
 

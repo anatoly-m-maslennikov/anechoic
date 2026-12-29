@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 6
-  updated_at: '2026-12-27T14:13:22Z'
+  version: 7
+  updated_at: '2026-12-28T16:31:25Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5325@5
+  - AN-S-5325@6
 ---
 
 ## Summary
@@ -22,21 +22,29 @@ Declare Atom Revision Lifecycle Tools
 
 ## Purpose
 
-Create and maintain Atom revisions through their lifecycle. Find and read
-Atom revisions and the relevant revision population directly from the
-Backend-selected Project filesystem; write and confirm the exact planned
-file effects there. Read the selected Project's published Model and
-Structure tables for rules and placement, not for selecting source files or
-establishing on-disk revision history. Do not read staging or require a
-loader, projection, or Runtime startup receipt as an authoring precondition.
-The ANECHOIC Loader independently observes and stages file updates; Model-
-generated DuckDB SQL maintains the downstream published tables. A lifecycle
-reply confirms only the tool's own file effect, not indexing or publication.
+Create and maintain Atom revisions through their lifecycle. Discover, read,
+write and confirm only the exact planned effects on the Backend-admitted
+Project/control filesystem. Use the shipped Canonical Model and its paired
+validator. Resolve placement from exact checked filesystem declarations and
+carrier ancestry, not a persisted C214 Structure image. Stage 1 C218 does not
+consume a DB read, staging, an Atom projection or a startup receipt. Only
+C218 exercises the existing lifecycle file authority. The independent loader
+may subsequently stage edits; the reply asserts file settlement only.
 
-Each admitted lifecycle tool invocation runs in-process through the Engine
-Runtime's bound tool handlers. Do not spawn a process per call. Existing tool
-contracts and Backend/MCP routing remain unchanged. Missing or unknown
-settlement does not authorize retry, fallback, or rollback.
+Run through the existing in-process tool handling contract without adding a
+per-call Runtime process, public endpoint or compatibility path. Missing or
+unknown settlement does not authorize retry, fallback or rollback.
+
+### Internal filesystem placement
+
+The C218 owner composes its native reader and writer with its existing C210
+RO access; Stage 1 uses no DB read ports or other component's writer. Anchor
+C00 at the exact admitted Project Declaration and map it to control root.
+Check every selected child Component's unique Active Identity and native
+Tier/Viewpoint source bucket against its already-checked parent; bind the
+observed direct `…_<Component ID>` directory under that same parent, never
+the source's directory or a synthesized display name. Recheck the same
+read/inventory observations under C218's writer guard.
 
 ## Formal Identity
 

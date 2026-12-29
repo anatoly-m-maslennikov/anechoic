@@ -40,7 +40,6 @@ def requiredCalls : List RequiredCall := [
   ⟨.apiBackend, .workbench, "workspace_open"⟩, ⟨.apiBackend, .workbench, "workspace_get"⟩,
   ⟨.apiBackend, .workbench, "view_update"⟩, ⟨.apiBackend, .workbench, "view_run"⟩,
   ⟨.apiBackend, .workbench, "view_fetch"⟩,
-  ⟨.apiBackend, .engineRuntime, "project_readiness"⟩,
   ⟨.engineRuntime, .dbServer, "health"⟩, ⟨.engineRuntime, .apiBackend, "health"⟩,
   ⟨.engineRuntime, .mcp, "health"⟩,
   ⟨.engineRuntime, .implementationAnalysis, "publish_as_is"⟩,
@@ -71,6 +70,9 @@ def requiredAndDeclared (calls : List RequiredCall) (target : RequiredCall) : Bo
 
 theorem c201C211StartWired : requiredAndDeclared requiredCalls c201C211StartEdge = true := by decide
 theorem c201C211StopWired : requiredAndDeclared requiredCalls c201C211StopEdge = true := by decide
+
+example : !requiredAndDeclared requiredCalls ⟨.apiBackend, .engineRuntime, "project_readiness"⟩ &&
+    !edgeDeclared ⟨.apiBackend, .engineRuntime, "project_readiness"⟩ = true := by decide
 
 example : (!requiredCalls.any (fun edge => edge.provider == .anechoicLoader && edge.name == "load_anechoic") &&
     !permitsComponentEdge .engineRuntime .anechoicLoader "load_anechoic" &&

@@ -203,8 +203,8 @@ class CanaryFiles:
 
     Use ``with files.effect(operation):`` around each single MCP write and
     local verification, then call ``confirm`` inside it with the exact bytes
-    verified by the caller. Use ``finish`` only after the helper returns from
-    the final read settlement. No cleanup is triggered by an exception.
+    verified by the caller. Use ``finish`` only after all saved effects
+    independently verify. No cleanup is triggered by an exception.
     """
 
     def __init__(self, root, control, component_directory, evidence):
@@ -333,13 +333,8 @@ class CanaryFiles:
         with _directory(self.root, Path(pin.path).parent) as parent:
             self._verify_open(parent, pin)
 
-    def finish(self, *, settle_present, settle_absent):
-        """Recheck exactly the confirmed effects, unlink once, verify absence.
-
-        Both callbacks receive the exact two Atom IDs. They must use only
-        query_run to confirm, respectively, the exact three expected current
-        rows and zero rows. A callback raises on uncertain read settlement.
-        """
+    def finish(self):
+        """Verify the exact saved carriers, unlink once, then verify absence on disk."""
         if (
             self._stopped
             or self._step is not None
@@ -352,7 +347,6 @@ class CanaryFiles:
         targets = (copied, revised, ready)
         phase = "preflight"
         try:
-            settle_present(ids)
             self._check_scope()
             self._absent(Path(created.path))
             for pin in targets:
@@ -371,7 +365,6 @@ class CanaryFiles:
                     os.fsync(parent)
                 self.evidence.record("unlinked", path=pin.path)
             phase = "verify_absence"
-            settle_absent(ids)
             self._check_scope()
             for pin in (*targets, created):
                 self._absent(Path(pin.path))

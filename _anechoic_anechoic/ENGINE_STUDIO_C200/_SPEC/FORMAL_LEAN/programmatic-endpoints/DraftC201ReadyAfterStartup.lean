@@ -11,7 +11,7 @@ open Anechoic.LocalDatabase (Connection)
 open RuntimeProjectAdmission (ConfiguredProject ProjectAdmission)
 open RuntimeStart (Request StartedProject)
 open Endpoint (DatabaseAdmission Scope admitsDbOpening)
-open SourceLoaderWire.StartupAdoption (Activation AdoptionObservation assessAdoption)
+open SourceLoaderWire.StartupAdoption (Activation AdoptionObservation AdoptionRequest Binding PreparedBasis assessAdoption)
 
 structure OwnerReadOpening where
   credentialRef : String
@@ -37,6 +37,7 @@ private def OwnerReadOpening.matches (opening : OwnerReadOpening) (owner : Compo
 /-- Independently issued launch and original registration context, not an EP38 reply. -/
 structure StartupLoaderSelection where
   launch : String
+  startup : String
   issued : SourceLoaderWire.StartExpectation
 
 /-- Internal DB and owner observations from the admitted startup. This is
@@ -46,7 +47,7 @@ structure StartupObservations where
   canonical : ForegroundSelection
   projection : StartupProjectionRead
   loader : StartupLoaderSelection
-  activation : AdoptionObservation
+  barrier : Option (Binding × AdoptionObservation)
   structureAttempt : Option String
   lifecycle : Option LifecycleVerification
   query : Option OwnerReadOpening
@@ -61,7 +62,7 @@ private def acceptsInitialBasis (project : ConfiguredProject) (state : RuntimeSt
     state.databaseOpening.any (fun opening => opening.connection.handle == observed.reader.connection_id &&
       verifiesOpening boot.openingCall opening) &&
     observed.reader.matches ⟨project.database_path⟩ initial.scope.server &&
-    (if state.foreground.isSome then true else state.startupModel == some initial.model)
+    state.startupModel == some initial.model
 
 /-- Correlate the independently issued EP38 context, never its success payload. -/
 private def matchesIssuedLoader (project : ConfiguredProject) (state : RuntimeState)
@@ -90,6 +91,46 @@ private def verifiedToolStartup (project : ConfiguredProject) (foreground : Fore
     lifecycle.opening.credentialRef != query.credentialRef &&
     lifecycle.opening.receipt.connection.handle != query.receipt.connection.handle
 
+/-- Original inputs and verified owner bases retained before the loader can drain. -/
+structure PreparedReady where
+  private mk ::
+  boot : BootInput
+  opening : DatabaseOpening
+  watcher : Option WatcherAdmission
+  startupCursor : Option String
+  pin : PreparedBasis
+  projection : FinalStartupProjection
+  ready : ForegroundReceipt
+  structureBasis : ObservedStructure
+  lifecycle : LifecycleVerification
+  query : OwnerReadOpening
+
+structure ActivationIssued where
+  private mk ::
+  preparation : PreparedReady
+
+inductive ActivationPhase where
+  | prepared (basis : PreparedReady)
+  | issued (basis : ActivationIssued)
+
+structure ActivationProgress where
+  current : StartupLoaderSelection
+  phase : ActivationPhase
+  observation : AdoptionObservation
+
+private def PreparedReady.matches (basis : PreparedReady) (project : ConfiguredProject)
+    (state : RuntimeState) (current : StartupLoaderSelection) : Bool :=
+  let binding := basis.pin.binding
+  basis.boot == project.boot && state.config == some basis.boot && state.stage == .anechoicRunning &&
+    state.bootstrapManifest == some basis.ready.manifest && state.databaseOpening == some basis.opening &&
+    state.watcher == basis.watcher &&
+    current.launch == binding.launch && current.startup == binding.foreground.startup &&
+    current.issued.project == binding.registration.project && current.issued.attempt_id == binding.registration.attempt_id &&
+    matchesIssuedLoader project state binding.foreground current.issued &&
+    state.foregroundPin.all (· == basis.ready.anechoicGeneration) &&
+    (if state.foreground.isSome then state.foreground == some basis.ready && state.matchesForeground basis.ready
+     else state.startupModel == some binding.foreground.model)
+
 private def pendingUnlessPresent (value : Option α) : OptionT Reply α := .ok value
 
 private def invalidStartup (trace : String) : OptionT Reply α :=
@@ -100,26 +141,26 @@ private def checked (trace : String) (value : Option α) : OptionT Reply α :=
   | some exact => pure exact
   | none => invalidStartup trace
 
-def readyAfterStartup (project : ConfiguredProject) (state : RuntimeState)
-    (observed : StartupObservations) (trace : String) : OptionT Reply StartedProject := do
+/-- One read tick while the original barrier is held. Never run after issue. -/
+def prepareReady (project : ConfiguredProject) (state : RuntimeState)
+    (observed : StartupObservations) (trace : String) : OptionT Reply PreparedReady := do
   let loader := observed.loader
-  unless acceptsInitialBasis project state observed &&
+  unless acceptsInitialBasis project state observed && state.foreground.isNone && state.stage == .anechoicRunning &&
+      state.bootstrapManifest == some project.boot.manifest &&
+      state.anechoicPin.all (· == observed.canonical.generation) &&
+      state.foregroundPin.all (· == observed.canonical.generation) &&
       matchesIssuedLoader project state observed.canonical loader.issued &&
-      !loader.launch.trimAscii.isEmpty && !observed.canonical.startup.trimAscii.isEmpty do invalidStartup trace
-  match observed.activation with
-  | .refused _ | .unknown _ | .stopped _ => invalidStartup trace
-  | _ => pure ()
+      !loader.launch.trimAscii.isEmpty && !loader.startup.trimAscii.isEmpty &&
+      loader.startup == observed.canonical.startup do invalidStartup trace
+  let expected : Binding := ⟨loader.launch, ⟨loader.issued.project, loader.issued.attempt_id⟩, observed.canonical⟩
+  let (held, status) ← pendingUnlessPresent observed.barrier
+  unless held == expected do invalidStartup trace
+  let .pending := status | invalidStartup trace
+  let opening ← checked trace state.databaseOpening
   let final ← match (readStartupProjection ⟨project.database_path⟩ observed.reader
       observed.canonical observed.projection).run with
     | .ok result => pendingUnlessPresent result
     | .error _ => invalidStartup trace
-  let expected : SourceLoaderWire.StartupAdoption.Binding :=
-    ⟨loader.launch, ⟨loader.issued.project, loader.issued.attempt_id⟩, final.canonical⟩
-  let activation := expectedActivation final observed.projection.reprojectionJob
-  match assessAdoption expected activation observed.activation with
-  | .matched => pure ()
-  | .pending => pendingUnlessPresent (none : Option Unit)
-  | _ => invalidStartup trace
   let attempt ← pendingUnlessPresent observed.structureAttempt
   let selection : StructureSelection := ⟨final, attempt⟩
   let readStructure := do
@@ -136,16 +177,42 @@ def readyAfterStartup (project : ConfiguredProject) (state : RuntimeState)
   let ready : ForegroundReceipt := ⟨boot.scope, .atomProjection, boot.frameworkVersion,
     final.effective.model, boot.manifest, final.effective.generation, final.publication⟩
   unless verifiedToolStartup project ready structurePin lifecycle query do invalidStartup trace
+  let pin : PreparedBasis := ⟨expected, expectedActivation final observed.projection.reprojectionJob,
+    final.publication, attempt, structurePin⟩
+  pure ⟨boot, opening, state.watcher, state.anechoicPin, pin, final, ready, structureRow, lifecycle, query⟩
+
+/-- Replace the held phase with `issued` before sending the single existing
+    startup continuation. Pending observations never authorize another send. -/
+def issueActivation (project : ConfiguredProject) (state : RuntimeState)
+    (progress : ActivationProgress) (trace : String) : Reply (ActivationIssued × AdoptionRequest) := do
+  let .prepared basis := progress.phase | throw (.internal_error .invalid_settings_basis trace)
+  let .pending := progress.observation | throw (.internal_error .invalid_settings_basis trace)
+  unless basis.matches project state progress.current && state.foreground.isNone &&
+      state.anechoicPin == basis.startupCursor do
+    throw (.internal_error .invalid_settings_basis trace)
+  pure (⟨basis⟩, ⟨basis.pin⟩)
+
+/-- Consume retained owner evidence only. Continuous staging may already have
+    advanced; no marker, latest-STG Config, Structure, or tool reread is allowed. -/
+def readyAfterStartup (project : ConfiguredProject) (state : RuntimeState)
+    (progress : ActivationProgress) (trace : String) : OptionT Reply StartedProject := do
+  let basis := match progress.phase with | .prepared basis => basis | .issued issued => issued.preparation
+  unless basis.matches project state progress.current do invalidStartup trace
+  match progress.phase, assessAdoption basis.pin progress.observation with
+  | .issued _, .matched => pure ()
+  | _, .pending => pendingUnlessPresent (none : Option Unit)
+  | _, _ => invalidStartup trace
+  let ready := basis.ready
   match state.foreground with
   | some old => if old == ready && state.matchesForeground old then pure ⟨state, .ready old⟩ else invalidStartup trace
   | none => do
     let prepared := { state with
-      startupModel := some final.effective.model
-      foregroundPin := some final.effective.generation }
+      startupModel := some ready.model
+      foregroundPin := some ready.anechoicGeneration }
     let published ← checked trace (commitForeground prepared ready)
     pure ⟨published, .ready ready⟩
 
-abbrev StartupProgress := Except Fault (Option StartupObservations)
+abbrev StartupProgress := Except Fault (Option ActivationProgress)
 
 def solution_type (contract : RuntimeEndpoint.Contract) : Type :=
   InstalledFramework → ProjectAdmission → ServingRegistry → RuntimeState → StartupProgress → String →

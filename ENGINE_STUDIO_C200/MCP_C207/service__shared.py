@@ -1,8 +1,6 @@
 """C207 Streamable HTTP; lifecycle tools require an admitted C218 binding."""
 
-import json
 from contextlib import asynccontextmanager
-from urllib.parse import urlsplit
 
 import httpx
 from mcp import types
@@ -25,7 +23,7 @@ class BackendProbe:
         self.headers = {"Authorization": f"Bearer {token}"}
 
     async def ready(self):
-        async with httpx.AsyncClient(trust_env=False, timeout=None) as client:
+        async with httpx.AsyncClient(trust_env=False, timeout=None) as client:  # noqa: S113
             try:
                 reply = await client.get(self.url, headers=self.headers)
                 return (
@@ -33,59 +31,6 @@ class BackendProbe:
                 )
             except httpx.RequestError, ValueError:
                 return False
-
-    async def project_status(self, query, authorization):
-        async with httpx.AsyncClient(trust_env=False, timeout=None) as client:
-            try:
-                reply = await client.get(
-                    self.base + "/project-readiness",
-                    params=query,
-                    headers={"Authorization": authorization},
-                )
-                payload = reply.json()
-            except (httpx.RequestError, ValueError) as error:
-                raise MCPError(
-                    types.INTERNAL_ERROR, "Project readiness unavailable"
-                ) from error
-        if reply.status_code in (400, 404):
-            raise MCPError(
-                types.INVALID_PARAMS, "Project binding was not admitted"
-            )
-        if reply.status_code != 200 or payload not in (
-            {"ready": True},
-            {"ready": False},
-        ):
-            raise MCPError(
-                types.INTERNAL_ERROR, "Project readiness unavailable"
-            )
-        return payload
-
-
-def read_project_resource(backend):
-    async def read(context, params):
-        target = urlsplit(params.uri)
-        if (target.scheme, target.netloc, target.path, target.fragment) != (
-            "anechoic",
-            "project",
-            "/readiness",
-            "",
-        ) or context.request is None:
-            raise MCPError(
-                types.INVALID_PARAMS, "Expected a Project readiness resource"
-            )
-        authorization = context.request.headers.get("authorization", "")
-        payload = await backend.project_status(target.query, authorization)
-        return types.ReadResourceResult(
-            contents=[
-                types.TextResourceContents(
-                    uri=params.uri,
-                    text=json.dumps(payload),
-                    mime_type="application/json",
-                )
-            ]
-        )
-
-    return read
 
 
 class McpEndpoint:
@@ -101,7 +46,6 @@ def create_app(
     health_token,
     backend,
     *,
-    shared_projects=False,
     lifecycle_tools=False,
 ):
     async def ping(_context, _params):
@@ -122,9 +66,6 @@ def create_app(
     server = Server(
         "ANECHOIC Studio",
         on_ping=ping,
-        on_read_resource=read_project_resource(backend)
-        if shared_projects
-        else None,
         on_list_tools=tools.list_tools if tools is not None else None,
         on_call_tool=tools.call_tool if tools is not None else None,
     )

@@ -1,4 +1,4 @@
-"""Stage 1 request admission checks; no file effects or routing fixtures."""
+"""Test Stage 1 request admission without file effects or routing fixtures."""
 
 import unittest
 
@@ -8,7 +8,7 @@ from .decision_requests import (
     CreateDraft,
     DeriveDraft,
     EditDraft,
-    ReadyDraft,
+    StatusChange,
     parse_request,
 )
 
@@ -46,7 +46,8 @@ class DecisionRequests(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            parse_request(CHANGE_STATUS, READY), ReadyDraft("AN-S-9002", 1)
+            parse_request(CHANGE_STATUS, READY),
+            StatusChange("AN-S-9002", 1, "ready"),
         )
 
     def test_template_resolution_is_not_a_wire_allowlist(self):
@@ -98,9 +99,9 @@ class DecisionRequests(unittest.TestCase):
             (CREATE_UPDATE, {**EDIT, "atom_id": "AN-S-9002@1"}),
             (CREATE_UPDATE, {**EDIT, "expected_updated_at": None}),
             (CREATE_UPDATE, {**EDIT, "header": header}),
-            (CHANGE_STATUS, {**READY, "target_status": "active"}),
+            (CHANGE_STATUS, {**READY, "target_status": ""}),
             (CHANGE_STATUS, {**READY, "atom_id": "AN-S-9002@1-draft"}),
-            (CHANGE_STATUS, {**READY, "version": None}),
+            (CHANGE_STATUS, {**READY, "version": "2"}),
             (CHANGE_STATUS, {**READY, "version": True}),
             (CHANGE_STATUS, {**READY, "version": 1 << 64}),
         )

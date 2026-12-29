@@ -58,21 +58,23 @@ def query_run(read, exchange, arguments):
     outcome = read(exchange, sql)
     failure = getattr(outcome, "failure", None)
     if failure is not None:
-        if failure not in {"sql", "io", "outcome_unknown"}:
+        if failure not in ("sql", "io", "outcome_unknown"):
             failure = "outcome_unknown"
         raise QueryFailure(exchange, failure)
     try:
-        data = outcome.data
-    except AttributeError:
-        raise QueryFailure(exchange, "outcome_unknown") from None
-    try:
-        return inline_result(exchange, data)
+        return inline_result(exchange, outcome.data)
     except InlineResultUnavailable:
         raise QueryFailure(exchange, "delivery") from None
+    except AttributeError, IndexError, KeyError, TypeError:
+        raise QueryFailure(exchange, "outcome_unknown") from None
 
 
 class QueryPort:
-    """Private C206 relay port for a reader already bound by the Runtime."""
+    """Private query port for a reader already bound by the Runtime.
+
+    Runtime retains the owner identity for exact routing; the port uses only
+    the owner's scoped reader to execute a query.
+    """
 
     def __init__(self, owner, read):
         self.owner = owner
@@ -82,20 +84,17 @@ class QueryPort:
         return query_tool()
 
     def invoke(self, exchange, arguments):
-        with self.owner._lifecycle:
-            if self.owner.readiness is None:
-                return 503, self._error(exchange, "route_unavailable")
-            try:
-                result = query_run(self._read, exchange, arguments)
-            except QueryFailure as failure:
-                status = {
-                    "sql": 422,
-                    "delivery": 422,
-                    "io": 503,
-                    "outcome_unknown": 502,
-                }[failure.kind]
-                return status, self._error(failure.exchange, failure.kind)
-            return 200, {"exchange_id": exchange, "result": result}
+        try:
+            result = query_run(self._read, exchange, arguments)
+        except QueryFailure as failure:
+            status = {
+                "sql": 422,
+                "delivery": 422,
+                "io": 503,
+                "outcome_unknown": 502,
+            }[failure.kind]
+            return status, self._error(failure.exchange, failure.kind)
+        return 200, {"exchange_id": exchange, "result": result}
 
     @staticmethod
     def _error(exchange, kind):

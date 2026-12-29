@@ -9,11 +9,11 @@ context:
   viewpoint: QA
 state:
   status: active
-  version: 5
-  updated_at: '2026-12-28T17:58:34Z'
+  version: 6
+  updated_at: '2026-12-29T01:19:12Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-4737@4
+  - AN-S-4737@5
 ---
 
 ## Summary
@@ -57,8 +57,8 @@ do not omit checks or introduce runtime deadlines to meet the target.
 
 Start the exact immutable candidate on non-production ports with isolated
 state. Keep production running. Run short packaged end-to-end smoke checks
-with two disposable Projects. Verify readiness, MCP, Project routing and
-data separation. Execute inline read-only `query_run` and Atom create, status
+with two disposable Projects. Verify MCP, Project routing and
+data separation using the actual tools. Execute inline read-only `query_run` and Atom create, status
 change, new revision, and copy through the supported runtime boundary. Verify
 the query rows and lifecycle effects. Runtime permission and security probes
 are not part of Stage 1; `query_run` may read external files. For the v0.6 MVP Stage 1 local
@@ -66,8 +66,8 @@ release only, report Import Ownership, Code Access, and Storage Imports
 findings as warnings. Do not disable these checks or treat warnings as
 import conformance. State Boundaries and check execution failures remain
 blocking. No SQL save, retained Result, paging,
-export, or Console gate belongs to this MVP. Readiness, ping, or tool discovery
-alone does not pass this gate. The old full packaged end-to-end suite is not
+export, or Console gate belongs to this MVP. Ping or tool discovery alone does not pass this gate. This release has no
+separate Project Ready check or startup-evidence chain. The old full packaged end-to-end suite is not
 required for Stage 1.
 
 After smoke passes, run a short canary of the live Project through the same
@@ -82,5 +82,6 @@ observed effects explicitly; do not retry or roll back.
 Recheck the source, candidate identity, and passing gate evidence before
 replacing production. Installation is manual and does not require a dedicated
 cutover command. Install only the exact tested image by immutable ID and verify
-Project Ready on the production port. A failed or incomplete gate does not
+the three Stage 1 tools on the production port and an inline read-only query
+against the selected Project. A failed or incomplete gate does not
 authorize stopping or replacing the production container.

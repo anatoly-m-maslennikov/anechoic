@@ -5,8 +5,8 @@ namespace Anechoic.Programmatic.Endpoint
 def runtimeEntries : List EndpointDeclaration := [
   ⟨admit_project, "Bind one Project to its admitted Runtime.",
     [.bindProject, .useInstalledSettings, .checkAdmittedGrant]⟩,
-  ⟨start_project, "Start the Project and publish bootstrap readiness.",
-    [.bindExactScope, .loadShippedModel, .supervise, .checkReceipts]⟩,
+  ⟨start_project, "Start the exact admitted Project with the shipped Canonical Model.",
+    [.bindExactScope, .loadShippedModel, .supervise, .settleOwnerReply]⟩,
   ⟨stop_project, "Settle shutdown of the admitted serving Runtime.",
     [.bindExactScope, .supervise, .checkReceipts]⟩,
   ⟨attach_shared_watcher, "Give a Loader the Project watcher for its subscription.",

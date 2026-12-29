@@ -39,8 +39,8 @@ def _authority(plan):
         "atom_id: AN-S-5352",
         "  component: C211",
         "  status: active",
-        "  version: 5",
-    }.issubset(header), "EP23 source is not Active AN-S-5352@5"
+        "  version: 6",
+    }.issubset(header), "EP23 source is not Active AN-S-5352@6"
     assert plan["schema"] == "c211-atomic-load-cases/v1"
     assert plan["authority"] == {
         "component": "C211",
@@ -48,7 +48,7 @@ def _authority(plan):
         "endpoint_id": "EP23",
         "path": _CARRIER,
         "atom_id": "AN-S-5352",
-        "revision": "5",
+        "revision": "6",
         "sha256": sha256(raw).hexdigest(),
     }, "Atomic EP23 cases do not match the Active source"
     pins = plan.get("model"), plan.get("artifact")

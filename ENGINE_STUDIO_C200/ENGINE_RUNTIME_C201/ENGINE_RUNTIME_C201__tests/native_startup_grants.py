@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -18,6 +19,7 @@ from ...LIBRARIES.schema_setup.schema_setup__shared import (
     OwnerCatalog,
     OwnerSetup,
     prepare_owned_schema,
+    verify_retained_schema,
 )
 from ...SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211.load_anechoic__shared import (
     Scope,
@@ -166,15 +168,23 @@ def check(binary, atoms, artifact):
                 )
             reader = adapter_for(issued.projection_read.opening)
             handle = reader.open_read("grant-smoke-read")
-            result = reader.read_sql(
+            query = partial(
+                reader.read_sql,
                 handle,
-                "grant-smoke-query",
-                "SELECT count(*) FROM atom_processor.int_parsed_atoms",
                 context=issued.projection_read.statements[0],
             )
-            if result["data"]["rows"] != [[0]]:
+            catalog = catalogs["C217"]
+            verify_retained_schema(
+                catalog, catalog.basis, query, "grant-smoke-schema"
+            )
+            result = query(
+                "grant-smoke-query",
+                "SELECT (SELECT count(*) FROM atom_processor.int_parsed_atoms), "
+                "(SELECT count(*) FROM atom_processor.ops_startup_reprojection)",
+            )
+            if result["data"]["rows"] != [[0, 0]]:
                 raise ValueError(
-                    "Native C217 read did not observe the fresh fixed table"
+                    "Native C217 fresh fixed tables are not empty"
                 )
         finally:
             _c202_process.stop(process)

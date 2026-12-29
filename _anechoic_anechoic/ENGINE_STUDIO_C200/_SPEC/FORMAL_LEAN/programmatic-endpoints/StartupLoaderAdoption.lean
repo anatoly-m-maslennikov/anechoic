@@ -20,11 +20,21 @@ inductive Activation where
   | changed (job publication : String) (projection : ProjectionIdentity)
   deriving BEq
 
-/-- A positive observation of the C211 transition, not a dispatch acknowledgment,
-    an EP38 receipt, a C217 DB row, or a credential. -/
-structure AdoptionEvidence where
+/-- Identity-only startup basis issued by C201 after it verifies the final
+    publication, exact C214 commit, and both owner bindings while intake is held.
+    No owner opening, credential, or live handle crosses this boundary. -/
+structure PreparedBasis where
   binding : Binding
   activation : Activation
+  publication : String
+  structureAttempt : String
+  structureBasis : String
+  deriving BEq
+
+/-- A positive observation of the C211 transition on the prepared basis, not a
+    dispatch acknowledgment, an EP38 receipt, a C217 row, or a credential. -/
+structure AdoptionEvidence where
+  prepared : PreparedBasis
 
 inductive AdoptionObservation where
   | pending
@@ -37,15 +47,13 @@ inductive AdoptionAssessment where
   | pending | refused | unknown | stopped | uncorrelated | matched
   deriving BEq
 
-def assessAdoption (expected : Binding) (activation : Activation)
-    (observed : AdoptionObservation) : AdoptionAssessment :=
+def assessAdoption (expected : PreparedBasis) (observed : AdoptionObservation) : AdoptionAssessment :=
   match observed with
   | .pending => .pending
-  | .refused b => if b == expected then .refused else .uncorrelated
-  | .unknown b => if b == expected then .unknown else .uncorrelated
-  | .stopped b => if b == expected then .stopped else .uncorrelated
-  | .adopted proof =>
-    if proof.binding == expected && proof.activation == activation then .matched else .uncorrelated
+  | .refused b => if b == expected.binding then .refused else .uncorrelated
+  | .unknown b => if b == expected.binding then .unknown else .uncorrelated
+  | .stopped b => if b == expected.binding then .stopped else .uncorrelated
+  | .adopted proof => if proof.prepared == expected then .matched else .uncorrelated
 
 private def Binding.matchesStart (binding : Binding) (start : StartExpectation) : Bool :=
   let original := binding.foreground
@@ -89,17 +97,19 @@ structure RefreshCommit where
     boundary. It has no endpoint/tool identity and creates no listener, EP38
     redispatch, new registration, or capture. EP23/EP38/EP39 are unchanged. -/
 structure AdoptionRequest where
-  binding : Binding
-  activation : Activation
+  prepared : PreparedBasis
 
-/-- These independent inputs are not supplied by the private request. C211 never
-    runs the C217 task, resolves another artifact, or repopulates the queue. -/
+/-- Owner verification inputs, not decoded from the request. `prepared` is the
+    separately issued C201 prerequisite for this one continuation, not another
+    control message. All startup observations are retained from before release;
+    C211 neither reopens tools nor repeats latest-STG reads or owner work. -/
 structure Inputs (Program : Type) where
   foreground : Option ObservedForeground
   model : StartupModelOutcome
   issuedRefresh : Option RefreshIssue
   committedRefresh : Option RefreshCommit
   finalProgram : Option (CheckedProgram Program)
+  prepared : Option PreparedBasis
 
 private def RefreshCommit.matches (binding : Binding) (target : ForegroundSelection)
     (issued : RefreshIssue) (committed : RefreshCommit) : Bool :=
@@ -123,10 +133,6 @@ private def ActiveProgram.activation : ActiveProgram Program → Activation
   | .initial => .initial
   | .changed job publication projection _ => .changed job publication projection
 
-private def ActiveProgram.executable (initial : Program) : ActiveProgram Program → Program
-  | .initial => initial
-  | .changed _ _ _ program => program
-
 private def checkedActivation (binding : Binding) (inputs : Inputs Program) : Option (ActiveProgram Program) := do
   match ← projectionAfterStartupModel binding.foreground .observing inputs.foreground inputs.model with
   | .retainCanonical _ =>
@@ -145,7 +151,7 @@ private def checkedActivation (binding : Binding) (inputs : Inputs Program) : Op
 
 inductive Phase (Program : Type) where
   | held
-  | openWith (program : ActiveProgram Program) (firstDispatched : Bool)
+  | openWith (program : ActiveProgram Program) (prepared : PreparedBasis) (firstDispatched : Bool)
   | refused | unknown | stopped
 
 /-- The existing owner serializes this state with the original watcher and
@@ -183,17 +189,22 @@ def retain (state : Barrier Program Observation) (registration : RegistrationRec
 def settle (state : Barrier Program Observation) (request : AdoptionRequest)
     (signal : StartupSignal) (inputs : Inputs Program) : Option (Barrier Program Observation) := do
   let .held := state.phase | none
-  if request.binding != state.binding then return { state with phase := .refused }
+  if request.prepared.binding != state.binding then return { state with phase := .refused }
   match signal with
   | .refused => return { state with phase := .refused }
   | .unknownExchange => return { state with phase := .unknown }
   | .stopped => return { state with phase := .stopped }
   | .observing =>
-    match checkedActivation state.binding inputs with
-    | some program =>
-      if request.activation == program.activation then return { state with phase := .openWith program false }
-      else return { state with phase := .refused }
-    | none => return { state with phase := .refused }
+    let some prepared := inputs.prepared | return { state with phase := .refused }
+    let some program := checkedActivation state.binding inputs | return { state with phase := .refused }
+    let publication := match program.activation with
+      | .initial => state.binding.foreground.attempt ++ "/stage"
+      | .changed _ publication _ => publication
+    if prepared == request.prepared && prepared.activation == program.activation &&
+        prepared.publication == publication && !prepared.structureAttempt.trimAscii.isEmpty &&
+        !prepared.structureBasis.trimAscii.isEmpty then
+      return { state with phase := .openWith program prepared false }
+    else return { state with phase := .refused }
 
 def observation (state : Barrier Program Observation) : AdoptionObservation :=
   match state.phase with
@@ -201,7 +212,7 @@ def observation (state : Barrier Program Observation) : AdoptionObservation :=
   | .refused => .refused state.binding
   | .unknown => .unknown state.binding
   | .stopped => .stopped state.binding
-  | .openWith program _ => .adopted ⟨state.binding, program.activation⟩
+  | .openWith _ prepared _ => .adopted ⟨prepared⟩
 
 structure FirstBatch (Program Observation : Type) where
   binding : Binding
@@ -214,9 +225,12 @@ structure FirstBatch (Program Observation : Type) where
     Later batching/settlement is the existing continuous loader's responsibility. -/
 def takeFirst (state : Barrier Program Observation) :
     Option (FirstBatch Program Observation × Barrier Program Observation) := do
-  let .openWith program false := state.phase | none
+  let .openWith program prepared false := state.phase | none
   let head :: tail := state.queued | none
-  let first := ⟨state.binding, program.executable state.initial, state.binding.foreground.generation, head⟩
-  return (first, { state with phase := .openWith program true, queued := tail })
+  let code := match program with
+    | .initial => state.initial
+    | .changed _ _ _ code => code
+  let first := ⟨state.binding, code, state.binding.foreground.generation, head⟩
+  return (first, { state with phase := .openWith program prepared true, queued := tail })
 
 end Anechoic.Programmatic.SourceLoaderWire.StartupAdoption

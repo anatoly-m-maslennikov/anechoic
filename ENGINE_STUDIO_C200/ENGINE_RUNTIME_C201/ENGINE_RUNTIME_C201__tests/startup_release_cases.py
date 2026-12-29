@@ -42,6 +42,7 @@ _STARTUP_DDL = {
             "atom_processor.int_parsed_atoms": "AN-S-5880@1",
             "atom_processor.int_parsed_atom_relations": "AN-S-5881@1",
             "atom_processor.ops_parse_atom_issues": "AN-S-5882@1",
+            "atom_processor.ops_startup_reprojection": "AN-S-5931@1",
         },
     ),
     "C213": (
@@ -255,26 +256,26 @@ def generate(root: Path) -> dict:
     """Return the only native release case supported by checked Active authority."""
     root = root.resolve(strict=True)
     active = [
-        _active_authority(root, _RUNTIME_SPEC, "AN-S-5308@10"),
-        _active_authority(root, _ENDPOINT_SPEC, "AN-S-5330@4"),
-        _active_authority(root, _SCHEMA_SPEC, "AN-S-5354@4"),
+        _active_authority(root, _RUNTIME_SPEC, "AN-S-5308@12"),
+        _active_authority(root, _ENDPOINT_SPEC, "AN-S-5330@6"),
+        _active_authority(root, _SCHEMA_SPEC, "AN-S-5354@5"),
     ]
     _require_clauses(
         root / _RUNTIME_SPEC,
         'c201_database_operations (.ok false) "/a" = .ok [.createAt "/a/.anechoic_runtime/project.duckdb", .openAt "/a/.anechoic_runtime/project.duckdb"]',
-        "Only the fresh Project Runtime branch starts the required owners for fixed catalog installation",
-        "Each owner runs its own setup",
-        "The owner supplies its issued writer and exact pinned Table DDL or View DDL declarations",
-        "bind C211's setup and later staging to C211 authority, C217's to C217, and C213 bootstrap installation to C213",
+        "The fresh branch uses the existing component-owned schema and shipped Canonical Model/Template installation",
+        "the retained branch verifies the existing schema, shipped Canonical basis and projection without repair or a fresh install",
+        "Setup does not transfer writer authority.",
     )
     _require_clauses(
         root / _ENDPOINT_SPEC,
-        "Owner launch and registration are not completion",
+        "The ordinary EP38 return settles the one atomic foreground load for this Project, not registration alone.",
     )
     _require_clauses(
         root / _SCHEMA_SPEC,
         "A schema request identifies one owner, the exact installed catalog basis, the issued owner-scoped writer and the selected Project database",
         "C211 and C217 retain their fixed startup tables",
+        "Install that fixed table only in fresh C217 setup. Retained startup checks its exact definition; it never creates, repairs or migrates it.",
         "Shipping declarations neither changes the bootstrap roster nor authorizes installation under the bootstrap writer",
         "Anechoic.SchemaInstallation.Owned.prepareFor mode database trusted installed commit trace request",
     )

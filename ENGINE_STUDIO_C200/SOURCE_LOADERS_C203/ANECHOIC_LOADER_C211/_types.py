@@ -10,7 +10,6 @@ from pydantic import (
 )
 from pydantic.dataclasses import dataclass
 
-
 _RECORD_CONFIG = ConfigDict(
     strict=True, extra="forbid", revalidate_instances="never"
 )
@@ -34,6 +33,19 @@ class Scope:
     project: str
     runtime: str
     instance_id: str
+
+
+@dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
+class ProjectBinding:
+    scope: Scope
+    anechoic_folder: str
+    manifest: str
+    database: str
+    storage_id: str
+    server_instance: str
+    watcher_id: str
+    anechoic_roots: tuple[str, ...]
+    project_declaration: str | None
 
 
 @dataclass(frozen=True, config=_RECORD_CONFIG)

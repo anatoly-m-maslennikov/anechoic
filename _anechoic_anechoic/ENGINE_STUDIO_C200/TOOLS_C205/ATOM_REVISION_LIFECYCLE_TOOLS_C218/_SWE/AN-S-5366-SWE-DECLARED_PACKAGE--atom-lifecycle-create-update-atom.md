@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 7
-  updated_at: '2026-12-27T14:13:22Z'
+  version: 8
+  updated_at: '2026-12-28T16:31:25Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5366@6
+  - AN-S-5366@7
 ---
 
 ## Summary
@@ -22,46 +22,37 @@ atom_lifecycle_create_update_atom
 
 ## Purpose
 
-Create or edit the requested Atom revision. Take the admitted Project binding
-from Backend, not a caller-supplied file path or a process-wide default. Find
-and read the exact source revision, where applicable, and its relevant revision
-population directly on that Project's filesystem. Read published Model and
-Structure rows for rules and placement only. Do not select sources from the
-Atom projection or require a staging, publication, or Runtime startup receipt.
-Resolve the exact owner and destination; only the Atom Revision Lifecycle Tools
-perform and confirm the authorized file effect. Return the existing `source`
-reply with authored header text, not the Current service wrapper. The ANECHOIC
-Loader independently observes and stages file updates. The reply confirms the
-file effect only and does not wait for indexing or publication.
+Preserve the existing create/edit/revise/copy selectors, Authoring Model rules
+and exact `source` reply with authored header. Resolve the source and relevant
+population from the exact selected Project/control files, never `mrt_atoms`
+or retained staging. Resolve Current and explicit versions per the existing
+selector contract; include archives in occupied version history. A revision
+preserves identity and uses the Model-admitted next version. A copy gets a
+fresh identity and Model-admitted initial version. Each derived operation
+creates one admitted Draft, leaving the source unchanged; refuse if the Model
+requires extra effects.
 
-Apply the existing Endpoint operation and selector contract. Resolve the Atom
-family, Role, Template, inherited sections, Properties, Relations, initial
-status, editability, and revision constraints from the admitted effective
-Model. Resolve owner and placement using the applicable Model rules and the
-matching committed Structure, not a hard-coded directory or Template name.
-The caller cannot choose a validator or bypass a formal check. Do not keep
-family, Template, Role, layout, or status allowlists in the tool or transport.
-Only the published Endpoint name, wire shape, explicit operation selector
-and correlation rules are fixed at this boundary.
+Resolve the exact destination from the shipped Model and checked filesystem
+placement evidence, without a C214 persisted Structure or startup gate. The
+writer guard must recheck the Model/paired validator, placement declaration
+and ancestry, source bytes/update marker, relevant population and exact
+planned effects. Validate the complete proposed carrier and population per
+`Use Declared Model`; do not guess a path, skip diagnostics, or change the
+existing warning policy. Confirm only the planned owner file effects; change,
+ambiguity or unknown settlement never licenses fallback or retry.
 
-For Stage 1, the existing authoring tool also admits creating a new revision
-and creating a copy from the exact source selected on disk. A revision preserves
-Atom identity and uses the Model-admitted next revision, accounting for every
-on-disk status including archived revisions. A copy uses a fresh Atom identity
-and its Model-admitted initial revision. Either operation creates one Draft
-and leaves the source unchanged. Validate the complete proposed population
-and effect set, including the exact create destination. If the admitted Model
-requires additional effects, refuse before dispatch. Use the existing `atom_id`,
-`copy` and `edit` selectors and `source` reply, not a new public tool name.
+### Internal filesystem placement
 
-Apply `Use Declared Model` for preflight and the owner-boundary recheck. Verify
-any required update marker before editing. Recheck the exact source, relevant
-on-disk revision population, and destination under the writer guard before a
-file effect. Validate the proposed carrier and population against the admitted
-Model and matching Structure, not against a snapshot of projected Atom rows.
-Check and confirm only the planned file effects. Missing, ambiguous, or
-changed required inputs are explicit errors; do not guess, fall back, or
-silently skip a check. Unknown file settlement is not retried.
+Bind the existing checked owner ports with C218's native reader/writer and
+C210 RO only. Resolve the exact Component chain from the control root by
+checking each Active declaration's declared parent and that parent's authored
+Tier/Viewpoint bucket, then observing the unique matching direct child
+Component directory. C00's owning directory is control, not the directory
+containing the Project Declaration. The existing writer derives the Draft
+path under the resolved owner and checks the exact filename, source, effect
+and occupancy. Under its guard, recheck the same Model/Project/placement,
+including declaration bytes, directory identity and uniqueness; changed,
+missing, duplicate or foreign input refuses the write.
 
 ## Formal Identity
 
@@ -95,7 +86,7 @@ open Anechoic.Model AtomLifecycle.Solution
 def atom_lifecycle_create_update_atom (ports : AuthoringPorts Contract.atom_lifecycle_create_update_atom.input.parameters)
     (derived : DraftFilesystem.DerivedPorts Contract.atom_lifecycle_create_update_atom.input.parameters)
     (request : Contract.atom_lifecycle_create_update_atom.input.parameters) : Contract.atom_lifecycle_create_update_atom.output := settle do
-  -- Read revision inputs on disk and read rules and placement from the published tables.
+  -- Read shipped Model and exact on-disk revision/placement inputs via the owner ports.
   let basis ← (ports.read_basis request).mapError Subtype.val
   unless admits_authoring_basis request.val basis.mode basis.selected do throw invalid_authoring_basis
   let schema ← (validate_model_entity basis.entity).mapError invalid_model

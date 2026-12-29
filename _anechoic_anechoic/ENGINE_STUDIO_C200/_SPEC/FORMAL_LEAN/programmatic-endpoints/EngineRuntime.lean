@@ -19,8 +19,8 @@ def start_project : Contract :=
     { required := [runtimeScopeField, ("project_root", .text), ("framework_version", .text),
         ("manifest_sha256", digest), ("settings_sha256", digest), ("bootstrap_model_sha256", digest),
         ("database", .text), ("storage_id", .text)] }
-    (.record [("state", .enum ["ready", "starting"])] [])
-    [success [.runtime, .serving], failure [.invalidBasis, .io], uncertainty]
+    .nullValue
+    [success [.runtime], failure [.invalidBasis, .io], uncertainty]
 
 def stop_project : Contract :=
   contract .engineRuntime "stop_project" .superviseRuntime .internal [.operator]

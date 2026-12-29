@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 4
-  updated_at: '2026-12-24T11:30:30Z'
+  version: 5
+  updated_at: '2026-12-28T23:41:32Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5354@3
+  - AN-S-5354@4
 ---
 
 ## Summary
@@ -51,7 +51,11 @@ only through their owning setup steps.
 ### Model-dependent projection setup (review)
 
 The fixed roster supplies the C211 attempt and validity tables and C217's
-physical parsed-Atom, parsed-Relation and issue tables. On cold start C217
+physical parsed-Atom, parsed-Relation and issue tables and its exact
+startup reprojection completion table. Install that fixed table only in
+fresh C217 setup. Retained startup checks its exact definition; it never
+creates, repairs or migrates it. Unchanged startup writes no completion
+row. The C217 task alone writes one when the startup Model changes. On cold start C217
 verifies and installs only its generated physical `mrt_atoms` table and
 `mrt_current_hashes` view after those fixed dependencies and before the
 first staging transaction. Bind the exact C213-generated SQL and layout to

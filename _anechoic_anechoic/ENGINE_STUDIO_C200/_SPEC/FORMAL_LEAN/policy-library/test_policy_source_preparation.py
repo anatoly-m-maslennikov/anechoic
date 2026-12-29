@@ -59,6 +59,15 @@ class PolicySourcePreparation(unittest.TestCase):
                 "runs/baseline/Policies/sample.lean": b"import Lean\n",
             })
 
+    def test_active_endpoint_emitter_keeps_provenance_and_selects_admitted_keys(self):
+        with patch.object(verify, "authored_endpoint_records", return_value=("  retainedRow", [])) as records:
+            source = verify.active_endpoint_sources()
+        records.assert_called_once_with(active_only=True)
+        self.assertIn("def authoredActiveEndpointSources : List AuthoredEndpointManifest := [\n  retainedRow]", source)
+        self.assertIn("authoredActiveEndpointSources.filter (fun source => isAdmittedEndpointKey source.entry.key)", source)
+        self.assertIn("selectedEndpoints (activeEndpointSources.map (·.entry.key))", source)
+        self.assertIn("match activeEndpointSources.filter", source)
+
     def test_ep25_uses_the_exact_registered_active_solution(self):
         entry, = (row for row in json.loads(verify.REGISTRATION.read_text())["entries"]
                   if row["owner_id"] == "C213" and row["name"] == "build_model")

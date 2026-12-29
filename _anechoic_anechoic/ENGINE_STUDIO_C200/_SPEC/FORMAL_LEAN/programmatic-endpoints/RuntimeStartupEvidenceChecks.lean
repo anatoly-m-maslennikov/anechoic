@@ -7,7 +7,8 @@ open Anechoic.StructureStartupReview
 open Anechoic.LocalDatabase
 open Anechoic.Programmatic Anechoic.Programmatic.DatabaseStartupReview
 open Anechoic.Programmatic.RuntimeStart (StartedProject)
-open SourceLoaderWire.StartupAdoption (Activation AdoptionObservation)
+open Anechoic.Programmatic.RuntimeProjectAdmission (ConfiguredProject)
+open SourceLoaderWire.StartupAdoption (Activation AdoptionObservation PreparedBasis observation takeFirst)
 
 def stringRows (cols : List String) (rows : List (List String)) : QueryRows :=
   ⟨cols.map (⟨·, "VARCHAR"⟩), rows.map (·.map Json.str)⟩
@@ -27,6 +28,7 @@ def rowsFor (change : Bool) (case : String) (call : ReadRequest) : Except String
   else if case == "no-marker" then throw "read after missing marker"
   else if case.startsWith "config-" && (sql.splitOn "Header.Directive.Project Config.Viewpoint").length == 3 then
     if args.getLast? != some (.str "checked-layout") then throw "wrong selected layout"
+    if case == "config-superseded" then throw "original foreground is no longer latest"
     let roster := if case == "config-applicable" then "[{}]" else if case == "config-invalid" then "null" else "[]"
     pure (stringRows ["roster", "templates"] (if case == "config-absent" then [] else [[roster, "templates-pin"]]))
   else if !case.startsWith "config-" && (sql.splitOn "canon.ops_model_attempts").length == 2 && args == [.str "instance", .str "model-job"] then
@@ -41,7 +43,7 @@ def rowsFor (change : Bool) (case : String) (call : ReadRequest) : Except String
         if case == "wrong-foreground" then "other" else "attempt",
         if case == "wrong-refresh-model" then selected.model else target.model,
         if case == "wrong-refresh-artifact" then selected.artifact else target.artifact]]))
-  else if !(["no-refresh", "no-model", "held-barrier"].contains case) &&
+  else if !(["no-refresh", "no-model"].contains case) &&
       (sql.splitOn "canon.ops_structure_attempts").length == 2 && args == [.str "instance", .str "structure-job"] then
     let job := if change then some "model-projection" else none
     let input : StartupPublication := ⟨runtimeScope, "startup", "db", "storage", "server", "attempt", "stage-generation",
@@ -61,8 +63,8 @@ def evidence (change : Bool) (case : String) : StartupObservations :=
   { reader := reader, canonical := selected
     projection := ⟨some (if case.startsWith "config-" then .checkEmptyConfig "checked-layout" else .issued "model-job" effective.artifact),
       if change then some "model-projection" else none, rowsFor change case⟩
-    loader := ⟨loaderBinding.launch, issuedLoader⟩
-    activation := if case == "held-barrier" then .pending else ownerActivation change none (case == "config-empty")
+    loader := ⟨loaderBinding.launch, selected.startup, issuedLoader⟩
+    barrier := heldBarrier.map fun barrier => (barrier.binding, observation barrier)
     structureAttempt := some "structure-job"
     lifecycle := some ⟨"/project", "/project/.anechoic", result, "structure", openingFor .atomLifecycle "C218"⟩
     query := some (openingFor .workbench "C221") }
@@ -71,30 +73,51 @@ def call (state : RuntimeState) (progress : StartupProgress) : RuntimeEndpoint.R
   let project ← RuntimeProjectAdmission.admit_enabled_project inputs {} "trace" ⟨"/project", startupInput.manifest⟩
   _root_.start_project shipped project project.registry state progress "trace" request
 
+def withPrepared (proof : StartupObservations)
+    (next : ConfiguredProject → PreparedReady → RuntimeEndpoint.Reply StartedProject) : RuntimeEndpoint.Reply StartedProject := do
+  let project ← RuntimeProjectAdmission.admit_enabled_project inputs {} "trace" ⟨"/project", startupInput.manifest⟩
+  let pending ← (prepareReady project.project readyState proof "trace").run
+  match pending with
+  | none => call readyState (.ok none)
+  | some prepared => next project.project prepared
+
+def observe (proof : StartupObservations) : RuntimeEndpoint.Reply StartedProject :=
+  withPrepared proof fun project prepared => do
+    let (issued, decision) ← issueActivation project readyState ⟨proof.loader, .prepared prepared, .pending⟩ "trace"
+    let some barrier := heldBarrier | throw (.invalid_input "barrier not armed")
+    let change := proof.projection.reprojectionJob.isSome
+    let emptyConfig := match proof.projection.model with | some (.checkEmptyConfig _) => true | _ => false
+    let some activated := ownerBarrier barrier issued.preparation.pin decision change none emptyConfig
+      | throw (.invalid_input "activation did not settle")
+    call readyState (.ok (some ⟨proof.loader, .issued issued, observation activated⟩))
+
 def okReady (change : Bool) (proof : StartupObservations) : Bool :=
-  match call readyState (.ok (some proof)) with
+  match observe proof with
   | .ok ⟨state, .ready output⟩ => state.apiReady && output.anechoicGeneration == selected.generation &&
       output.model == (if change then changed.model else selected.model)
   | _ => false
 
-#guard okReady false (evidence false "exact") && okReady true (evidence true "exact")
+#guard okReady false (evidence false "exact") && okReady true (evidence true "exact") &&
+  okReady false (evidence false "config-empty")
 #guard [false, true].all fun change =>
-  match call readyState (.ok (some (evidence change "held-barrier"))) with
+  let proof := evidence change "exact"
+  match withPrepared proof (fun _ prepared => call readyState (.ok (some ⟨proof.loader, .prepared prepared, .pending⟩))) with
   | .ok ⟨state, .starting⟩ => !state.apiReady
   | _ => false
-#guard ["no-marker", "no-model", "no-refresh", "no-structure"].all fun case =>
-  match call readyState (.ok (some (evidence true case))) with
+#guard ["no-marker", "no-model", "no-refresh", "no-structure", "no-held-barrier"].all fun case =>
+  let proof := evidence true case
+  let proof := if case == "no-held-barrier" then { proof with barrier := none } else proof
+  match withPrepared proof (fun _ _ => .error (.invalid_input "issued without prerequisites")) with
   | .ok ⟨state, .starting⟩ => !state.apiReady
   | _ => false
 #guard ["read-failed", "wrong-artifact", "wrong-foreground", "wrong-refresh-job", "wrong-refresh-model",
     "wrong-refresh-artifact", "old-structure"].all fun case =>
-  match call readyState (.ok (some (evidence true case))) with
+  match observe (evidence true case) with
   | .error (.internal_error .invalid_settings_basis "trace") => true
   | _ => false
 
-#guard okReady false (evidence false "config-empty")
 #guard ["config-applicable", "config-invalid", "config-absent"].all fun case =>
-  match call readyState (.ok (some (evidence false case))) with
+  match observe (evidence false case) with
   | .error (.internal_error .invalid_settings_basis "trace") => true
   | _ => false
 
@@ -125,39 +148,96 @@ def okReady (change : Bool) (proof : StartupObservations) : Bool :=
   !(call inlineState (.ok none)).isOk
 
 private def refusesStartup (proof : StartupObservations) : Bool :=
-  match call readyState (.ok (some proof)) with
+  match observe proof with
   | .error (.internal_error .invalid_settings_basis "trace") => true
   | _ => false
 
 #guard
   let proof := evidence true "no-marker"
-  let terminal : List AdoptionObservation := [.refused loaderBinding, .unknown loaderBinding, .stopped loaderBinding]
-  terminal.all fun outcome => refusesStartup { proof with activation := outcome }
+  let terminal : List AdoptionObservation := [.refused loaderBinding, .unknown loaderBinding, .stopped loaderBinding,
+    .adopted ⟨⟨loaderBinding, .initial, "attempt/stage", "structure-job", "structure"⟩⟩]
+  terminal.all (fun outcome => refusesStartup { proof with barrier := some (loaderBinding, outcome) }) &&
+    refusesStartup { proof with barrier := some ({ loaderBinding with launch := "foreign" }, .pending) }
 
 #guard
-  let proof := evidence true "exact"
   let correct : Activation := .changed "model-projection" "model-projection/atoms" ⟨changed.model, changed.artifact⟩
-  let invalid : List AdoptionObservation := [
-    .adopted ⟨loaderBinding, .initial⟩,
-    .adopted ⟨loaderBinding, .changed "old-job" "model-projection/atoms" ⟨changed.model, changed.artifact⟩⟩,
-    .adopted ⟨loaderBinding, .changed "model-projection" "old-publication" ⟨changed.model, changed.artifact⟩⟩,
-    .adopted ⟨loaderBinding, .changed "model-projection" "model-projection/atoms" ⟨selected.model, changed.artifact⟩⟩,
-    .adopted ⟨loaderBinding, .changed "model-projection" "model-projection/atoms" ⟨changed.model, selected.artifact⟩⟩,
-    .adopted ⟨{ loaderBinding with launch := "old-launch" }, correct⟩,
-    .adopted ⟨{ loaderBinding with foreground := { selected with startup := "old-startup" } }, correct⟩,
-    .adopted ⟨{ loaderBinding with registration := { loaderBinding.registration with attempt_id := "old-registration" } }, correct⟩,
-    .adopted ⟨{ loaderBinding with registration := { loaderBinding.registration with project :=
-      { issuedLoader.project with watcher_id := "other-watcher" } } }, correct⟩,
-    .adopted ⟨{ loaderBinding with registration := { loaderBinding.registration with project :=
-      { issuedLoader.project with project_declaration := some "/project/other.md" } } }, correct⟩,
-    ownerActivation true (some issuedLoader.projection)]
-  invalid.all (fun outcome => refusesStartup { proof with activation := outcome }) &&
-    refusesStartup { (evidence false "exact") with activation := .adopted ⟨loaderBinding, correct⟩ }
+  let pin : PreparedBasis := ⟨loaderBinding, correct, "model-projection/atoms", "structure-job", "structure"⟩
+  let adopted := fun (basis : PreparedBasis) => AdoptionObservation.adopted ⟨basis⟩
+  let invalid := [
+    { pin with activation := .initial },
+    { pin with activation := .changed "old-job" pin.publication ⟨changed.model, changed.artifact⟩ },
+    { pin with activation := .changed "model-projection" "old-publication" ⟨changed.model, changed.artifact⟩ },
+    { pin with activation := .changed "model-projection" pin.publication ⟨selected.model, changed.artifact⟩ },
+    { pin with activation := .changed "model-projection" pin.publication ⟨changed.model, selected.artifact⟩ },
+    { pin with publication := "old-publication" },
+    { pin with structureAttempt := "old-structure-attempt" },
+    { pin with structureBasis := "old-structure" },
+    { pin with binding := { loaderBinding with launch := "old-launch" } },
+    { pin with binding := { loaderBinding with foreground := { selected with startup := "old-startup" } } },
+    { pin with binding := { loaderBinding with registration := { loaderBinding.registration with attempt_id := "old-registration" } } },
+    { pin with binding := { loaderBinding with registration := { loaderBinding.registration with project :=
+      { issuedLoader.project with watcher_id := "other-watcher" } } } },
+    { pin with binding := { loaderBinding with registration := { loaderBinding.registration with project :=
+      { issuedLoader.project with project_declaration := some "/project/other.md" } } } }]
+  let refuses := fun (candidate : StartupObservations) (checkProgram : Bool) outcomes =>
+    let result : RuntimeEndpoint.Reply Unit := do
+      let admission ← RuntimeProjectAdmission.admit_enabled_project inputs {} "trace" ⟨"/project", startupInput.manifest⟩
+      let project := admission.project
+      let some prepared ← (prepareReady project readyState candidate "trace").run
+        | throw (.invalid_input "prerequisites did not prepare")
+      let (issued, decision) ← issueActivation project readyState ⟨candidate.loader, .prepared prepared, .pending⟩ "trace"
+      let outcomes ← if checkProgram then do
+        let some barrier := heldBarrier | throw (.invalid_input "barrier not armed")
+        let some activated := ownerBarrier barrier issued.preparation.pin decision true (some issuedLoader.projection)
+          | throw (.invalid_input "wrong program did not settle")
+        let .refused _ := observation activated | throw (.invalid_input "accepted wrong program")
+        pure (observation activated :: outcomes)
+        else pure outcomes
+      unless outcomes.all (fun outcome =>
+        match call readyState (.ok (some ⟨candidate.loader, .issued issued, outcome⟩)) with
+        | .error (.internal_error .invalid_settings_basis "trace") => true
+        | _ => false) do throw (.invalid_input "accepted wrong activation")
+    result.isOk
+  refuses (evidence true "exact") true
+      (invalid.map adopted ++ [.refused loaderBinding, .unknown loaderBinding, .stopped loaderBinding]) &&
+    refuses (evidence false "exact") false [adopted pin]
 
 #guard
-  let proof := evidence true "exact"
-  let previous : RuntimeState := { readyState with foreground := proof.lifecycle.map (·.foreground) }
-  !(call previous (.ok (some { proof with activation := .pending }))).isOk
+  let proof := evidence false "config-empty"
+  let joined := withPrepared proof fun project prepared => do
+    let pending : ActivationProgress := ⟨proof.loader, .prepared prepared, .pending⟩
+    let (issued, decision) ← issueActivation project readyState pending "trace"
+    let issuedProgress := { pending with phase := .issued issued }
+    let .ok ⟨waiting, .starting⟩ := call readyState (.ok (some issuedProgress))
+      | throw (.invalid_input "issued without an observation is not pending")
+    if waiting.apiReady || (issueActivation project readyState issuedProgress "trace").isOk then
+      throw (.invalid_input "premature readiness or activation replay")
+    let some held := heldBarrier | throw (.invalid_input "barrier not armed")
+    unless (takeFirst held).isNone do throw (.invalid_input "batch ran while held")
+    let some barrier := ownerBarrier held issued.preparation.pin decision false none true
+      | throw (.invalid_input "activation refused")
+    let some (batch, running) := takeFirst barrier | throw (.invalid_input "queued edit lost")
+    unless batch.predecessor == selected.generation && batch.observation == "queued-edit" &&
+        batch.program == "canonical-program" do throw (.invalid_input "wrong first batch")
+    let advanced := { readyState with anechoicPin := some "continuous-successor" }
+    let obsoleteRead := (evidence false "config-superseded").projection
+    unless !(readStartupProjection ⟨dbPath⟩ reader selected obsoleteRead).run.isOk &&
+        !(issueActivation project advanced pending "trace").isOk do
+      throw (.invalid_input "superseded Config or before-issue cursor accepted")
+    let settled := { issuedProgress with observation := observation running }
+    let stale := { settled with current := { settled.current with startup := "other-startup" } }
+    let unissued := { pending with observation := settled.observation }
+    let reopened := { advanced with databaseOpening := advanced.databaseOpening.map fun receipt =>
+      { receipt with connection := { receipt.connection with handle := "other-opening" } } }
+    let changedWatcher := { advanced with watcher := advanced.watcher.map fun watcher => { watcher with id := "other-watcher" } }
+    unless !(call advanced (.ok (some stale))).isOk && !(call advanced (.ok (some unissued))).isOk &&
+        !(call reopened (.ok (some settled))).isOk && !(call changedWatcher (.ok (some settled))).isOk do
+      throw (.invalid_input "stale or unissued basis")
+    call advanced (.ok (some settled))
+  match joined with
+  | .ok ⟨state, .ready output⟩ => state.apiReady && state.anechoicPin == some "continuous-successor" &&
+      output.anechoicGeneration == selected.generation
+  | _ => false
 
 private def changeMarker (proof : StartupObservations) (column : Nat) (value : Json) : StartupObservations :=
   { proof with projection := { proof.projection with read := fun request => do
@@ -179,7 +259,7 @@ private def changeMarker (proof : StartupObservations) (column : Nat) (value : J
   refusesStartup { proof with query := some correlated } &&
     refusesStartup { proof with lifecycle := proof.lifecycle.map (fun receipt => { receipt with structurePin := "stale" }) } &&
     ([{ proof with lifecycle := none }, { proof with query := none }]).all (fun incomplete =>
-      match call readyState (.ok (some incomplete)) with
+      match withPrepared incomplete (fun _ _ => .error (.invalid_input "issued without tool evidence")) with
       | .ok ⟨state, .starting⟩ => !state.apiReady
       | _ => false)
 

@@ -125,7 +125,17 @@ def _source(reader, database, revisions, reference, version, read_mode):
     return source
 
 
-def _plan(reader, writer, database, revisions, source, move, *, validate=True):
+def _plan(
+    reader,
+    writer,
+    database,
+    revisions,
+    source,
+    move,
+    *,
+    validate=True,
+    replacement_targets=predecessors,
+):
     target = move.carrier_status
     location = _owner(
         reader,
@@ -158,7 +168,7 @@ def _plan(reader, writer, database, revisions, source, move, *, validate=True):
                 f"Filename disagrees with authored Header and Summary: {source.path}"
             )
     replaced = (
-        predecessors(reader, revisions, source)
+        replacement_targets(reader, revisions, source)
         if move.archive_replaced_revisions
         else []
     )

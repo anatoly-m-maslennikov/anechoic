@@ -87,21 +87,23 @@ out=$(cd "$out" && pwd -P)
 fixture="$out/project"
 peer="$out/peer"
 for root in "$fixture" "$peer"; do
-    mkdir -p "$root/_anechoic_anechoic" "$root/.anechoic_runtime"
+    control="$root/_anechoic_anechoic"
+    bucket="$control/01_TIER_1_ARCHITECTURE"
+    mkdir -p "$bucket" "$control/LAYER_4_ENGINE_STUDIO_C14" "$root/.anechoic_runtime"
     # Only this disposable fixed DB directory is writable on read-only roots.
     chmod a+rwx "$root/.anechoic_runtime"
     cp AN-S-3037-SWE-PROJECT_DECLARATION--declare-anechoic.md "$root/"
     cp "_anechoic_anechoic/01_TIER_1_ARCHITECTURE/AN-S-3039-SWE-COMPONENT_DECLARATION--declare-engine-studio.md" \
-        "$root/_anechoic_anechoic/"
-    chmod a+rx "$root" "$root/_anechoic_anechoic"
-    chmod a+r "$root/"*.md "$root/_anechoic_anechoic/"*.md
+        "$bucket/"
+    chmod a+rx "$root" "$control" "$bucket" "$control/LAYER_4_ENGINE_STUDIO_C14"
+    chmod a+r "$root/"*.md "$bucket/"*.md
 done
 printf '%s\n' 'enabled_projects = ["/project", "/peer"]' > "$out/settings.toml"
 chmod a+rx "$out"
 chmod a+r "$out/settings.toml"
 write_mode=,readonly
 if [ "$require_tools" = true ]; then
-    chmod a+w "$fixture" "$fixture/_anechoic_anechoic"
+    chmod a+w "$fixture" "$fixture/_anechoic_anechoic/LAYER_4_ENGINE_STUDIO_C14"
     write_mode=
 fi
 orb() { docker --context orbstack "$@"; }
@@ -153,8 +155,6 @@ fi
 trap - EXIT
 cleanup
 [ "$(head -1 "$out/container.exit")" = 0 ]
-[ "$(grep -c ' C201 INFO start_project done ' "$out/container.log")" -eq 2 ]
-grep ' C201 INFO start_shared_services done ' "$out/container.log" >/dev/null
 [ "$(grep -c 'Application shutdown complete' "$out/container.log")" -eq 2 ]
 cat "$out/smoke.log"
 finished=$(monotonic_ms)

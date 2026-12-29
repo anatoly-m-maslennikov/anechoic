@@ -1,7 +1,9 @@
 """Inventory the files in a selected carrier's companion directory."""
 
-from pathlib import Path
 import os
+from pathlib import Path
+
+from ....LIBRARIES.FILE_ADAPTER_C210.file_adapter__shared import open_regular
 
 
 def enclosing_carrier(reader, child_path, owner_id):
@@ -21,28 +23,31 @@ def enclosing_carrier(reader, child_path, owner_id):
 
 
 def companion_files(directory, atom_filename):
-    if directory.is_symlink():
-        raise ValueError(
-            f"Companion directory cannot be a symlink: {directory}"
-        )
-    if not directory.exists():
-        return []
+    root = Path(directory).absolute()
     result = []
-    scan = [directory]
+    scan = [root]
     while scan:
-        with os.scandir(scan.pop()) as entries:
-            for entry in entries:
-                if entry.is_dir(follow_symlinks=False):
-                    scan.append(entry.path)
-                elif entry.is_file(follow_symlinks=False):
-                    result.append(
-                        (
-                            Path(entry.path),
-                            bool(atom_filename.fullmatch(entry.name)),
+        path = scan.pop()
+        try:
+            descriptor = open_regular(path, directory=True)
+        except FileNotFoundError:
+            if path != root:
+                raise
+            return []
+        try:
+            with os.scandir(descriptor) as entries:
+                for entry in entries:
+                    child = path / entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        scan.append(child)
+                    elif entry.is_file(follow_symlinks=False):
+                        result.append(
+                            (child, bool(atom_filename.fullmatch(entry.name)))
                         )
-                    )
-                else:
-                    raise ValueError(
-                        f"Unsupported companion entry: {entry.path}"
-                    )
+                    else:
+                        raise ValueError(
+                            f"Unsupported companion entry: {child}"
+                        )
+        finally:
+            os.close(descriptor)
     return sorted(result, key=lambda item: (len(item[0].parts), item[0]))

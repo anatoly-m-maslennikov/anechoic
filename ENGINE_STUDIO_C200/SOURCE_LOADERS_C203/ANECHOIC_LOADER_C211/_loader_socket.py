@@ -7,6 +7,13 @@ from pathlib import Path
 from typing import cast
 
 
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError("Duplicate C211 call field")
+    return record
+
+
 class _LoaderRequest(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         """Dispatch only complete JSON object records while the owner accepts calls.
@@ -20,7 +27,9 @@ class _LoaderRequest(socketserver.StreamRequestHandler):
         if not line.endswith(b"\n"):
             return
         try:
-            message = json.loads(line.decode("utf-8"))
+            message = json.loads(
+                line.decode("utf-8"), object_pairs_hook=_unique_fields
+            )
         except UnicodeError, ValueError:
             return
         if not isinstance(message, dict):
@@ -39,7 +48,7 @@ class _LoaderRequest(socketserver.StreamRequestHandler):
 class LoaderSocketServer(socketserver.UnixStreamServer):
     """Serve one request and terminal reply per connection, in the C211 owner.
 
-    The supplied dispatcher owns the admitted EP38/39 request and reply types.
+    The dispatcher owns the declared EP38 and EP39 calls.
     The socket does not grant Project access or represent any loader effect.
     """
 

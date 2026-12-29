@@ -6,10 +6,11 @@ from unittest.mock import Mock, patch
 
 import httpx
 from mcp import types
+from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel, ConfigDict
 
 from ENGINE_STUDIO_C200.API_BACKEND_C206.IWE_CONSOLE_SERVICES_C221.query_run__shared import (
-    query_run,
+    QueryPort,
     query_tool,
 )
 from ENGINE_STUDIO_C200.API_BACKEND_C206.service__shared import create_app
@@ -50,7 +51,7 @@ class McpQueryDeliveryTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.project = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.selected = {"root": str(self.project), "instance": "instance"}
-        self.backend = create_app("launch", "health", readiness_port=8000)
+        self.backend = create_app("launch", "health", tool_port=8000)
         self.mcp = DecisionToolsHttp(_BackendEndpoint(base="http://backend"))
         self.context = _Context(
             request=_Request(
@@ -127,7 +128,11 @@ class McpQueryDeliveryTests(IsolatedAsyncioTestCase):
                 data={"column_names": ["text", "detail"], "rows": rows}
             )
         )
-        result = query_run(read, _EXCHANGE, self.params.arguments)
+        status, payload = QueryPort(object(), read).invoke(
+            _EXCHANGE, self.params.arguments
+        )
+        self.assertEqual(status, 200)
+        result = payload["result"]
         self.assertEqual(result["rows"], rows)
         self.assertEqual(result["row_count"], len(rows))
         self.assertGreater(
@@ -167,6 +172,53 @@ class McpQueryDeliveryTests(IsolatedAsyncioTestCase):
             "Return the complete matrix inline.", query.description or ""
         )
         self.assertNotIn("CSV", query.description or "")
+
+    async def test_backend_has_no_project_readiness_route(self):
+        async with self.local_client(trust_env=False) as client:
+            response = await client.get(
+                "http://backend/project-readiness",
+                params=self.selected,
+                headers={"authorization": _AUTH},
+            )
+        self.assertEqual(response.status_code, 404)
+        self.runtime.assert_not_called()
+
+    async def test_partial_catalog_is_terminal(self):
+        self.runtime.return_value = httpx.Response(
+            200, json={"tools": [query_tool()]}
+        )
+        with self.assertRaisesRegex(
+            MCPError, "Studio tool catalog unavailable"
+        ):
+            await self.mcp.list_tools(self.context, None)
+        self.runtime.assert_called_once()
+
+    async def test_lifecycle_results_relay_once_with_the_same_exchange(self):
+        for tool in tool_catalog():
+            with self.subTest(tool=tool["name"]):
+                self.runtime.reset_mock(return_value=True)
+                params = types.CallToolRequestParams(name=tool["name"])
+                result = {"source": {"path": "example.md"}}
+                self.runtime.return_value = httpx.Response(
+                    200, json={"exchange_id": _EXCHANGE, "result": result}
+                )
+                reply = await self.mcp.call_tool(self.context, params)
+                self.assertFalse(reply.is_error)
+                self.assertEqual(reply.structured_content, result)
+                self.runtime.assert_called_once()
+                (request,), _ = self.runtime.call_args
+                self.assertEqual(
+                    request.url.params, httpx.QueryParams(self.selected)
+                )
+                self.assertEqual(request.headers["authorization"], _AUTH)
+                self.assertEqual(
+                    json.loads(request.content),
+                    {
+                        "name": params.name,
+                        "arguments": {},
+                        "exchange_id": _EXCHANGE,
+                    },
+                )
 
     async def test_wrong_scope_or_exchange_is_terminal(self):
         result = {"query_id": _EXCHANGE}

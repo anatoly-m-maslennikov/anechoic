@@ -106,7 +106,9 @@ def _move_effects(
     return tuple(sides)
 
 
-def _retained(changes: list[Change]) -> tuple[Change, ...]:
+def _retained(
+    changes: list[Change] | tuple[Change, ...],
+) -> tuple[Change, ...]:
     """Keep the final effect for each path, preserving unsuperseded moves."""
     touched: set[str] = set()
     retained: list[Change] = []
@@ -228,7 +230,7 @@ class ProjectWatcher:
             handles.pop()
         del self._handles[scope]
 
-    def drain(self) -> tuple[ObservedBatch, ...]:
+    def drain(self, *, coalesce: bool = True) -> tuple[ObservedBatch, ...]:
         self._require_open()
         changes: dict[Registration, list[Change]] = {}
         while True:
@@ -240,7 +242,9 @@ class ProjectWatcher:
                 for registration, change in self._route(watch, intake, event):
                     changes.setdefault(registration, []).append(change)
         return tuple(
-            ObservedBatch(registration, _retained(batch))
+            ObservedBatch(
+                registration, _retained(batch) if coalesce else tuple(batch)
+            )
             for registration, batch in changes.items()
         )
 

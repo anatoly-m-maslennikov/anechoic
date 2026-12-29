@@ -9,12 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 5
-  updated_at: '2026-12-28T16:31:25Z'
+  version: 6
+  updated_at: '2026-12-29T01:30:50Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5352@4
-  - AN-S-5352@3
+  - AN-S-5352@5
 ---
 
 ## Summary
@@ -68,7 +67,7 @@ and database. Transferred inputs are not a retained generation. Only one
 confirmed final transaction may reconcile the predecessor, publish the
 staged rows and issues, and mark the generation retained. Refuse an absent,
 foreign, incomplete, or changed transfer without advancing retention. Unknown
-transfer or final settlement must not be replayed or count as Ready.
+transfer or final settlement is terminal and must not be replayed.
 
 Candidate transfer for review: use bounded byte ranges of the exact capture
 encoded as ASCII hex, keeping each fully encoded request inside the existing
@@ -136,7 +135,7 @@ atomic stage plan and its exact Solution signature. The Declared Package
 imports only `C211`; the Active owner module and verifier do not yet select
 this Draft support.
 
-For the database-reported startup contract, C211 writes one foreground
+For the ordinary initial atomic load, C211 writes one foreground
 completion marker in the same transaction as staging and publication. Check
 complete projection coverage for the exact attempt, generation, Model and
 artifact inside that transaction, before writing the marker or setting `done`.
@@ -160,14 +159,11 @@ raises an error in this transaction; do not commit an empty final update.
 Keep the existing temporary generation-pin cleanup inside the batch. Do
 not add a persistent report table or change continuous-load completion.
 
-Engine Runtime reads the committed marker through C209. The ordinary `done`
-row, an earlier generation and the EP38 reply are not substitutes. Absence is
-not proof of failure or abort; report a separately observed terminal error
-without retry. Do not change EP23 local ownership or add a reporting or
-publication write after the commit. The Draft Formal EP23 solution issues the
-foreground guard and retains its local native result check. Keep this
-revision Draft until the persisted shape, joint EP38 dispatch, exact C201
-consumer and remaining owner outcomes are bound and checked together.
+Keep the local native result check and persist the existing marker in the
+foreground transaction. Neither a bare `done` row nor an earlier generation
+proves settlement. The ordinary correlated result returns through EP38;
+Stage 1 does not read this marker to sequence service startup. Keep EP23
+local to C211 and do not add a reporting or publication write after commit.
 
 ## Formal Identity
 

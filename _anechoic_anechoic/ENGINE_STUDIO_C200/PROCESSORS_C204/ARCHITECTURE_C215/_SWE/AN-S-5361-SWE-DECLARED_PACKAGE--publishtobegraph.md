@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 3
-  updated_at: '2026-12-28T16:33:20Z'
+  version: 4
+  updated_at: '2026-12-28T23:41:32Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5361@2
+  - AN-S-5361@3
 ---
 
 ## Summary
@@ -67,7 +67,6 @@ caller-identity allowlist.
 
 ```lean
 import C215
-import SolutionImports
 
 open Anechoic.Programmatic Anechoic.Programmatic.Endpoint
 open FormalSpec.Api CanonBuilder

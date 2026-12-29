@@ -25,6 +25,7 @@ from ._types import (
     LoadError,
     LoadRequest,
     PipelineReply,
+    ProjectBinding,
     Scope,
     WatcherAdmission,
 )
@@ -92,6 +93,22 @@ class AdmittedProject:
         self.adapter._check_handle(self.writer, "RW")
         self.adapter._execute_context(self.statement_grant)
         self.adapter._execute_batch_context(self.batch_grant)
+
+
+def project_binding(project: AdmittedProject) -> ProjectBinding:
+    """Use only the admitted identities, without issuing access."""
+    watch = project.admission
+    return ProjectBinding(
+        watch.scope,
+        project.folder,
+        project.manifest,
+        project.writer.database,
+        project.writer.storage_id,
+        project.server_instance,
+        watch.watcher_id,
+        watch.roots,
+        watch.project_declaration,
+    )
 
 
 @dataclass(frozen=True, slots=True, eq=False, config=_RECORD_CONFIG)
@@ -219,9 +236,11 @@ class ProjectRegistrations:
         self,
         watcher: ProjectWatcher,
         *,
+        stopping: Callable[[], bool] = lambda: False,
         _new_id: Callable[[], str] | None = None,
     ) -> None:
         self._watcher = watcher
+        self._stopping = stopping
         self._new_id = _new_id if _new_id is not None else lambda: uuid4().hex
         self._lock = RLock()
         self._staging = False
@@ -301,7 +320,8 @@ class ProjectRegistrations:
         work.settled = False
         work.frozen = True
         basis = None
-        if project.projection is None:
+        program = project.projection
+        if program is None:
             reply = load_anechoic(
                 project.adapter,
                 project.writer,
@@ -311,7 +331,7 @@ class ProjectRegistrations:
                 batch_grant=project.batch_grant,
             )
         else:
-            basis, statements = project.projection.bind(project, request)
+            basis, statements = program.bind(project, request)
             try:
                 receipt = _load_anechoic_atomic(
                     project.adapter,
@@ -350,26 +370,27 @@ class ProjectRegistrations:
             work.frozen = False
         return reply
 
-    def drain(self) -> tuple[ContinuousStage, ...]:
-        """Dispatch each eligible observed batch at most once.
+    @staticmethod
+    def _can_stage(work: _Work) -> bool:
+        return (
+            work.generation is not None
+            and work.settled
+            and not work.frozen
+            and not work.removal_started
+        )
 
-        Expose faults separately from EP23 replies so a Project cannot hide or
-        prevent settlement for peers in the same drain. Never dispatch queued
-        changes for a terminal Project, even if its registration still exists.
-        """
+    def drain(self) -> tuple[ContinuousStage, ...]:
+        """Process ordered, coalesced changes on the settled registration."""
         with self._serial_staging():
             outcomes: list[ContinuousStage] = []
             for batch in self._watcher.drain():
-                admission = batch.registration.admission
-                work = self._work.get(admission.scope)
+                if self._stopping():
+                    break
+                work = self._work.get(batch.registration.admission.scope)
                 if (
                     work is None
                     or batch.registration is not work.registration.watch
-                    or not batch.changes
-                    or work.generation is None
-                    or not work.settled
-                    or work.frozen
-                    or work.removal_started
+                    or not self._can_stage(work)
                 ):
                     continue
                 outcome = self._continuous(work, batch.changes)

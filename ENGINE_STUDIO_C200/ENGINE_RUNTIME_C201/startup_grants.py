@@ -64,9 +64,7 @@ class _RetainedProjectBinding:
 class _RetainedResidentGrants:
     loader_write: OwnerGrants
     projection_write: OwnerGrants
-    lifecycle: tuple[OwnerGrants, OwnerGrants, OwnerGrants] | None
-    query: OwnerGrants | None
-    startup_read: OwnerGrants
+    query: OwnerGrants
 
 
 @dataclass(frozen=True)
@@ -92,7 +90,6 @@ class _ProjectGrants:
     projection_read: OwnerGrants
     lifecycle: tuple[OwnerGrants, OwnerGrants, OwnerGrants] | None
     query: OwnerGrants | None
-    startup_read: OwnerGrants | None = None
 
     @property
     def storage_id(self) -> str:
@@ -275,9 +272,7 @@ class _Issuer:
             )
         resident = None
         if resident_staging:
-            tools, query = (
-                self._tool_grants(fresh=False) if lifecycle else (None, None)
-            )
+            query = self.owner("C221", "RO", (("read_sql", False),))
             resident = _RetainedResidentGrants(
                 self.owner(
                     "C211",
@@ -287,9 +282,7 @@ class _Issuer:
                 self.owner(
                     "C217", "RW", (("publish_atoms_and_relations", True),)
                 ),
-                tools,
                 query,
-                self.owner("C201", "RO", (("read_sql", False),)),
             )
         return _RetainedProjectGrants(
             self.bearer,
@@ -324,9 +317,13 @@ class _Issuer:
             (("prepare_schema", True), ("publish_atoms_and_relations", True)),
         )
         projection_read = self.owner("C217", "RO", (("read_sql", False),))
-        tools, query = (
-            self._tool_grants(fresh=True) if lifecycle else (None, None)
-        )
+        if resident_staging:
+            tools = None
+            query = self.owner("C221", "RO", (("read_sql", False),))
+        elif lifecycle:
+            tools, query = self._tool_grants(fresh=True)
+        else:
+            tools, query = None, None
         return _ProjectGrants(
             self.bearer,
             create,
@@ -336,7 +333,4 @@ class _Issuer:
             projection_read,
             tools,
             query,
-            self.owner("C201", "RO", (("read_sql", False),))
-            if resident_staging
-            else None,
         )

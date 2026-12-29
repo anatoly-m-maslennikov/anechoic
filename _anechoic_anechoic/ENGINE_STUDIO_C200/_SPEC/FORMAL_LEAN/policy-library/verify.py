@@ -258,7 +258,9 @@ def active_endpoint_sources():
     records, _ = authored_endpoint_records(active_only=True)
     return (
         "import EndpointAdmission\n\nnamespace Anechoic.Programmatic.Endpoint\n"
-        f"def activeEndpointSources : List AuthoredEndpointManifest := [\n{records}]\n"
+        f"def authoredActiveEndpointSources : List AuthoredEndpointManifest := [\n{records}]\n"
+        "def activeEndpointSources : List AuthoredEndpointManifest :=\n"
+        "  authoredActiveEndpointSources.filter (fun source => isAdmittedEndpointKey source.entry.key)\n"
         "def activeCarrierFor (owner : Component) (name : String) : Option CarrierProvenance :=\n"
         "  match activeEndpointSources.filter (fun manifest =>\n"
         "    manifest.entry.owner == owner && manifest.entry.name == name) with\n"

@@ -5,6 +5,7 @@ from shutil import copyfile
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 
+from ..linux_canon.prepare_container_canon__shared import stage_schema
 from . import native_startup_grants as native
 from . import startup_release_cases as cases
 
@@ -49,7 +50,7 @@ class NativeStartupReleaseCaseTests(TestCase):
                 for row in case["authorities"]
                 if "pin" in row and "owner" not in row
             ],
-            ["AN-S-5308@10", "AN-S-5330@4", "AN-S-5354@4"],
+            ["AN-S-5308@12", "AN-S-5330@6", "AN-S-5354@5"],
         )
         self.assertEqual(
             {
@@ -80,6 +81,11 @@ class NativeStartupReleaseCaseTests(TestCase):
                     "atom_processor.ops_parse_atom_issues",
                     "AN-S-5882@1",
                 ),
+                (
+                    "C217",
+                    "atom_processor.ops_startup_reprojection",
+                    "AN-S-5931@1",
+                ),
                 ("C213", "canon.mrt_model", "AN-S-5884@1"),
                 ("C213", "canon.mrt_resolved_templates", "AN-S-5885@1"),
             },
@@ -96,10 +102,11 @@ class NativeStartupReleaseCaseTests(TestCase):
 
     def test_stale_active_refs_refuse_generation(self):
         for relative, expected, old, pin in (
-            (cases._RUNTIME_SPEC, 10, 9, "AN-S-5308@10"),
-            (cases._ENDPOINT_SPEC, 4, 2, "AN-S-5330@4"),
-            (cases._SCHEMA_SPEC, 4, 3, "AN-S-5354@4"),
+            (cases._RUNTIME_SPEC, 12, 11, "AN-S-5308@12"),
+            (cases._ENDPOINT_SPEC, 6, 5, "AN-S-5330@6"),
+            (cases._SCHEMA_SPEC, 5, 4, "AN-S-5354@5"),
             (self.ddl("AN-S-5855@2")["path"], 2, 1, "AN-S-5855@2"),
+            (self.ddl("AN-S-5931@1")["path"], 1, 2, "AN-S-5931@1"),
         ):
             with self.subTest(pin=pin):
                 path = self.root / relative
@@ -116,27 +123,76 @@ class NativeStartupReleaseCaseTests(TestCase):
     def test_missing_runtime_fresh_owner_clause_refuses_generation(self):
         self.change(
             cases._RUNTIME_SPEC,
-            "its own setup, rather than Runtime",
-            "runtime-wide setup, with Runtime",
+            "Setup does\nnot transfer writer authority.",
+            "Setup may transfer writer authority.",
         )
         with self.assertRaisesRegex(
-            ValueError, "Each owner runs its own setup"
+            ValueError, "not transfer writer authority"
         ):
             cases.generate(self.root)
 
-    def test_wrong_checked_table_roster_refuses_generation(self):
+    def test_missing_schema_retained_verification_clause_refuses_generation(
+        self,
+    ):
         self.change(
-            cases._TABLE_CONTRACT,
-            '"canon.mrt_resolved_templates"',
-            '"canon.mrt_project"',
+            cases._SCHEMA_SPEC,
+            "never\ncreates, repairs or migrates it",
+            "may\ncreate, repair or migrate it",
         )
-        with self.assertRaisesRegex(ValueError, "Lean fixed table roster"):
+        with self.assertRaisesRegex(ValueError, "Retained startup checks"):
             cases.generate(self.root)
+
+    def test_wrong_checked_table_roster_refuses_generation(self):
+        path = self.root / cases._TABLE_CONTRACT
+        original = path.read_bytes()
+        for old, new in (
+            ('"canon.mrt_resolved_templates"', '"canon.mrt_project"'),
+            (', "atom_processor.ops_startup_reprojection"', ""),
+        ):
+            with self.subTest(table=old):
+                try:
+                    self.change(cases._TABLE_CONTRACT, old, new)
+                    with self.assertRaisesRegex(
+                        ValueError, "Lean fixed table roster"
+                    ):
+                        cases.generate(self.root)
+                finally:
+                    path.write_bytes(original)
 
     def test_wrong_ddl_identity_refuses_generation(self):
         self.change(self.ddl("AN-S-5855@2")["path"], '⟨"C211",', '⟨"C217",')
         with self.assertRaisesRegex(ValueError, "Invalid DDL identity"):
             cases.generate(self.root)
+
+    def test_only_completion_carrier_uses_plain_create_table(self):
+        for pin, old, new in (
+            ("AN-S-5882@1", "CREATE TABLE IF NOT EXISTS ", "CREATE TABLE "),
+            ("AN-S-5931@1", "CREATE TABLE ", "CREATE TABLE IF NOT EXISTS "),
+        ):
+            with self.subTest(pin=pin):
+                relative = self.ddl(pin)["path"]
+                path = self.root / relative
+                original = path.read_bytes()
+                try:
+                    self.change(relative, old, new)
+                    with self.assertRaisesRegex(ValueError, "declared CREATE"):
+                        cases.generate(self.root)
+                finally:
+                    path.write_bytes(original)
+
+    def test_canon_staging_ships_the_exact_completion_carrier(self):
+        active_atoms = (
+            Path(__file__).resolve().parents[3] / cases._STUDIO_ATOMS
+        )
+        staged = self.root / "packaged-atoms"
+        stage_schema(active_atoms, staged)
+        source = self.ddl("AN-S-5931@1")
+        relative = Path(source["path"]).relative_to(cases._STUDIO_ATOMS)
+        self.assertEqual(
+            (staged / relative).read_bytes(),
+            (active_atoms / relative).read_bytes(),
+        )
+        native._catalog(staged, "C217", self.case["authorities"])
 
     def test_provision_binding_ref_is_not_a_prefix_match(self):
         binding = next(
@@ -158,28 +214,40 @@ class NativeStartupReleaseCaseTests(TestCase):
 
     def test_mismatched_atoms_input_refuses_before_c202_launch(self):
         alternate_atoms = self.root / "alternate-atoms"
-        source = self.ddl("AN-S-5855@2")
-        relative = Path(source["path"]).relative_to(cases._STUDIO_ATOMS)
-        wrong_file = alternate_atoms / relative
-        wrong_file.parent.mkdir(parents=True)
-        wrong_file.write_bytes((self.atoms / relative).read_bytes() + b"\n")
         for row in self.case["authorities"]:
-            if row.get("owner") == "C211" and row != source:
-                sibling = Path(row["path"]).relative_to(cases._STUDIO_ATOMS)
-                (alternate_atoms / sibling).write_bytes(
-                    (self.atoms / sibling).read_bytes()
+            if "owner" in row:
+                relative = Path(row["path"]).relative_to(cases._STUDIO_ATOMS)
+                target = alternate_atoms / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                copyfile(self.atoms / relative, target)
+        for pin in ("AN-S-5855@2", "AN-S-5931@1"):
+            with self.subTest(pin=pin):
+                relative = Path(self.ddl(pin)["path"]).relative_to(
+                    cases._STUDIO_ATOMS
                 )
-        with (
-            mock.patch.object(native.Path, "cwd", return_value=self.root),
-            mock.patch.object(native._c202_process, "launch") as launch,
-            self.assertRaisesRegex(
-                ValueError, "does not match Active AN-S-5855@2"
-            ),
-        ):
-            native.check(
-                self.root / "unused-binary", alternate_atoms, self.artifact
-            )
-        launch.assert_not_called()
+                wrong_file = alternate_atoms / relative
+                original = wrong_file.read_bytes()
+                try:
+                    wrong_file.write_bytes(original + b"\n")
+                    with (
+                        mock.patch.object(
+                            native.Path, "cwd", return_value=self.root
+                        ),
+                        mock.patch.object(
+                            native._c202_process, "launch"
+                        ) as launch,
+                        self.assertRaisesRegex(
+                            ValueError, f"does not match Active {pin}"
+                        ),
+                    ):
+                        native.check(
+                            self.root / "unused-binary",
+                            alternate_atoms,
+                            self.artifact,
+                        )
+                    launch.assert_not_called()
+                finally:
+                    wrong_file.write_bytes(original)
 
     def ddl(self, pin):
         return next(

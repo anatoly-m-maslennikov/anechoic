@@ -10,6 +10,7 @@ def deferredEndpoints : List (Component × String) :=
    (.componentLifecycle, "rename_component_directory"), (.specBindLifecycle, "edit_spec_bind"),
    (.apiBackend, "discover_tool_metadata"), (.engineRuntime, "request_data_rebuild"),
    (.engineRuntime, "activate_formal_basis"), (.engineRuntime, "reload_project_manifest"),
+   (.engineRuntime, "project_readiness"),
    (.processors, "publish_project_manifest"), (.processors, "materialize_current_hashes"),
    (.workbench, "query_rebuild"), (.workbench, "query_check"), (.workbench, "view_check"),
    (.workbench, "query_run_saved"), (.workbench, "query_schema"), (.workbench, "workbench_status"),
@@ -20,7 +21,10 @@ def deferredEndpoints : List (Component × String) :=
    (.workbench, "query_load"), (.workbench, "query_saved_list"), (.workbench, "view_save_existing"),
    (.workbench, "query_log_list"), (.workbench, "query_log_get")]
 
-def isAdmittedEndpoint (spec : Contract) : Bool := !deferredEndpoints.contains (spec.owner, spec.name)
+def isAdmittedEndpointKey (key : EndpointKey) : Bool :=
+  !deferredEndpoints.contains (key.owner, key.name)
+
+def isAdmittedEndpoint (spec : Contract) : Bool := isAdmittedEndpointKey ⟨spec.owner, spec.name⟩
 
 def admittedEndpoints : List Contract := (allEndpoints.filter isAdmittedEndpoint).map endpointContract
 
@@ -147,7 +151,7 @@ def validateOwnerReply (selected : SelectedTool) (reply : ReceivedOwnerReply) :
       | _ => some checked
     else some checked
 
-example : admittedEndpoints.length = 55 ∧ deferredEndpoints.length = 32 ∧
+example : admittedEndpoints.length = 54 ∧ deferredEndpoints.length = 33 ∧
     (components.flatMap (fun c => (admittedComponentInventory c).seeds)).length = 1 := by decide
 example : (admittedComponentInventory .workbench).groups.map (·.name) =
     ["queries", "workspaces"] := by decide

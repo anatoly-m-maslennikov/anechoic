@@ -25,15 +25,15 @@ def tool_catalog():
         },
         {
             "name": CHANGE_STATUS,
-            "description": "Move an exact Specification Draft to Ready under the selected Project Model.",
+            "description": "Change the Current or exact Specification revision's status under the shipped Canonical Model.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["atom_id", "version", "target_status"],
+                "required": ["atom_id", "target_status"],
                 "properties": {
                     "atom_id": {"type": "string"},
-                    "version": {"type": "integer", "minimum": 1},
-                    "target_status": {"const": "ready"},
+                    "version": {"type": ["integer", "null"], "minimum": 1},
+                    "target_status": {"type": "string"},
                 },
             },
         },

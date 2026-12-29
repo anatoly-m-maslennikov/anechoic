@@ -9,11 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 6
-  updated_at: '2026-12-25T23:40:27Z'
+  version: 8
+  updated_at: '2026-12-29T01:30:50Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5318@5
+  - AN-S-5318@7
 ---
 
 ## Summary
@@ -31,7 +31,7 @@ admitted exact Project Declaration path; such a file does not admit its
 parent directory or siblings. Route each observed path effect to its exact
 admitted Project/Runtime/instance binding. Do not route unadmitted or
 ambiguous effects, mix Projects in a batch, or give one Project's observation
-or settlement any bearing on another Project's Ready. The watcher passes
+or settlement any bearing on another Project's work. The watcher passes
 admitted changes with their exact Project binding to its loader inside C211.
 Only the watcher invokes `load_anechoic` (authored identity EP23); it is not
 an IPC route, public tool, or manual call. C211 reads via C210 and stages via
@@ -42,25 +42,26 @@ definition and exact EP23 binding sit at the owning package entry. Capture,
 file capture, staging SQL and internal types are private modules in that same
 package, not a second package with a separate entry or access declaration.
 
-Engine Runtime retains Project admission, startup coordination and Ready.
-ANECHOIC Loader owns `start_loaders` and `stop_loaders` and serves both on
-its existing Unix socket. Source Loaders groups child Components and owns
-neither endpoint. These calls register or remove one admitted Project;
-neither starts or stops the shared watcher or process.
+Engine Runtime retains admission and startup coordination. C211 owns EP38 and
+EP39 on its existing Unix socket, not their parent C203. They register or
+remove only the exact admitted Project; neither controls the shared watcher
+or process.
 
-Keep registration evidence distinct from staging and publication. Foreground
-success requires the confirmed combined staging and publication transaction
-on the issued writer and the exact admitted projection basis. Correlate it
-with the selected Project and Runtime instance, watcher, attempt, batch and
-generation. Continuous intake distinguishes observations from confirmed
-commits. A missing or uncorrelated reply is an explicit unsettled outcome.
-Preserve only confirmed effects; do not retry or infer success. Engine Runtime
-uses the confirmed foreground receipt as part of its Ready checks.
+Separate registration from foreground settlement. EP38 performs one capture
+and one load using the admitted shipped Canonical program. Success requires
+exact scope, watcher, attempt, batch, generation and projection coverage
+and the confirmed combined staging/publication commit on the issued writer.
+Keep the local atomic result and marker, but do not require a consumer to
+observe them through a separate startup read. Preserve only confirmed effects
+on refusal/incomplete/unknown outcome. Retain matched registration for EP39;
+no retry, inferred rollback, release exchange, or second EP38. After
+successful foreground, ordinary serialized watcher work proceeds on the same registration and Canonical
+program with ordered observations, without a startup barrier or continuation.
 
 First capture, file-event routing and `load_anechoic` remain owner-local.
 `stop_loaders` confirms removal only for the exact Project registration and
 removal invocation after loader work has settled. It does not attest shared
-watcher stop or process exit, or affect any other Project's Ready.
+watcher stop or process exit, or affect another Project's work.
 
 ## Formal Identity
 
@@ -87,6 +88,7 @@ import C200
 import Manifest
 import EndpointAdmission
 import AnechoicLoadSolution
+import C211
 
 open Anechoic.Programmatic Anechoic.Programmatic.Endpoint
 

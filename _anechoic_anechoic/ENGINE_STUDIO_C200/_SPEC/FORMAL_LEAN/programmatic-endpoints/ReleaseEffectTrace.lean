@@ -32,11 +32,11 @@ private def carrierJson (component : Component) (endpoint : String)
 A missing, stale, or ambiguous carrier has no export representation. -/
 private def carrierProvenanceJson (endpoint : Contract) : Option Json := do
   let mcp ← activeCarrierFor .mcp mcp_invoke_contract.input.endpoint
-  let backend ← activeCarrierFor .apiBackend ReleaseCandidate.releaseInvoke.input.endpoint
+  let backend ← activeCarrierFor .apiBackend CanonicalTool.invokeContract.input.endpoint
   let provider ← activeCarrierFor endpoint.owner endpoint.name
   pure <| Json.mkObj [
     ("mcp", carrierJson .mcp mcp_invoke_contract.input.endpoint mcp),
-    ("backend", carrierJson .apiBackend ReleaseCandidate.releaseInvoke.input.endpoint backend),
+    ("backend", carrierJson .apiBackend CanonicalTool.invokeContract.input.endpoint backend),
     ("provider", carrierJson endpoint.owner endpoint.name provider)]
 
 /-- The only accepted operation-to-variant projection.  Keeping it total over
@@ -95,7 +95,7 @@ private def caseJson (operation : String) (endpoint : Contract) : Option Json :=
       ("mcp_component", .str "C207"),
       ("mcp_method", .str mcp_invoke_contract.method),
       ("backend_component", .str "C206"),
-      ("backend_endpoint", .str ReleaseCandidate.releaseInvoke.input.endpoint),
+      ("backend_endpoint", .str CanonicalTool.invokeContract.input.endpoint),
       ("provider_component", .str (componentId endpoint.owner)),
       ("provider_endpoint", .str endpoint.name),
       ("public_tool", .str endpoint.name)]),
@@ -131,7 +131,7 @@ private def cases : Option (List Json) := requiredOperations.mapM (fun (operatio
   some ("authoring.derived_copy", "copy")
 #guard
   (activeCarrierFor .mcp mcp_invoke_contract.input.endpoint).isSome &&
-    (activeCarrierFor .apiBackend ReleaseCandidate.releaseInvoke.input.endpoint).isSome &&
+    (activeCarrierFor .apiBackend CanonicalTool.invokeContract.input.endpoint).isSome &&
     (activeCarrierFor .atomLifecycle atom_lifecycle_create_update_atom.name).isSome &&
     (activeCarrierFor .workbench queryRun.name).isSome
 

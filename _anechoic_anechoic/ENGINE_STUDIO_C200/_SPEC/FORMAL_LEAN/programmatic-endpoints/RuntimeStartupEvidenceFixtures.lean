@@ -26,6 +26,8 @@ def request : RuntimeStart.Request :=
 def readyState : RuntimeState :=
   { stage := .anechoicRunning, config := some startupInput, startupModel := some shipped.bootstrapModel
     bootstrapManifest := some startupInput.manifest
+    anechoicPin := some "stage-generation", foregroundPin := some "stage-generation"
+    watcher := some ⟨runtimeScope, "watcher", startupInput.anechoicRoots, startupInput.implementationRoots⟩
     databaseOpening := some ⟨startupInput.openingCall,
       ⟨"connection", startupInput.database, runtimeScope.project, runtimeScope.runtime, runtimeScope.instanceId,
         .engineRuntime, .ro⟩⟩ }
@@ -43,26 +45,28 @@ def issuedLoader : SourceLoaderWire.StartExpectation :=
 def loaderBinding : Binding :=
   ⟨"launch", ⟨issuedLoader.project, issuedLoader.attempt_id⟩, selected⟩
 
-def ownerActivation (change : Bool) (programOverride : Option ProjectionIdentity := none)
-    (emptyConfig : Bool := false) : AdoptionObservation := Id.run do
+def heldBarrier : Option (Barrier String String) := do
   let initial : CheckedProgram String := ⟨loaderBinding, issuedLoader.projection, "canonical-program"⟩
-  let some barrier := (arm loaderBinding issuedLoader initial : Option (Barrier String String)) | return .pending
+  let barrier ← arm loaderBinding issuedLoader initial
+  return retain barrier loaderBinding.registration "queued-edit"
+
+def ownerBarrier (barrier : Barrier String String) (prepared : PreparedBasis) (decision : AdoptionRequest)
+    (change : Bool) (programOverride : Option ProjectionIdentity := none)
+    (emptyConfig : Bool := false) : Option (Barrier String String) := do
   let marker : ObservedForeground := ⟨selected, "attempt/stage"⟩
-  let (activation, inputs) : Activation × Inputs String := if change then
+  let inputs : Inputs String := if change then
     let job := "model-projection"
     let publication := "model-projection/atoms"
     let projection : ProjectionIdentity := ⟨changed.model, changed.artifact⟩
-    let writer : Connection .rw := ⟨⟨dbPath⟩, selected.scope.server, "C217-writer"⟩
-    let issue : RefreshIssue := ⟨job, ⟨writer, publication, ⟨"SELECT true", []⟩, []⟩⟩
-    let commit : RefreshCommit := ⟨⟨job, publication, selected, changed⟩, ⟨writer, publication, "native-commit"⟩⟩
+    let issue : RefreshIssue := ⟨job, ⟨dbPath⟩, selected.scope.server, selected.scope.storage, "C217-writer", publication⟩
+    let commit : RefreshCommit := ⟨⟨job, publication, selected, changed⟩, ⟨"C217-writer", publication, "native-commit"⟩⟩
     let checked : CheckedProgram String := ⟨loaderBinding, programOverride.getD projection, "effective-program"⟩
-    (.changed job publication projection,
-      ⟨some marker, ⟨selected, .checkedModel changed.model changed.artifact⟩, some issue, some commit, some checked⟩)
+    ⟨some marker, ⟨selected, .checkedModel changed.model changed.artifact⟩,
+      some issue, some commit, some checked, some prepared⟩
   else
     let model := if emptyConfig then .noApplicableConfig else .checkedModel selected.model selected.artifact
-    (.initial, ⟨some marker, ⟨selected, model⟩, none, none, none⟩)
-  let some activated := settle barrier ⟨loaderBinding, activation⟩ .observing inputs | return .pending
-  return observation activated
+    ⟨some marker, ⟨selected, model⟩, none, none, none, some prepared⟩
+  settle barrier decision .observing inputs
 
 def openingFor (owner : Component) (id : String) : OwnerReadOpening :=
   let scope : Scope := ⟨runtimeScope.project, runtimeScope.runtime, runtimeScope.instanceId⟩

@@ -9,13 +9,11 @@ context:
   viewpoint: SWE
 state:
   status: active
-  version: 6
-  updated_at: '2026-12-28T16:31:25Z'
+  version: 7
+  updated_at: '2026-12-28T23:41:32Z'
 relations:
   IS_REPLACEMENT_FOR:
-  - AN-S-5364@5
-  - AN-S-5364@4
-  - AN-S-5364@3
+  - AN-S-5364@6
 ---
 
 ## Summary
@@ -203,15 +201,20 @@ independent writer commits or use a readable `done` row as settlement evidence.
   `DraftC217RetainedPublication.lean` feeds that full roster into the existing
   C217 validation and INT/MRT writes. Rebuild the data even if the definition
   is unchanged; replace the table and dependent hash view only when their
-  checked definitions require it. The proposed fresh C217 catalog adds one
-  `atom_processor.ops_startup_reprojection` row for the changed branch, with
+  checked definitions require it. The C217-owned startup task uses the original retained generation and
+  its independently issued Project database authority. Its fixed catalog
+  provides `atom_processor.ops_startup_reprojection`; the task writes one
+  completion row only for the changed branch, with
   the original C211 attempt key, issued C217 job, effective Model and checked
   artifact. `DraftC217StartupRefreshCompletion.lean` puts that row at the end
   of the same transaction, after exact coverage and INT/MRT publication.
   The Canonical marker is unchanged; neither ordinary intake nor an unchanged
   startup Model writes a reprojection row. C201 reads by the issued C217 job
   and checks against the original startup. Do not add a second write after
-  commit. The catalog entry and joined owner handoffs still need qualification.
+  commit. The task exits after the known or unknown outcome, never runs
+  twice, and supplies no program-adoption proof. Before Ready, C211 activates
+  the effective program on the same registration, without rescanning. An
+  unchanged startup keeps the original program and writes no refresh row.
 - **Incremental start:** verify the retained catalog and Model basis and bind
   the same checked projection SQL. Do not recreate the table or view. Reconcile a
   newly admitted foreground scan against retained staging, including changes
@@ -257,22 +260,15 @@ issued C217 writer. This changes no endpoint caller or owner. A known refusal
 is not a publication. Unknown settlement is not retried even if the published
 table can be read back.
 
-The Draft Formal Solution below binds the exact RO observation and the
-independently observed EP38 receipt before scoped validation and guarded
-publication. Its formal native RO decoder, compiled C213 validation and SQL
-lowering ports still require live implementation evidence. This Draft does
-not replace the Active entry or supply a later-stage verification gate.
-The isolated Draft Lean review uses these SHA-256 source pins:
-
-- `DraftAtomProjectionScoped.lean`: `16f8b909543de0799283f6e84b63c601aed55dc11ac6b1b4ba509abf1ad59138`
-- `DraftC217StageSelection.lean`: `1f6b27b3525689d841b23cf9bb1f0e4935b1f3b41b32ecd9732f9ac979a061d7`
-- `DraftC217Publication.lean`: `f17f74231983767aff0c1a77a6879daeadcb6f7d47f4eb72603e8f4f6837daae`
-- `DraftC217PublicationChecks.lean`: `40a6f4d7140cf5da48d7d12e5897eb08f3369706fc4ab239f6193609f75f74b3`
+The Formal Solution below binds the exact RO observation and
+independently observed EP38 receipt for the comparison path. C217
+exports that checked signature through its Component module. This
+entry is not the startup task, a fallback, or a public tool.
 
 ## Formal Identity
 
 ```lean
-import DraftC217Publication
+import C217
 
 open Anechoic.Programmatic Anechoic.Programmatic.Endpoint
 open Anechoic.Foreground Anechoic.AtomPublication.SeparateProcess

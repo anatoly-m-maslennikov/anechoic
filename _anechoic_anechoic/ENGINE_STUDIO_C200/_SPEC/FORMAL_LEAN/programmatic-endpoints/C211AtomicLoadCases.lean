@@ -131,8 +131,8 @@ private def render : Except String Json := do
   let items ← selected.mapM atomicCase
   let some source := activeCarrierFor endpoint_identity.owner endpoint_identity.name
     | throw "Missing emitted Active EP23 authority"
-  unless source.atom_id == "AN-S-5352" && source.revision == "5" do
-    throw "Expected emitted Active AN-S-5352@5"
+  unless source.atom_id == "AN-S-5352" && source.revision == "6" do
+    throw "Expected emitted Active AN-S-5352@6"
   let authority := Json.mkObj [("component", .str "C211"), ("endpoint", .str endpoint_identity.name),
     ("endpoint_id", .str endpoint_id), ("path", .str source.path), ("atom_id", .str source.atom_id),
     ("revision", .str source.revision), ("sha256", .str source.sha256)]

@@ -13,7 +13,7 @@ import httpx
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
-from .project_readiness_http import readiness_bridge
+from .project_tool_http import tool_bridge
 
 
 @dataclass(
@@ -95,26 +95,13 @@ def start_services(
     tools=None,
 ):
     """Launch one Backend and then one MCP. Do not retry a refused child."""
-    if owner.readiness is None:
-        raise ValueError(
-            "Service startup requires a confirmed Project publication"
-        )
+    if not tools or not any(
+        project is owner for project, _ in project_bindings
+    ):
+        raise ValueError("Services require the admitted Project tool bindings")
     with ExitStack() as owned:
-        routing = {
-            "ANECHOIC_READINESS_PORT": "",
-            "ANECHOIC_LIFECYCLE_TOOLS": "1" if tools else "0",
-        }
-        if tools and not project_bindings:
-            raise ValueError("Tools require explicit Project bindings")
-        if project_bindings:
-            if not any(project is owner for project, _ in project_bindings):
-                raise ValueError(
-                    "Primary owner is not in the shared Project bindings"
-                )
-            port = owned.enter_context(
-                readiness_bridge(project_bindings, tools=tools)
-            )
-            routing["ANECHOIC_READINESS_PORT"] = str(port)
+        port = owned.enter_context(tool_bridge(project_bindings, tools=tools))
+        routing = {"ANECHOIC_TOOL_PORT": str(port)}
         backend = _launch(owned, "backend", "127.0.0.1", 0, log_level, routing)
         _await_health("Backend", backend)
         mcp = _launch(

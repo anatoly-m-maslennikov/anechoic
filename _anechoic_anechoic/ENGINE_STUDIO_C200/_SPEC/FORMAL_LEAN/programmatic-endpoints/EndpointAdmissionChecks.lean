@@ -6,7 +6,17 @@ namespace Anechoic.Programmatic.Endpoint
 #guard
   let tagged := fun owner name flow => activeEndpointSources.any fun source =>
     source.entry.key == ⟨owner, name⟩ && source.entry.flow == some flow
-  tagged .engineRuntime "project_readiness" .service &&
+  authoredActiveEndpointSources.any (fun source => source.entry.key == ⟨.engineRuntime, "project_readiness"⟩) &&
+    !tagged .engineRuntime "project_readiness" .service &&
+    (activeCarrierFor .engineRuntime "project_readiness").isNone &&
+    !isAdmittedEndpoint project_readiness &&
+    activeEndpoints.any (fun endpoint => endpoint.owner == .engineRuntime &&
+      endpoint.name == "start_project" && endpoint.output == .nullValue) &&
+    !((activeComponentInventory .engineRuntime).direct.any (fun entry => entry.identity.name == "project_readiness")) &&
+    tagged .engineRuntime "start_project" .runtime_start_stop &&
+    tagged .engineRuntime "stop_project" .runtime_start_stop &&
+    tagged .anechoicLoader "start_loaders" .runtime_start_stop &&
+    tagged .anechoicLoader "stop_loaders" .runtime_start_stop &&
     tagged .dbAdapter "provision_database" .runtime_start_stop &&
     tagged .dbServer "create_database" .runtime_start_stop &&
     tagged .dbServer "open_database" .service && tagged .dbServer "execute_query" .service

@@ -13,6 +13,8 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     Connection,
 )
 
+_STARTUP_REPROJECTION = "atom_processor.ops_startup_reprojection"
+
 OWNED_TABLES = {
     "C211": frozenset(
         (
@@ -26,6 +28,7 @@ OWNED_TABLES = {
             "atom_processor.int_parsed_atoms",
             "atom_processor.int_parsed_atom_relations",
             "atom_processor.ops_parse_atom_issues",
+            _STARTUP_REPROJECTION,
         )
     ),
     "C213": frozenset(("canon.mrt_model", "canon.mrt_resolved_templates")),
@@ -60,6 +63,7 @@ CANON_VIEWS = {
     "C215": frozenset({"canon.v_checked_endpoint_spec"}),
 }
 CREATE = re.compile(r"^CREATE TABLE IF NOT EXISTS ([a-z_]+\.[a-z_]+)\s*\(")
+_CREATE_PLAIN_TABLE = re.compile(r"^CREATE TABLE ([a-z_]+\.[a-z_]+)\s*\(")
 CREATE_VIEW = re.compile(
     r"^CREATE VIEW IF NOT EXISTS ([a-z_]+\.[a-z_]+)\s+AS\b"
 )
@@ -91,6 +95,18 @@ class Declaration:
     reflection: str
 
 
+def _targets_declared_object(row: Declaration, *, view: bool = False) -> bool:
+    """Recognize the exact fixed owner object, including C217 fresh-only DDL."""
+    if not view and row.name == _STARTUP_REPROJECTION:
+        if (row.owner, row.atom_revision) != ("C217", "AN-S-5931@1"):
+            return False
+        create = _CREATE_PLAIN_TABLE
+    else:
+        create = CREATE_VIEW if view else CREATE
+    target = create.match(row.sql)
+    return target is not None and target[1] == row.name
+
+
 @dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
 class OwnerCatalog:
     owner: str
@@ -116,20 +132,18 @@ class OwnerCatalog:
             json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()
 
-    def _verify_rows(self, rows, required, create):
+    def _verify_rows(self, rows, required, *, view=False):
         names = {row.name for row in rows}
         if names != required or len(names) != len(rows):
             raise ValueError(
                 "Missing, duplicate, or foreign owner catalog objects"
             )
         for row in rows:
-            target = create.match(row.sql)
             if (
                 row.owner != self.owner
                 or not row.atom_revision
                 or not row.reflection
-                or target is None
-                or target[1] != row.name
+                or not _targets_declared_object(row, view=view)
             ):
                 raise ValueError(
                     "DDL declaration does not match the owner and object"
@@ -141,7 +155,7 @@ class OwnerCatalog:
         required = (CANON_TABLES if self.regular_canon else OWNED_TABLES).get(
             self.owner
         )
-        self._verify_rows(self.declarations, required, CREATE)
+        self._verify_rows(self.declarations, required)
         if self.include_views and (
             not self.regular_canon or self.owner not in CANON_VIEWS
         ):
@@ -151,7 +165,7 @@ class OwnerCatalog:
         self._verify_rows(
             self.view_declarations,
             CANON_VIEWS[self.owner] if self.include_views else frozenset(),
-            CREATE_VIEW,
+            view=True,
         )
 
     def statements(self):

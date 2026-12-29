@@ -4,16 +4,16 @@ import re
 
 from markdown_it import MarkdownIt
 
-
 _MARKDOWN = MarkdownIt("commonmark")
 
 
 def summary_heading_end(content):
     tokens = _MARKDOWN.parse(content)
     headings = [
-        token.map[1]
+        span[1]
         for index, token in enumerate(tokens)
         if token.type == "heading_open"
+        and (span := token.map) is not None
         and token.level == 0
         and token.tag in {"h1", "h2"}
         and tokens[index + 1].content == "Summary"

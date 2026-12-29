@@ -9,13 +9,13 @@ context:
   viewpoint: DevOps
 state:
   status: active
-  version: 15
-  updated_at: '2026-12-25T15:31:44Z'
+  version: 16
+  updated_at: '2026-12-29T01:19:12Z'
 relations:
   ANSWERS:
   - AN-S-3290
   IS_REPLACEMENT_FOR:
-  - AN-S-3292@14
+  - AN-S-3292@15
 ---
 
 ## Summary
@@ -25,14 +25,16 @@ Gate and manually install the tested Studio Stage 1 candidate
 ## Guarantee
 
 Use Studio only. Freeze the source and verify the candidate under
-`AN-S-4737@4`. Keep production running during the packaged smoke and live
+`AN-S-4737@6`. Keep production running during the packaged smoke and live
 canary. Do not install when a gate failed, evidence is incomplete, or
 canary cleanup is unverified.
 
 Install the verified candidate manually by its immutable image ID. A
 separate Stage 1 cutover command is not required. Verify that the running
-image is the tested image and that the selected Project is Ready on the
-production port. Preserve existing Project artifacts and configuration.
+image is the tested image, the production port exposes exactly the three
+Stage 1 tools, and an inline read-only query uses the selected Project
+database. There is no separate Project Ready state in this release.
+Preserve existing Project artifacts and configuration.
 
 ## Claim
 
@@ -41,6 +43,6 @@ production port. Preserve existing Project artifacts and configuration.
 Bind the frozen revision and exact image ID to the passing Static, current
 Active-Spec case provenance, host tool and effect, remaining local
 functional, packaged smoke, and live canary receipts. Bind the same image ID to the manual installation and production
-readiness evidence. A mutable tag or a healthy endpoint alone is insufficient.
+tool and query verification. A mutable tag or a healthy endpoint alone is insufficient.
 Report the failed step and observed effects explicitly. Do not retry, roll
 back, or launch the retired runtime as a fallback.
