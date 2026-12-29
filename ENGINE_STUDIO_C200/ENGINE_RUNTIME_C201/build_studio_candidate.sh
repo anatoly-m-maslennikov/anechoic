@@ -390,7 +390,7 @@ rc=0
 docker --context orbstack build --platform linux/arm64 --progress=plain --target packaged \
     --build-context "studio_canon=$context" --build-arg "STUDIO_MODEL_SHA256=$static_model_digest" \
     --build-arg "STUDIO_CANON_INVENTORY_SHA256=$linux_canon_inventory" \
-    --iidfile "$evidence/build.iid" -t "$3" \
+    --iidfile "$evidence/docker-build.iid" -t "$3" \
     -f "$runtime/ENGINE_RUNTIME_C201/docker/Dockerfile" . \
     > "$evidence/build.log" 2>&1 || rc=$?
 printf '%s\n' "$rc" > "$evidence/build.exit"
@@ -444,12 +444,22 @@ then
     exit 2
 fi
 verify_source_tree
-built=$(head -1 "$evidence/build.iid")
-printf '%s\n' "$built" | grep -Eq '^sha256:[0-9a-f]{64}$'
+built=$("$engine_python" -B - "$evidence/docker-build.iid" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+raw = Path(sys.argv[1]).read_bytes()
+if re.fullmatch(rb"sha256:[0-9a-f]{64}\n?", raw) is None:
+    sys.exit("Docker did not write exactly one full immutable image ID")
+print(raw.removesuffix(b"\n").decode("ascii"))
+PY
+)
 image_info=$(docker --context orbstack image inspect "$built" \
     --format '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.anechoic.runtime.stack"}}')
 if [ "$image_info" != "$built linux/arm64 studio" ]; then
     printf '%s\n' 'Built image identity, platform, or Studio label did not match the candidate' >&2
     exit 2
 fi
+printf '%s\n' "$built" > "$evidence/build.iid"
 printf '%s\n' "$built" > "$evidence/image.id"
