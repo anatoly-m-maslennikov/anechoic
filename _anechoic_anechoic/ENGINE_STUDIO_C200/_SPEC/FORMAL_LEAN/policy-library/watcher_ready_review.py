@@ -31,9 +31,10 @@ LOCAL = {
     "C211RawWatcherContract": "111f29f482c0fa83f44ca192d8a8715c6755b6b3d0dc5aea997ef2e15e930c21",
     "C211ProjectionHandoff": "281c5d81ba8f83e278f9417dca8b6f15afd343a74e855e651a9bc9f0400a0e92",
     "C211PathCheckpoint": "ca0eb74e53ced8fc3dfd63eaa688713907587f95159d323a0f46e040bcc8aa32",
-    "OwnedSchemaAdmission": "0fc2bd4120cd5e1014b327acbd122c8f220626db8ef0f59e61e1387eabae9a5e",
-    "OwnedSchemaAdmissionChecks": "84b230f8df7f32df3feb238227ee2b097a1d8eb82d4a881db836f1a53d1dcf0f",
-    "ProjectDataCatalog": "d271a134bb559b71b0bd3539f8ea527adc5557292720a04bebea4bafb507dddc",
+    "ProjectDataCatalog": "d62734e12f781825f0acb81dc9c46c3471ef74ab68135d8c05f3b8978d6a05c7",
+    "OwnedSchemaAdmission": "79599d632dd76d0a2807e1d66d8f30009d6f952ded70883bd6fcd57ea3f7211c",
+    "OwnedSchemaAdmissionChecks": "586a0c7fc209b74c3b7bedd0fddeee2a3b037b9748296102c0bda8d14b4a12e0",
+    "C211RawCatalogChecks": "6ca514e3faeed40d44730a284a418431253bc79752dcf24b05a439de8b83a738",
 }
 COMPONENTS = {"AN-S-5308@15", "AN-S-5318@9", "AN-S-5324@7"}
 ENDPOINTS = {

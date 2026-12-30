@@ -6,7 +6,8 @@ import CanonOwnedTables
     the caller-controlled declaration payload; this module does not issue SQL. -/
 namespace Anechoic.SchemaInstallation.Owned
 
-open Anechoic.Programmatic.Endpoint (DataObject SchemaOwner stageOneStartupCatalog projectionCommitObject)
+open Anechoic.Programmatic.Endpoint (DataObject SchemaOwner stageOneStartupCatalog startupReprojectionObject
+  watcherCheckpointObject projectionCommitObject)
 open Anechoic.Programmatic.Endpoint.CanonOwnedTables (builders)
 
 /-- Exact component IDs; no shared Schema Setup owner or aliases. -/
@@ -19,8 +20,8 @@ def ownerForComponent : String → Option SchemaOwner
 /-- Stage 1 is derived from the existing startup catalog, then narrowed to
     each component's fixed tables. Canon's other shared records are excluded. -/
 def fixedNames : String → List String
-  | "C211" => ["stg_atoms", "stg_ops_ingestion_issues_atoms", "stg_ops_load_attempts", "stg_watch_checkpoint"]
-  | "C217" => ["int_parsed_atoms", "int_parsed_atom_relations", "ops_parse_atom_issues", projectionCommitObject.name]
+  | "C211" => ["stg_atoms", "stg_ops_ingestion_issues_atoms", "stg_ops_load_attempts"]
+  | "C217" => ["int_parsed_atoms", "int_parsed_atom_relations", "ops_parse_atom_issues", startupReprojectionObject.name]
   | "C213" => ["mrt_model", "mrt_resolved_templates"]
   | _ => []
 
@@ -87,7 +88,7 @@ def admitsRegularCanon (trustedCaller : TrustedCaller) (request : Request) : Boo
 
 /-- Selected by the trusted image, not by declarations submitted in the request. -/
 inductive CatalogMode where
-  | startup | regularTables | regularTablesAndViews
+  | startup | rawStartup | regularTables | regularTablesAndViews
 
 /-- Active owner View DDL (AN-S-5918@1–5923@1), in native qualified-name order. -/
 def regularViews : String → List DataObject
@@ -99,9 +100,16 @@ def regularViews : String → List DataObject
   | "C215" => [⟨.canon, "v_checked_endpoint_spec", true⟩]
   | _ => []
 
+def rawRequiredObjects (owner : String) : List DataObject :=
+  match owner with
+  | "C211" => requiredObjects owner ++ [watcherCheckpointObject]
+  | "C217" => (requiredObjects owner).filter (· != startupReprojectionObject) ++ [projectionCommitObject]
+  | _ => requiredObjects owner
+
 def objectsFor (mode : CatalogMode) (owner : String) : List DataObject :=
   match mode with
   | .startup => requiredObjects owner
+  | .rawStartup => rawRequiredObjects owner
   | .regularTables => requiredRegularCanonObjects owner
   | .regularTablesAndViews =>
     let views := regularViews owner
