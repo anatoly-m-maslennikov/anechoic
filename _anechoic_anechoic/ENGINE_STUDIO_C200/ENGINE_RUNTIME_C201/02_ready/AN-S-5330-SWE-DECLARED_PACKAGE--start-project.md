@@ -69,10 +69,14 @@ def access : FormalSpec.Api.Access := Anechoic.Programmatic.RuntimeEndpoint.acce
 ## Formal Contract
 
 ```lean
-open Anechoic.Programmatic.C211ProjectionHandoff
-
 def start_project (binding : Api.IpcBinding) : RuntimeEndpoint.Contract access :=
   Anechoic.Programmatic.CanonicalStart.contract binding
+```
+
+## Formal Solution
+
+```lean
+open Anechoic.Programmatic.C211ProjectionHandoff
 
 structure ForegroundEvidence where
   retained : Option StageReceipt
@@ -88,12 +92,6 @@ def matchesStartup (basis : DeclarationBasis) (issued : StageRequest) (foregroun
   publishIssued.basis == basis &&
     mayMarkReady issued foreground.retained foreground.native foreground.reported
       publishIssued publication.retained publication.native
-```
-
-## Formal Solution
-
-```lean
-open Anechoic.Programmatic.C211ProjectionHandoff
 
 @[endpoint]
 def start_project

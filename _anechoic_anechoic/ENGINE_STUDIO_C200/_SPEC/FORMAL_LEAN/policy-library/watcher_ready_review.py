@@ -1,0 +1,252 @@
+"""Focused AN-T-4538 Ready qualification; never an Active overlay or release gate."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from studio_atoms import STUDIO, frontmatter, revision, status
+
+PINS = {
+    "AN-S-5308@15": "0ee88229aa1c9df7ae61742745e245115cfb2c0cf9d9bd6068c894b78542c029",
+    "AN-S-5318@9": "6a69ea2bccf9d873e629e5d0b014f9d07b1609cd591f128f6221f8121ba5a97e",
+    "AN-S-5324@7": "b40d1ac6aa7639ef250c1888344c1dd0cd8e0fed02f5e0be056fdcc9247197bb",
+    "AN-S-5330@7": "dfeac179c76467aab00ba4f533b7372ed9202ef480971948540e82dd2b26e103",
+    "AN-S-5352@7": "62eccf0b2bd9e3a955f6b435395226767f80062d118e0ea1fbf3d5f80c4e4081",
+    "AN-S-5853@2": "234440fb9fd5e4be755c1b53d85a4b866e83b85a05e476bcbc18b25c9edd182e",
+    "AN-S-5865@2": "4d3ec7f98c032ff936ecd3d371ac841eedda661367c469a1c044e6e7761060f9",
+    "AN-S-5929@4": "bc6c8720010b398728146bf6b0fefcf740f398412aa667c99b2005dca170dd15",
+    "AN-S-5931@2": "bf7d216ef895956f27e17b1f478402905045b66162b44166e1cd4f61598f4db6",
+    "AN-S-5935@1": "475e7add5e16f93b258b5c887f250db76d33e1e23831166a8418a0feb9e559f8",
+    "AN-S-5936@1": "64b784a7991d67ea5effd5a1d9407f20111b97b7cef4c7a3f6b3ed12a6e6fbe8",
+    "AN-S-5938@1": "99dd3868f7d0e45c29bda0688a1d829e47043f0489aacff409d6c87892bb0133",
+}
+LOCAL = {
+    "C211RawCarrierContract": "036c3a252ee558b5874c9eeaae855d29c555696baa69c3a89dc3eedbe18802f3",
+    "C211RawWatcherContract": "111f29f482c0fa83f44ca192d8a8715c6755b6b3d0dc5aea997ef2e15e930c21",
+    "C211ProjectionHandoff": "281c5d81ba8f83e278f9417dca8b6f15afd343a74e855e651a9bc9f0400a0e92",
+    "C211PathCheckpoint": "ca0eb74e53ced8fc3dfd63eaa688713907587f95159d323a0f46e040bcc8aa32",
+    "OwnedSchemaAdmission": "0fc2bd4120cd5e1014b327acbd122c8f220626db8ef0f59e61e1387eabae9a5e",
+    "OwnedSchemaAdmissionChecks": "84b230f8df7f32df3feb238227ee2b097a1d8eb82d4a881db836f1a53d1dcf0f",
+    "ProjectDataCatalog": "d271a134bb559b71b0bd3539f8ea527adc5557292720a04bebea4bafb507dddc",
+}
+COMPONENTS = {"AN-S-5308@15", "AN-S-5318@9", "AN-S-5324@7"}
+ENDPOINTS = {
+    "AN-S-5330@7": "start_project",
+    "AN-S-5352@7": "load_anechoic",
+    "AN-S-5929@4": "start_loaders",
+}
+IMPORT = re.compile(r"^import ([a-zA-Z0-9_.]+)[ \t]*\n", re.M)
+BLOCK = re.compile(r"^```lean\n(.+?)\n```[ \t]*$", re.M | re.S)
+FORMAL = STUDIO / "_SPEC/FORMAL_LEAN"
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def selected(root=STUDIO):
+    result = {}
+    for ref, expected in PINS.items():
+        atom_id = ref.split("@")[0]
+        candidates = sorted(root.rglob(f"02_ready/{atom_id}-*.md"))
+        if len(candidates) != 1:
+            raise ValueError(f"{ref}: expected one Ready candidate")
+        path = candidates[0]
+        if (
+            path.is_symlink()
+            or status(path) != "ready"
+            or revision(path, frontmatter(path)) != ref
+            or digest(path) != expected
+        ):
+            raise ValueError(
+                f"{ref}: Ready carrier no longer matches the reviewed bytes"
+            )
+        result[ref] = path
+    return result
+
+
+def _lean_blocks(path):
+    blocks = BLOCK.findall(path.read_text())
+    if not blocks:
+        raise ValueError(f"No Lean blocks in {path}")
+    return tuple(block + "\n" for block in blocks)
+
+
+class Review:
+    def __init__(self, host, work, paths):
+        self.work = work
+        self.lean = host / "lean/bin/lean"
+        self.packages = tuple(
+            host / name
+            for name in ("formal-package", "rule-package", "model-package")
+        )
+        self.reported = {
+            name: sha
+            for sha, name in (
+                line.split("  ", 1)
+                for line in (host / "SHA256SUMS").read_text().splitlines()
+            )
+        }
+        self.env = {
+            **os.environ,
+            "LEAN_PATH": os.pathsep.join(map(str, (work, *self.packages))),
+        }
+        self.sources = tuple(
+            FORMAL / name
+            for name in (
+                "policy-library",
+                "programmatic-spec",
+                "programmatic-endpoints",
+            )
+        )
+        self.built = set()
+        self.building = set()
+        self.host = host
+        self.synthetic = {
+            "BehaviorTraits.isolate_path_failures_within_a_batch": _lean_blocks(
+                paths["AN-S-5936@1"]
+            )[0],
+        }
+
+    def _check_packaged(self, path):
+        if self.reported.get(path.relative_to(self.host).as_posix()) != digest(
+            path
+        ):
+            raise ValueError(f"Unpinned dependency: {path}")
+
+    def build(self, name):
+        if name in self.built or name.split(".")[0] in ("Lean", "Std", "Init"):
+            return
+        module = Path(*name.split("."))
+        target = self.work / module.with_suffix(".olean")
+        candidates = [
+            base / module.with_suffix(".lean")
+            for base in self.sources
+            if (base / module.with_suffix(".lean")).is_file()
+        ]
+        if not candidates and name not in LOCAL and name not in self.synthetic:
+            for package in self.packages:
+                packaged = package / module.with_suffix(".olean")
+                if packaged.is_file():
+                    self._check_packaged(packaged)
+                    self.built.add(name)
+                    return
+        if name in self.synthetic:
+            source = self.work / module.with_suffix(".lean")
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(self.synthetic[name])
+        else:
+            if len(candidates) != 1:
+                raise ValueError(
+                    f"Cannot resolve exact review dependency {name}"
+                )
+            source = candidates[0]
+            if name in LOCAL and digest(source) != LOCAL[name]:
+                raise ValueError(f"Reviewed Lean dependency changed: {name}")
+        if name in self.building:
+            raise ValueError(f"Cyclic review dependency: {name}")
+        self.building.add(name)
+        for dependency in IMPORT.findall(source.read_text()):
+            self.build(dependency)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self.run(source, "-o", target)
+        self.building.remove(name)
+        self.built.add(name)
+
+    def run(self, source, *options):
+        subprocess.run(
+            [self.lean, "-DwarningAsError=true", *options, source],
+            cwd=source.parent,
+            env=self.env,
+            check=True,
+        )
+
+    def elaborate(self, ref, path):
+        blocks = _lean_blocks(path)
+        imports = tuple(
+            dict.fromkeys(
+                name for block in blocks for name in IMPORT.findall(block)
+            )
+        )
+        if any("@[endpoint]" in block for block in blocks):
+            imports = ("SolutionEntry", *imports)
+        for name in imports:
+            self.build(name)
+        contents = "".join(f"import {name}\n" for name in imports) + "\n"
+        parts = [IMPORT.sub("", block) for block in blocks]
+        checks = []
+        if ref in ENDPOINTS:
+            identity, access, contract, solution = parts
+            checks = [
+                f"run_cmd FormalSpec.check_section_definitions {json.dumps('Formal ' + kind)} "
+                f"{json.dumps(code, ensure_ascii=False)} [{json.dumps(name)}]\n"
+                for kind, code, name in (
+                    ("Access", access, "access"),
+                    ("Contract", contract, ENDPOINTS[ref]),
+                )
+            ]
+            parts = [
+                identity,
+                "namespace Contract\n",
+                access,
+                contract,
+                "end Contract\n",
+                "namespace ReviewedSolution\nopen Contract\n",
+                solution,
+                "end ReviewedSolution\n",
+            ]
+        out = self.work / (ref.replace("-", "_").replace("@", "_") + ".lean")
+        out.write_text(contents + "\n".join(parts))
+        self.run(out)
+        print(f"PASS exact Ready Lean elaboration {ref}", flush=True)
+        if checks:
+            shape = out.with_name(out.stem + "_shape.lean")
+            shape.write_text(contents + "\n".join(checks))
+            self.run(shape)
+            print(f"PASS exact Ready declaration shape {ref}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("verified_host_package", type=Path)
+    args = parser.parse_args()
+    paths = selected()
+    failures = []
+    with TemporaryDirectory(prefix="watcher-ready-") as location:
+        runner = Review(
+            args.verified_host_package.resolve(strict=True),
+            Path(location),
+            paths,
+        )
+        runner._check_packaged(runner.lean)
+        for name in LOCAL:
+            runner.build(name)
+        for ref, path in paths.items():
+            if ref not in COMPONENTS:
+                print(f"Checking exact Ready Lean {ref}", flush=True)
+                try:
+                    runner.elaborate(ref, path)
+                except (subprocess.CalledProcessError, ValueError) as error:
+                    failures.append(ref)
+                    print(
+                        f"FAIL focused Ready qualification {ref}: {error}",
+                        flush=True,
+                    )
+    if selected() != paths:
+        raise ValueError("Ready sources changed during qualification")
+    print(
+        "Component blocks require the registered C200 environment; this check does not certify it."
+    )
+    if failures:
+        raise SystemExit(
+            "Unqualified focused Ready revisions: " + ", ".join(failures)
+        )
+
+
+if __name__ == "__main__":
+    main()

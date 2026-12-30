@@ -40,6 +40,27 @@ A Policy or Behavior Trait has one prose Claim and one supporting section.
 Formal Claim contains exactly one Lean block. Details contains prose. The
 Studio Draft importer checks the layout before it generates rule modules.
 
+## AN-T-4538 watcher qualification
+
+From the isolated worktree, run:
+
+```sh
+python3 -B _anechoic_anechoic/ENGINE_STUDIO_C200/_SPEC/FORMAL_LEAN/policy-library/watcher_ready_review.py VERIFIED_HOST_PACKAGE
+```
+
+This focused test pins all 12 coordinated Ready carriers and the local
+checkpoint, handoff, and schema-admission modules. It elaborates the EP11,
+EP23, and EP38 packages and checks their Access/Contract section shapes with
+`FormalSpec.check_section_definitions`. It also elaborates the four table
+identities and the two path-failure rules. Native C201/C211/C217 suites check
+the SQL and installed behavior separately. The three component declarations
+are pinned but still need the registered C200 environment for full review.
+
+This test does not change registration, the existing Ready delivery review,
+or any release gate. The delivery review still requests the archived
+`AN-S-5313@7` predecessor; the Active policy review also names a missing
+C207 carrier path. Neither failure is a passing result for the full review.
+
 ## Bound regression evidence pilot
 
 `verify.py --mutations` also runs `verify_bound_regression.py LEAN REPORT_DIR`.

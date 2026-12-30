@@ -357,29 +357,10 @@ def test_native_raw_publication_uses_durable_cursor_across_owners(image):
             later.advance()
 
 
-@pytest.mark.skipif(
-    not os.environ.get("C211_TEST_C202"), reason="requires native C202"
-)
-def test_packaged_raw_project_cold_then_retained_start(image, capfd):
-    from dataclasses import replace
-    from tempfile import TemporaryDirectory
-    from time import monotonic, sleep
-    from uuid import uuid4
-
-    from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._atomic_resident import (
-        RawResidentProject,
-        atomic_resident_projects,
-    )
+@pytest.fixture
+def raw_startup(image):
     from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.packaged_admission import (
         InstalledStartup,
-        PackagedProject,
-        _ResidentRetainedProject,
-    )
-    from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.project_discovery import (
-        ProjectSelection,
-    )
-    from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210._checkpoint_evidence import (
-        local_version_evidence,
     )
     from ENGINE_STUDIO_C200.LIBRARIES.schema_setup.declarations import (
         owner_catalog,
@@ -389,13 +370,12 @@ def test_packaged_raw_project_cold_then_retained_start(image, capfd):
         ImageBasis,
     )
 
-    specs = (
-        Path(__file__).resolve().parents[4]
-        / "_anechoic_anechoic/ENGINE_STUDIO_C200"
-    )
+    if not (binary := os.environ.get("C211_TEST_C202")):
+        pytest.skip("requires native C202")
+    specs = _studio_specs()
     host = Path(os.environ["C217_TEST_IMAGE"])
-    startup = InstalledStartup(
-        Path(os.environ["C211_TEST_C202"]),
+    return InstalledStartup(
+        Path(binary),
         ImageBasis(
             image.model,
             image.package,
@@ -407,6 +387,41 @@ def test_packaged_raw_project_cold_then_retained_start(image, capfd):
         raw_publication_catalog(specs, "C217", ready=True),
         owner_catalog(specs, "C213"),
     )
+
+
+def _studio_specs():
+    return (
+        Path(__file__).resolve().parents[4]
+        / "_anechoic_anechoic/ENGINE_STUDIO_C200"
+    )
+
+
+def test_packaged_raw_project_cold_then_retained_start(raw_startup, capfd):
+    from dataclasses import replace
+    from tempfile import TemporaryDirectory
+    from time import monotonic, sleep
+    from uuid import uuid4
+
+    from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._atomic_resident import (
+        RawResidentProject,
+        atomic_resident_projects,
+    )
+    from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.packaged_admission import (
+        PackagedProject,
+        _ResidentRetainedProject,
+    )
+    from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.project_discovery import (
+        ProjectSelection,
+    )
+    from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210._checkpoint_evidence import (
+        local_version_evidence,
+    )
+    from ENGINE_STUDIO_C200.LIBRARIES.schema_setup.declarations import (
+        owner_catalog,
+    )
+
+    specs = _studio_specs()
+    startup = raw_startup
     with TemporaryDirectory(prefix="raw-project-", dir="/tmp") as scratch:
         root = Path(scratch).resolve()
         project = root / "project"
