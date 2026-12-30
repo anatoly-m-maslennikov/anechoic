@@ -227,15 +227,27 @@ private def isSubtreeBarrier : Kind → Bool
   | .removed true | .unavailable true _ => true
   | _ => false
 
+private def hasNewerChild (capture : Capture) (observations : List Observation) : Bool :=
+  observations.any fun obs =>
+    obs.ordinal > capture.ordinal && obs.path != capture.path &&
+      Anechoic.Programmatic.C211PathCheckpoint.containsPath capture.path obs.path &&
+      (match obs.kind with | .captured | .directory => true | _ => false)
+
 def resolve (captures : List Capture) : List Capture :=
   let observations := captures.map Capture.observation
-  captures.filter fun capture =>
-    if isSubtreeBarrier capture.kind then
-      let barriers := observations.filter fun obs => obs.path == capture.path && isSubtreeBarrier obs.kind
-      barriers.getLast? == some capture.observation
-    else
+  captures.filterMap fun capture =>
+    let finalAtPath :=
       Anechoic.Programmatic.C211PathCheckpoint.finalObservation observations capture.path ==
         some capture.observation
+    if isSubtreeBarrier capture.kind then
+      let barriers := observations.filter fun obs => obs.path == capture.path && isSubtreeBarrier obs.kind
+      if barriers.getLast? == some capture.observation then some capture else none
+    else
+      match capture.kind with
+      | .captured =>
+        if finalAtPath && !hasNewerChild capture observations then some capture
+        else some { capture with data := .removed true }
+      | _ => if finalAtPath then some capture else none
 
 def preflight (issued : StageRequest) (generation : Option Nat) (batch : Batch) : Bool :=
   issued.version == wireVersion && batch.claimed == issued && issued.predecessor == generation &&
@@ -245,7 +257,7 @@ def preflight (issued : StageRequest) (generation : Option Nat) (batch : Batch) 
       | _ => false)
 
 structure PlannedCapture where
-  effect : Option StagingEffect
+  effects : List StagingEffect
   checkpoint : CheckpointChange
 
 def prepareCapture (render : Path → String) (fileHash : ByteArray → String)
@@ -254,19 +266,22 @@ def prepareCapture (render : Path → String) (fileHash : ByteArray → String)
   let filepath := render capture.path
   let filename := capture.path.getLast?.getD "."
   let affected := fun subtree => if subtree then AffectedPath.subtree filepath else .file filepath
+  let ancestorFiles := (List.range capture.path.length).map fun depth =>
+    StagingEffect.retire (.file (render (capture.path.take depth)))
   match capture.data with
-  | .directory => ⟨none, .upsert capture.path (.folder "")⟩
+  | .directory => ⟨ancestorFiles ++ [.retire (.file filepath)], .upsert capture.path (.folder "")⟩
   | .file bytes version =>
     let effect := classify yamlToJson attempt (.carrier filename filepath bytes)
     let outcome := match effect with | .stage .. => CaptureOutcome.staged | _ => .rejected
-    ⟨some effect, .upsert capture.path (.file (fileHash bytes) version outcome)⟩
+    ⟨ancestorFiles ++ [.retire (.subtree filepath), effect],
+      .upsert capture.path (.file (fileHash bytes) version outcome)⟩
   | .removed subtree =>
-    ⟨some (.retire (affected subtree)), .remove capture.path subtree⟩
+    ⟨[.retire (affected subtree)], .remove capture.path subtree⟩
   | .unavailable subtree diagnostic =>
-    ⟨some (classify yamlToJson attempt (.unavailable (affected subtree) filename filepath diagnostic)),
+    ⟨[classify yamlToJson attempt (.unavailable (affected subtree) filename filepath diagnostic)],
       .remove capture.path subtree⟩
   | .vanished =>
-    ⟨some (classify yamlToJson attempt (.vanished filename filepath)), .remove capture.path false⟩
+    ⟨[classify yamlToJson attempt (.vanished filename filepath)], .remove capture.path false⟩
 
 private def testYaml (_ : String) : Except Diagnostic Lean.Json :=
   .ok (Lean.Json.mkObj [])
@@ -313,9 +328,11 @@ Each capture carries its normalized path once. Derive ordering, storage
 effects and checkpoint changes from that capture; reject malformed event
 order before dispatch. The trusted renderer joins relative components to the
 admitted root, not to a path in the batch. Recompute ancestor digests from the
-resulting checkpoint rows. The writer closes affected old intervals first,
-then inserts surviving replacements and commits the checkpoint with a
-predecessor check in the same STG transaction.
+resulting checkpoint rows. A file replacing a directory clears old descendants;
+a proven descendant clears any obsolete ancestor file. Keep closures from
+superseded file captures but not their payloads. The writer closes old
+intervals first, then inserts surviving replacements and commits the
+checkpoint with a predecessor check in the same STG transaction.
 
 ```lean
 open C211CarrierFormat
@@ -337,7 +354,7 @@ def load_anechoic
   else
     let planned := (resolve batch.captured).map (prepareCapture render fileHash yamlToJson issued.attempt)
     let delta := deriveDelta folderHash basis generation readCheckpoint (planned.map PlannedCapture.checkpoint)
-    let response := commitStaging issued (planned.filterMap PlannedCapture.effect) delta
+    let response := commitStaging issued (planned.flatMap PlannedCapture.effects) delta
     let reply := match response.result with
       | .ok receipt => .confirmed receipt
       | .error _ => if response.is_unknown then .unknown else .knownNoCommit

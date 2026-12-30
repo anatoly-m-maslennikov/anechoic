@@ -50,8 +50,9 @@ in order before confirming startup. Never discard retained intervals needed
 by a pending publication. Read the issued generation with half-open interval
 predicates in the same checked transaction. Persist intent as issued, then
 commit an issued-to-dispatching compare-and-set before native publication.
-Consume that correlated transition confirmation exactly once in the same
-serialized owner operation. Readback of an existing dispatching marker
+Create one owner-local dispatch slot from that correlated confirmation in
+the same serialized operation. Consume the slot before calling the writer,
+including when the writer does not return a confirmed outcome. Readback of an existing dispatching marker
 after restart gives no authority to send; require authoritative C209
 settlement before another dispatch for the basis. Consume later durable generations
 in order, without relying on events. Model mismatch refuses publication rather than silently rebuilding.
@@ -108,7 +109,8 @@ def componentAPI := activeComponentInventory .atomProjection
 
 def c217_admit_publication := Anechoic.Programmatic.C211ProjectionHandoff.admitTarget
 def c217_claim_dispatch := Anechoic.Programmatic.C211ProjectionHandoff.claimDispatch
-def c217_dispatch_after_claim := Anechoic.Programmatic.C211ProjectionHandoff.dispatchAfterClaim
+def c217_slot_after_claim := Anechoic.Programmatic.C211ProjectionHandoff.slotAfterClaim
+def c217_dispatch_once := Anechoic.Programmatic.C211ProjectionHandoff.dispatchOnce
 def c217_visible_at := Anechoic.Programmatic.C211ProjectionHandoff.visibleAt
 def c217_publication_marker := Anechoic.Programmatic.C211ProjectionHandoff.markerFor
 def c217_recover_publication := Anechoic.Programmatic.C211ProjectionHandoff.recoverPublication

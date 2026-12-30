@@ -81,7 +81,8 @@ structure Observation where
 def covers (observation : Observation) (path : Path) : Bool :=
   let descendants := match observation.kind with
     | .removed includeDescendants | .unavailable includeDescendants _ => includeDescendants
-    | .captured | .directory => false
+    | .captured => true
+    | .directory => false
   if descendants then containsPath observation.path path else observation.path == path
 
 /-- Resolve a staged or previously staged file once. An ordered, later
@@ -106,7 +107,13 @@ structure ChildDigest where
   digest : String
 
 def applyChange (rows : Snapshot) : CheckpointChange → Snapshot
-  | .upsert path entry => (path, entry) :: rows.filter (·.1 != path)
+  | .upsert path entry =>
+    let replacementIsFile := match entry with | .file .. => true | .folder .. => false
+    (path, entry) :: rows.filter fun (oldPath, oldEntry) =>
+      oldPath != path && !(replacementIsFile && containsPath path oldPath) &&
+        !(match oldEntry with
+          | .file .. => containsPath oldPath path
+          | .folder .. => false)
   | .remove path descendants => rows.filter fun row =>
     if descendants then !containsPath path row.1 else row.1 != path
 
@@ -166,5 +173,12 @@ private def version : FileVersion := ⟨"file-id", "token", true⟩
 #guard (deriveDelta (fun children => toString children.length) basis (some 4)
   [([], .folder "old"), (["a"], .folder "old-a")]
   [.remove ["a"] true, .upsert ["a", "AN-S-1.md"] (.file "bytes" version .staged)]).resultRootDigest == some "1"
+#guard (rebuildFolders (fun _ => "hash") (applyChange
+  [(["a"], .folder "old"), (["a", "child"], .file "old-child" version .staged)]
+  (.upsert ["a"] (.file "new-file" version .staged)))).any (fun (path, entry) =>
+    path == ["a"] && entry == .file "new-file" version .staged)
+#guard !(applyChange [(["a"], .file "old-file" version .staged)]
+  (.upsert ["a", "child"] (.file "new-child" version .staged))).any (fun row => row.1 == ["a"])
+#guard finalObservation [child, ⟨4, ["a"], .captured⟩] child.path == some ⟨4, ["a"], .captured⟩
 
 end Anechoic.Programmatic.C211PathCheckpoint

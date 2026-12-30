@@ -100,14 +100,32 @@ structure Intent where
 def claimDispatch (request : PublicationRequest) (unresolved : List Intent) : Option Intent :=
   if unresolved == [⟨request, .issued⟩] then some ⟨request, .dispatching⟩ else none
 
-/-- Before dispatch require the checked compare-and-set receipt from C209.
-    The owner consumes that receipt once in the serial operation that sent it;
-    reopening or reading the same durable row never produces this evidence. -/
-def dispatchAfterClaim (request : PublicationRequest) (before : List Intent)
-    (confirmedTransition : Option (Intent × Intent)) : Bool :=
+inductive DispatchSlot where
+  | available (request : PublicationRequest)
+  | empty
+  deriving DecidableEq, Repr
+
+/-- Construct a slot only at the serial claim site from the checked C209
+    transition receipt; it is never reconstructed from journal readback. -/
+def slotAfterClaim (request : PublicationRequest) (before : List Intent)
+    (confirmedTransition : Option (Intent × Intent)) : DispatchSlot :=
   match claimDispatch request before, confirmedTransition with
-  | some claimed, some (old, new) => before == [old] && new == claimed
-  | _, _ => false
+  | some claimed, some (old, new) =>
+    if before == [old] && new == claimed then .available request else .empty
+  | _, _ => .empty
+
+def consumeDispatch (request : PublicationRequest) (slot : DispatchSlot) : Bool × DispatchSlot :=
+  match slot with
+  | .available issued => if issued == request then (true, .empty) else (false, slot)
+  | .empty => (false, .empty)
+
+/-- The owner retains one slot for the claimed invocation. Mutate it before
+    calling the native writer, including when that call throws or is unknown.
+    The same owner serializes claim, slot creation and this operation. -/
+def dispatchOnce (slot : IO.Ref DispatchSlot) (request : PublicationRequest)
+    (send : PublicationRequest → IO (Settlement PublicationReceipt)) : IO (Settlement PublicationReceipt) := do
+  let authorized ← slot.modifyGet (consumeDispatch request)
+  if authorized then send request else pure .unknown
 
 inductive Phase where
   | startup
@@ -201,9 +219,12 @@ private def marker : PublicationMarker := markerFor publish
 private def unclaimed : Intent := ⟨publish, .issued⟩
 private def claimed : Intent := ⟨publish, .dispatching⟩
 #guard claimDispatch publish [unclaimed] == some claimed
-#guard dispatchAfterClaim publish [unclaimed] (some (unclaimed, claimed))
-#guard !dispatchAfterClaim publish [claimed] (some (unclaimed, claimed))
-#guard !dispatchAfterClaim publish [unclaimed] none
+#guard slotAfterClaim publish [unclaimed] (some (unclaimed, claimed)) == .available publish
+#guard slotAfterClaim publish [claimed] (some (unclaimed, claimed)) == .empty
+#guard slotAfterClaim publish [unclaimed] none == .empty
+#guard let slot := slotAfterClaim publish [unclaimed] (some (unclaimed, claimed))
+  let (sent, used) := consumeDispatch publish slot
+  sent && !(consumeDispatch publish used).1
 #guard (claimDispatch publish [unclaimed, ⟨{ publish with invocation := "other" }, .issued⟩]).isNone
 #guard (match admitTarget .startup basis (some 3) [5, 4, 3] (some 4) publish with
   | .ok 4 => true | _ => false)
