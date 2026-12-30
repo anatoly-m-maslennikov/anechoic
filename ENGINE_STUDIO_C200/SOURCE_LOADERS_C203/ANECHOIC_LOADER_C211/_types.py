@@ -1,5 +1,6 @@
 """Values crossing the admitted watcher, capture, and C211 staging ports."""
 
+from dataclasses import field
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -94,6 +95,7 @@ class LoadRequest:
     covered_through: str | None = None
     reconcile: bool = False
     checkpoint_inventory: bool = False
+    registration: str | None = field(default=None, compare=False)
 
     @property
     def full_inventory(self) -> bool:

@@ -8,6 +8,10 @@ class ReadFailure(OSError):
     pass
 
 
+class ReadSuperseded(ReadFailure):
+    """Filesystem evidence changed while reading the open file."""
+
+
 class LimitReached(RuntimeError):
     def __init__(self, limit: str) -> None:
         super().__init__(limit)

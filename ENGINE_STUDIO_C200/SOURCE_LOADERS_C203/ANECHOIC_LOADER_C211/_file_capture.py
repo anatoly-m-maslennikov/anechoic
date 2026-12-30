@@ -13,6 +13,7 @@ from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210.file_adapter__shared import 
     CEILINGS,
     LimitReached,
     ReadContext,
+    ReadSuperseded,
 )
 
 from ._capture import _capture_path, capture_carriers
@@ -94,6 +95,7 @@ class FileCapture:
         self.checkpoint = checkpoint
         self.is_current: Callable[[], bool] = lambda: True
         self._vanished: frozenset[str] = frozenset()
+        self._unavailable: dict[str, str] = {}
         self.body_reads = 0
         self.reused_bodies = 0
 
@@ -107,6 +109,7 @@ class FileCapture:
     def _inventory(self, reader):
         versions = {}
         directories = {} if self.checkpoint is not None else None
+        unavailable: dict[str, str] = {}
         paths = set()
         for root in self.watcher.roots:
             if self.checkpoint is not None:
@@ -117,6 +120,9 @@ class FileCapture:
                         continue
                 except (FileNotFoundError, NotADirectoryError):
                     continue
+                except OSError:
+                    unavailable[root] = "CARRIER_READ_FAILED"
+                    continue
             paths.update(
                 str(path)
                 for path in reader.inventory(
@@ -124,6 +130,9 @@ class FileCapture:
                     versions=versions,
                     directories=directories,
                     regular_only=self.checkpoint is not None,
+                    unavailable=unavailable
+                    if self.checkpoint is not None
+                    else None,
                 )
             )
         if (exact := self.watcher.project_declaration) is not None:
@@ -147,17 +156,17 @@ class FileCapture:
                 for path, version in versions.items()
                 if path in paths
             }
-        return paths, versions, directories
+        return paths, versions, directories, unavailable
 
     def initial_paths(self):
         """Enumerate a proposed initial batch for the owner of the admitted watcher."""
         try:
-            paths, _, _ = self._inventory(self._reader())
+            paths, _, _, self._unavailable = self._inventory(self._reader())
         except LimitReached as error:
             raise OSError(
                 "ANECHOIC source inventory exceeded its read budget"
             ) from error
-        return tuple(sorted(paths))
+        return tuple(sorted(paths | self._unavailable.keys()))
 
     def propose(self, changes):
         """Build an inventory proposal without losing vanished-file observations."""
@@ -176,6 +185,10 @@ class FileCapture:
                 candidate.is_relative_to(checkpoint.basis.control_root)
                 and candidate.name.startswith(checkpoint.basis.prefix)
                 and candidate.suffix == ".md"
+                and not any(
+                    candidate.is_relative_to(path)
+                    for path in self._unavailable
+                )
             ):
                 missing.add(path)
         self._vanished = frozenset(missing)
@@ -203,10 +216,11 @@ class FileCapture:
             self._inventory(reader) if request.full_inventory else None
         )
         if initial_inventory is not None:
-            paths, observed_versions, _ = initial_inventory
+            paths, observed_versions, _, unavailable = initial_inventory
+            current = paths | unavailable.keys()
             if (
-                paths & self._vanished
-                or paths != _expected_paths(request.changes) - self._vanished
+                current & self._vanished
+                or current != _expected_paths(request.changes) - self._vanished
             ):
                 if self.checkpoint is not None:
                     raise CaptureSuperseded(
@@ -219,7 +233,12 @@ class FileCapture:
         def read(path):
             canonical = _absolute(path)
             self.body_reads += 1
-            raw = reader.read(canonical)
+            try:
+                raw = reader.read(canonical)
+            except ReadSuperseded as error:
+                raise CaptureSuperseded(
+                    "ANECHOIC source changed during read"
+                ) from error
             if raw is None:
                 raise OSError(
                     "The File Adapter did not return the admitted carrier"
@@ -227,7 +246,9 @@ class FileCapture:
             if observed_versions is not None and reader.versions.get(
                 path
             ) != observed_versions.get(path):
-                raise OSError("ANECHOIC source changed after enumeration")
+                raise CaptureSuperseded(
+                    "ANECHOIC source changed after enumeration"
+                )
             return raw
 
         if self.checkpoint is not None and initial_inventory is not None:
@@ -264,9 +285,12 @@ class FileCapture:
     def _checkpoint_capture(self, request, read, observed):
         checkpoint = self.checkpoint
         assert checkpoint is not None
-        _, versions, directories = observed
+        _, versions, directories, unavailable = observed
+        failures = (
+            dict.fromkeys(self._vanished, "CARRIER_VANISHED") | unavailable
+        )
         assert directories is not None
-        if len(request.changes) != len(versions) + len(self._vanished) or any(
+        if len(request.changes) != len(versions) + len(failures) or any(
             change.kind not in ("created", "changed")
             for change in request.changes
         ):
@@ -297,7 +321,10 @@ class FileCapture:
                 previous_rows=checkpoint.committed_rows,
             )
             return Capture(
-                tuple(_vanished_change(change) for change in request.changes),
+                tuple(
+                    _unavailable_change(change, failures[change.path])
+                    for change in request.changes
+                ),
                 self.watcher.coverage,
                 checkpoint=delta,
                 raw_markdown=True,
@@ -337,8 +364,8 @@ class FileCapture:
         )
         entries, changes = {}, []
         for change in request.changes:
-            if change.path in self._vanished:
-                changes.append(_vanished_change(change))
+            if (failure := failures.get(change.path)) is not None:
+                changes.append(_unavailable_change(change, failure))
                 continue
             entry, carrier = _capture_checkpoint_file(
                 checkpoint,
@@ -384,14 +411,16 @@ class FileCapture:
         )
 
 
-def _vanished_change(change):
+def _unavailable_change(change, code):
     return CapturedChange(
         change,
         IngestionIssue(
             Path(change.path).name,
             change.path,
-            "CARRIER_VANISHED",
-            "Observed file vanished before capture",
+            code,
+            "Observed path vanished before capture"
+            if code == "CARRIER_VANISHED"
+            else "Observed path or subtree could not be read",
         ),
     )
 
@@ -430,7 +459,12 @@ def _capture_checkpoint_file(
         body = read(path)
         return body
 
-    carrier = _capture_path(request, remember, path, raw_markdown=True)
+    try:
+        carrier = _capture_path(request, remember, path, raw_markdown=True)
+    except CaptureSuperseded:
+        raise
+    except OSError:
+        carrier = _unavailable_change(change, "CARRIER_READ_FAILED").carrier
     entry = (
         FileEntry.capture(
             body,

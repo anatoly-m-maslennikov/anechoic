@@ -558,7 +558,7 @@ def test_packaged_raw_project_cold_then_retained_start(image, capfd):
         )
         assert isinstance(legacy_owner, PackagedProject)
         with legacy_db:
-            legacy_owner.prepare_resident_loader()
+            legacy_owner.prepare_atomic_loader()
         refuse_state = root / "refuse-state"
         refuse_state.mkdir(mode=0o700)
         owners, retained_db = startup.prepare_projects(
@@ -588,3 +588,109 @@ def test_packaged_raw_project_cold_then_retained_start(image, capfd):
                 context=read,
             )
             assert observed["data"]["rows"] == [["JSON"]]
+
+        _verify_explicit_migration_and_reopen(
+            startup,
+            legacy_owner.admission.database_path,
+            legacy_selection,
+            root,
+            header,
+        )
+
+
+def _verify_explicit_migration_and_reopen(
+    startup, database, selection, root, header
+):
+    from uuid import uuid4
+
+    from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._atomic_resident import (
+        RawResidentProject,
+        atomic_resident_projects,
+    )
+    from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._raw_storage_transition import (
+        Approval,
+        TargetDDL,
+        plan,
+    )
+
+    duckdb = pytest.importorskip("duckdb")
+    legacy_map = '{"Summary":"old map, not a source body"}'
+    filename = "AN-S-2.md"
+    carrier = selection.control / filename
+    body = "## Summary\r\nFresh post-transition body\r\n## Decision\r\nKeep raw text\r\n## Details\r\nRetain old interval\r\n"
+    carrier.write_bytes(
+        ("---\r\n" + json.dumps(header) + "\r\n---\r\n" + body).encode()
+    )
+    definitions = {
+        row.name: row.sql
+        for row in (
+            *startup.loader.declarations,
+            *startup.projector.declarations,
+        )
+    }
+    ddl = TargetDDL(
+        *(
+            definitions[name]
+            for name in (
+                "anechoic_loader.stg_atoms",
+                "anechoic_loader.stg_watch_checkpoint",
+                "atom_processor.ops_publication_commits",
+            )
+        )
+    )
+    # Only the disposable fixture owns this quiesced database. No automatic migration.
+    with duckdb.connect(str(database)) as db:
+        db.execute(
+            "INSERT INTO anechoic_loader.stg_ops_load_attempts (attempt_id,generation,generation_no,status,retained) VALUES ('legacy-attempt','legacy-gen',1,'done',true)"
+        )
+        db.execute(
+            "INSERT INTO anechoic_loader.stg_atoms (filepath,filename,header,content,valid_from) VALUES (?,?,?::JSON,?::JSON,1)",
+            [str(carrier), filename, json.dumps(header), legacy_map],
+        )
+        db.execute(
+            'INSERT INTO atom_processor.mrt_atoms ("Header.Identity.ID", "Header.Revision.version") VALUES (\'AN-S-99\',1)'
+        )
+        name, digest = db.execute(
+            "SELECT current_database(), sha256(sql) FROM duckdb_tables() WHERE schema_name='anechoic_loader' AND table_name='stg_atoms'"
+        ).fetchone()
+        approval = Approval(name, "legacy-gen", 1, digest, ddl.digest())
+        db.execute("BEGIN")
+        for sql, parameters in plan(approval, ddl):
+            db.execute(sql, parameters)
+        db.execute("COMMIT")
+        assert db.execute(
+            "SELECT count(*) FROM atom_processor.mrt_atoms"
+        ).fetchone() == (0,)
+
+    state = root / "after-transition"
+    state.mkdir(mode=0o700)
+    owners, server = startup.prepare_projects(
+        (selection,), state, resident_staging=True
+    )
+    with (
+        server,
+        atomic_resident_projects(owners, state / "c211.sock") as (resident,),
+    ):
+        assert isinstance(resident, RawResidentProject)
+        assert resident.readiness is None
+        resident.start()
+        receipt = resident.readiness
+        assert receipt is not None and receipt.request.target == 2
+        assert receipt.request.predecessor is None
+        journal = resident._raw.lane.writer.journal
+
+        def query(sql):
+            return journal.read(uuid4().hex, sql)["data"]["rows"]
+
+        assert query(
+            "SELECT content,valid_from,valid_until FROM anechoic_loader.stg_atoms_legacy_sections"
+        ) == [[legacy_map, 1, None]]
+        assert query(
+            "SELECT content,valid_from,valid_until FROM anechoic_loader.stg_atoms"
+        ) == [[body, 2, None]]
+        assert query("SELECT id FROM atom_processor.int_parsed_atoms") == [
+            ["AN-S-2"]
+        ]
+        assert query(
+            'SELECT "Content.Summary" FROM atom_processor.mrt_atoms'
+        ) == [["Fresh post-transition body"]]

@@ -361,6 +361,134 @@ class RegistrationTests(unittest.TestCase):
             self.binary, registration_cases=case, raw=True, project="raw-loss"
         )
 
+    def test_raw_unreadable_subtree_does_not_drop_a_readable_peer(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210 import (
+            _file_adapter_reader_filesystem as files,
+        )
+
+        def case(
+            root,
+            scope,
+            rows,
+            adapter,
+            writer,
+            statement,
+            batch,
+            _sock,
+            _via,
+            server,
+            *,
+            checkpoint_reader,
+        ):
+            control = root / "control"
+            blocked = control / "blocked"
+            peer = control / "blocked-peer" / "AN-S-2.md"
+            hidden = blocked / "AN-S-1.md"
+            blocked.mkdir(parents=True)
+            peer.parent.mkdir()
+            hidden.write_text("---\nid: test\n---\nretained history\n")
+            peer.write_text("---\nid: test\n---\nvisible\n")
+            project = _registration.AdmittedProject(
+                str(control),
+                "manifest",
+                WatcherAdmission(scope, "shared-watcher", (str(control),)),
+                server,
+                adapter,
+                writer,
+                statement,
+                batch,
+                checkpoint_reader=checkpoint_reader,
+            )
+            started = self.owner.start(project, "cold", "g1")
+            assert started.staging.result is not None, started.staging.error
+            open_regular = files.open_regular
+
+            def fail_subtree(path, **options):
+                if path == blocked and options.get("directory"):
+                    raise PermissionError("private exception detail")
+                return open_regular(path, **options)
+
+            def update(text):
+                peer.write_text(f"---\nid: test\n---\n{text}\n")
+                self.backend.deliver(
+                    control, True, FileModifiedEvent(str(peer))
+                )
+                (result,) = self.owner.drain()
+                assert isinstance(
+                    result.outcome, _registration.PipelineReply
+                ), result.outcome
+                assert result.outcome.result is not None, result.outcome.error
+                return result.outcome.result
+
+            diagnostics = StringIO()
+            with (
+                patch.object(files, "open_regular", fail_subtree),
+                redirect_stderr(diagnostics),
+            ):
+                result = update("visible change")
+            text = diagnostics.getvalue()
+            assert (
+                "private exception detail" not in text
+                and "visible change" not in text
+            )
+            observed, committed = [
+                obj
+                for line in text.splitlines()
+                if (obj := json.loads(line))["event"] == "path_issue"
+            ]
+            assert (
+                observed["disposition"] == "observed"
+                and "commit" not in observed
+            )
+            assert (
+                committed["disposition"] == "committed"
+                and committed["commit"] == result.database_commit.commit_id
+            )
+            for issue in (observed, committed):
+                assert (
+                    issue["path"] == str(blocked)
+                    and issue["code"] == "CARRIER_READ_FAILED"
+                )
+                assert (
+                    issue["registration"] == "cold"
+                    and issue["attempt"] == result.request.attempt_id
+                )
+            assert result.format_issues == (str(blocked),)
+            assert rows(
+                "SELECT filename,valid_from,valid_until,content FROM anechoic_loader.stg_atoms ORDER BY filename,valid_from"
+            ) == [
+                [hidden.name, 1, 2, "retained history\n"],
+                [peer.name, 1, 2, "visible\n"],
+                [peer.name, 2, None, "visible change\n"],
+            ]
+            assert rows(
+                "SELECT filepath,code,message FROM anechoic_loader.stg_ops_ingestion_issues_atoms"
+            ) == [
+                [
+                    str(blocked),
+                    "CARRIER_READ_FAILED",
+                    "Observed path or subtree could not be read",
+                ]
+            ]
+            assert rows(
+                "SELECT path FROM anechoic_loader.stg_watch_checkpoint ORDER BY path"
+            ) == [["."], ["blocked-peer"], ["blocked-peer/AN-S-2.md"]]
+            recovered = update("still draining")
+            assert recovered.format_issues == ()
+            assert rows(
+                "SELECT filename, valid_from FROM anechoic_loader.stg_atoms WHERE valid_until IS NULL ORDER BY filename"
+            ) == [[hidden.name, 3], [peer.name, 3]]
+
+        check(
+            self.binary,
+            registration_cases=case,
+            raw=True,
+            project="unreadable-path",
+        )
+
     def test_loader_socket_stages_and_removes_through_declared_calls(self):
         self._check_loader_socket(inventory_error=False)
 

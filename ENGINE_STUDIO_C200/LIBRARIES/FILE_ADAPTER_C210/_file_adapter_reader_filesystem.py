@@ -22,6 +22,16 @@ class InventoryReadError(OSError):
     def __init__(self, path, error):
         super().__init__(str(error))
         self.path = path
+        self.source = error
+
+
+def _inventory_issue(error):
+    cause = error.source if isinstance(error, InventoryReadError) else error
+    return (
+        "CARRIER_VANISHED"
+        if isinstance(cause, (FileNotFoundError, NotADirectoryError))
+        else "CARRIER_READ_FAILED"
+    )
 
 
 class _ReaderFilesystem:
@@ -64,6 +74,7 @@ class _ReaderFilesystem:
         directories: dict[str, tuple[int, ...]] | None = None,
         prune: Callable[[Path], bool] | None = None,
         regular_only: bool = False,
+        unavailable: dict[str, str] | None = None,
     ) -> list[Path]:
         root = self.allowed(root)
         pending = [root]
@@ -75,8 +86,13 @@ class _ReaderFilesystem:
                 batch = pending[-128:]
                 del pending[-128:]
 
-                def inspect(path: Path) -> tuple[Path, stat_result | None]:
-                    return self._inspect_inventory(path, versions)
+                def inspect(path: Path):
+                    try:
+                        return (*self._inspect_inventory(path, versions), None)
+                    except OSError as error:
+                        if unavailable is None:
+                            raise
+                        return path, None, _inventory_issue(error)
 
                 ordered = reversed(batch)
                 inspected = (
@@ -84,12 +100,24 @@ class _ReaderFilesystem:
                     if len(batch) >= 16
                     else map(inspect, ordered)
                 )
-                for path, info in inspected:
+                for path, info, issue in inspected:
+                    if issue is not None:
+                        assert unavailable is not None
+                        unavailable[str(path)] = issue
+                        continue
                     mode = info.st_mode if info is not None else 0
                     if stat.S_ISDIR(mode):
                         if prune is not None and prune(path):
                             continue
-                        self._inventory_directory(path, pending)
+                        previous = len(pending)
+                        try:
+                            self._inventory_directory(path, pending)
+                        except InventoryReadError as error:
+                            if unavailable is None:
+                                raise
+                            del pending[previous:]
+                            unavailable[str(path)] = _inventory_issue(error)
+                            continue
                         if directories is not None and info is not None:
                             directories[str(path)] = self.version(info)
                     elif regular_only and not stat.S_ISREG(mode):
@@ -130,9 +158,7 @@ class _ReaderFilesystem:
                             "max_candidates" in self.limits
                             and len(pending) > 1_000_000
                         ):
-                            raise ReadFailure(
-                                "Directory traversal exceeds host ceiling."
-                            )
+                            raise LimitReached("max_candidates")
             finally:
                 os.close(descriptor)
         except OSError as error:

@@ -27,6 +27,7 @@ from .._timeout_settings import DEFAULT_TIMEOUTS
 from ._file_adapter_io import (
     LimitReached,
     ReadFailure,
+    ReadSuperseded,
     open_regular,
     protected,
 )
@@ -44,6 +45,7 @@ __all__ = [
     "LimitReached",
     "ReadContext",
     "ReadFailure",
+    "ReadSuperseded",
     "observe_fixed_project_database",
     "ProjectDatabaseFileIdentity",
     "open_regular",
@@ -380,7 +382,7 @@ class ReadContext(_ReaderFilesystem):
             self.checkpoint()
             after = os.fstat(stream.fileno())
             if self.version(after) != version:
-                raise ReadFailure("Input changed during read.")
+                raise ReadSuperseded("Input changed during read.")
         if remember and not metadata_guard:
             _remember_fingerprint(self, path, raw)
         return raw

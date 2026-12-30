@@ -437,14 +437,23 @@ def _load_anechoic(
             confirmed_effects=confirmed,
             additional_errors=additional,
         ) from err
-    issue_paths = tuple(
-        dict.fromkeys(
-            item.carrier.filepath
-            for item in captured.changes
-            if isinstance(item.carrier, IngestionIssue)
+    issues = {
+        item.carrier.filepath: item.carrier.code
+        for item in captured.changes
+        if isinstance(item.carrier, IngestionIssue)
+    }
+    for path, code in issues.items():
+        batch_event(
+            request,
+            "path_issue",
+            error=True,
+            path=path,
+            code=issue_code(code),
+            disposition="committed",
+            generation=request.generation,
+            commit=staged.commit_id,
         )
-    )
-    return StagingCommit(request, staged, issue_paths, (started, staged))
+    return StagingCommit(request, staged, tuple(issues), (started, staged))
 
 
 def load_anechoic(

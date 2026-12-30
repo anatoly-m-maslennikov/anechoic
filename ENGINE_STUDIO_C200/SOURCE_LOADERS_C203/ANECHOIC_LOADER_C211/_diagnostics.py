@@ -20,6 +20,8 @@ def emit(event: str, *, error: bool = False, **fields) -> None:
 
 
 def batch_event(request, event: str, *, error: bool = False, **fields) -> None:
+    if request.registration is not None:
+        fields.setdefault("registration", request.registration)
     emit(
         event,
         error=error,

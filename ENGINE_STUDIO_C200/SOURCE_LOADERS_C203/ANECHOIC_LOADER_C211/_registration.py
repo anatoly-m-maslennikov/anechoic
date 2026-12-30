@@ -379,6 +379,7 @@ class ProjectRegistrations:
                 "foreground",
                 admission.coverage,
                 tuple(Change("created", path) for path in paths),
+                registration=attempt_id,
             )
             return ForegroundStart(
                 registration,
@@ -649,6 +650,7 @@ class ProjectRegistrations:
                 changes,
                 reconcile=reconcile,
                 checkpoint_inventory=capture is not None,
+                registration=work.registration.attempt_id,
             )
             if (
                 request.attempt_id in self._attempts
