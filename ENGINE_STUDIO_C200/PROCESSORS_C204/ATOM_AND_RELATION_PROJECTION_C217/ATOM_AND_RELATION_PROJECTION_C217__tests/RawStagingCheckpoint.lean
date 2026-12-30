@@ -28,7 +28,8 @@ private def plan (target : Nat) (prior : Option Nat) : IO Json := do
 def main : IO Unit := do
   let statements := [("roster", refreshRawRoster carriers root),
     ("verdicts", refreshVerdicts carriers roster [] true), ("legacy", refreshVerdicts carriers roster [])]
+  let artifact ← IO.ofExcept (Anechoic.C217.Stage1RawPublicationPlan.artifactPayload columns ["Summary"] [])
   IO.println <| (Json.mkObj ((statements.map fun (name, statement) => (name, encode statement)) ++
     [("mrt_ddl", .str (Anechoic.AtomPublication.Schema.create_table columns)),
       ("first", ← plan 1 none), ("next", ← plan 2 (some 1)), ("skip", ← plan 3 (some 1)),
-      ("migrated", ← plan 8 none)])).compress
+      ("migrated", ← plan 8 none), ("artifact", artifact)])).compress

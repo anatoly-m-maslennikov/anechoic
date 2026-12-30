@@ -37,8 +37,13 @@ private def claimPredicate : String :=
   "AND writer_binding=? AND invocation_id=? AND transaction_id=? AND generation_no=? " ++
   "AND predecessor_no IS NOT DISTINCT FROM ?::UBIGINT AND settlement='dispatching'"
 
-private def pin (target : Target) : SqlStatement :=
-  let c := target.claim
+private structure Inputs where
+  claim : List Json
+  cursorBasis : List Json
+  staged : List Json
+  declarationPath : Json
+
+private def pin (bound : Inputs) : SqlStatement :=
   ⟨"CREATE TEMP TABLE c217_raw_pin AS WITH claim AS MATERIALIZED (SELECT generation_no,predecessor_no " ++
     "FROM atom_processor.ops_publication_commits WHERE " ++ claimPredicate ++ "), " ++
     "staged AS MATERIALIZED (SELECT generation_no FROM anechoic_loader.stg_ops_load_attempts " ++
@@ -58,8 +63,7 @@ private def pin (target : Target) : SqlStatement :=
     "ELSE pending.next=(SELECT generation_no FROM staged) END) " ++
     "THEN (SELECT generation_no FROM staged) ELSE error('Invalid C217 publication claim or staged generation') END AS number, " ++
     "cursor.prior AS predecessor FROM cursor,pending;",
-    claimed c ++ [toJson target.stagedAttempt, toJson target.stagedGeneration, toJson c.target,
-      toJson c.project, toJson c.database, toJson c.publicationBasis]⟩
+    bound.claim ++ bound.staged ++ bound.cursorBasis⟩
 
 private def carriersAt (cursor : Bool) : SqlStatement :=
   let n := if cursor then "g.predecessor" else "g.number"
@@ -72,11 +76,11 @@ private def seed : SqlStatement :=
     "(g.predecessor IS NULL AND s.valid_from<=g.number AND (s.valid_until IS NULL OR s.valid_until>g.number)) OR " ++
     "(g.predecessor IS NOT NULL AND (s.valid_from=g.number OR s.valid_until=g.number))", []⟩
 
-private def finish (claim : Claim) : SqlStatement :=
+private def finish (claim : List Json) : SqlStatement :=
   ⟨"WITH settled AS (UPDATE atom_processor.ops_publication_commits SET settlement='committed' WHERE " ++
     claimPredicate ++ " RETURNING generation_no) SELECT CASE WHEN count(*)=1 THEN true " ++
     "ELSE error('Expected one C217 publication commit marker') END AS published,first(generation_no) AS generation_no FROM settled;",
-    claimed claim⟩
+    claim⟩
 
 private def temporary (name : String) (query : SqlStatement) : SqlStatement :=
   ⟨"CREATE TEMP TABLE " ++ name ++ " AS " ++ query.sql, query.parameters⟩
@@ -84,11 +88,11 @@ private def temporary (name : String) (query : SqlStatement) : SqlStatement :=
 /-- The publication owner submits these statements as one native write.
     Every read uses the pinned generation. It never writes STG and only
     advances its journal after verdict and publication coverage checks. -/
-def checkedProgram (columns : List Schema.Column) (headings : List String)
-    (additions : List AtomTemplate) (target : Target) : Except String (List SqlStatement) := do
+private def lower (columns : List Schema.Column) (headings : List String)
+    (additions : List AtomTemplate) (bound : Inputs) : Except String (List SqlStatement) := do
   let current := carriersAt false
   let prior := carriersAt true
-  let root : SqlStatement := ⟨"SELECT ?::VARCHAR AS path,'C00'::VARCHAR AS id,NULL::VARCHAR AS parent", [toJson target.declarationPath]⟩
+  let root : SqlStatement := ⟨"SELECT ?::VARCHAR AS path,'C00'::VARCHAR AS id,NULL::VARCHAR AS parent", [bound.declarationPath]⟩
   let roster : SqlStatement := ⟨"SELECT * FROM temp.main.c217_raw_roster", []⟩
   let paths : SqlStatement := ⟨"SELECT path FROM temp.main.c217_raw_affected", []⟩
   let affected := expandAffectedPaths seed
@@ -99,12 +103,29 @@ def checkedProgram (columns : List Schema.Column) (headings : List String)
   let outcomes : SqlStatement := ⟨"SELECT path,CASE WHEN family='TKT' THEN 'outside_projection' " ++
     "WHEN message IS NOT NULL THEN 'instance_invalid' END AS code,message FROM temp.main.c217_raw_verdicts", []⟩
   let mrt ← publishMrt columns verdicts
-  return [pin target, temporary "c217_raw_roster" (refreshRawRoster current root),
-    requireRootedRoster roster (toJson target.declarationPath) "C00", temporary "c217_raw_affected" affected,
+  return [pin bound, temporary "c217_raw_roster" (refreshRawRoster current root),
+    requireRootedRoster roster bound.declarationPath "C00", temporary "c217_raw_affected" affected,
     removePriorProjection paths, temporary "c217_raw_verdicts" (refreshVerdicts candidates roster additions true),
     requireExactOutcomeCoverage ⟨"SELECT path FROM (" ++ candidates.sql ++ ") raw_affected", []⟩ outcomes,
     publishIntermediate verdicts headings, mrt,
     ⟨"DROP TABLE temp.main.c217_raw_verdicts;", []⟩, ⟨"DROP TABLE temp.main.c217_raw_affected;", []⟩,
-    ⟨"DROP TABLE temp.main.c217_raw_roster;", []⟩, ⟨"DROP TABLE temp.main.c217_raw_pin;", []⟩, finish target.claim]
+    ⟨"DROP TABLE temp.main.c217_raw_roster;", []⟩, ⟨"DROP TABLE temp.main.c217_raw_pin;", []⟩, finish bound.claim]
+
+def checkedProgram (columns : List Schema.Column) (headings : List String)
+    (additions : List AtomTemplate) (target : Target) : Except String (List SqlStatement) :=
+  let c := target.claim
+  lower columns headings additions ⟨claimed c, [toJson c.project, toJson c.database, toJson c.publicationBasis],
+    [toJson target.stagedAttempt, toJson target.stagedGeneration, toJson c.target], toJson target.declarationPath⟩
+
+/-- Compile once against the checked layout and bind only values at dispatch. -/
+def artifactPayload (columns : List Schema.Column) (headings : List String)
+    (additions : List AtomTemplate) : Except String Json := do
+  let bind := fun name => Json.mkObj [("bind", .str name)]
+  let basis := ["project", "database", "publication_basis"].map bind
+  let identity := ["runtime", "instance", "writer", "invocation", "transaction", "target", "predecessor"].map bind
+  let plan ← lower columns headings additions ⟨basis ++ identity, basis,
+    ["stage_attempt", "stage_generation", "target"].map bind, bind "declaration_path"⟩
+  return Json.mkObj [("version", toJson (1 : Nat)), ("statements", toJson (plan.map fun row =>
+    Json.mkObj [("sql", .str row.sql), ("parameters", toJson row.parameters)]))]
 
 end Anechoic.C217.Stage1RawPublicationPlan

@@ -239,6 +239,129 @@ def test_owned_publication_pins_stg_and_commits_cursor_with_mrt(sql_program):
     ).fetchone() == (3,)
 
 
+def _recording_writer(db, lose_reply=None):
+    from unittest.mock import MagicMock
+
+    from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
+        AdmissionContext,
+        BatchAdmissionContext,
+        C209Adapter,
+        Connection,
+        DatabaseOutcomeUnknown,
+    )
+    from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217._raw_publication import (
+        JournalReader,
+        Writer,
+    )
+
+    sent = []
+    connection = Connection(
+        "open",
+        "db",
+        "storage",
+        "p",
+        "runtime",
+        "instance",
+        "writer",
+        "RW",
+        "C217",
+        object(),
+    )
+    batch = BatchAdmissionContext(
+        "p",
+        "runtime",
+        "instance",
+        "db",
+        "storage",
+        "fixture",
+        "publish_atoms_and_relations",
+        "batch-grant",
+        original_component="C217",
+    )
+    adapter = MagicMock(spec=C209Adapter)
+
+    def write(handle, invocation, transaction, *, statements, batch_context):
+        assert (
+            handle is connection
+            and invocation == transaction
+            and batch_context is batch
+        )
+        sent.append(transaction)
+        db.execute("BEGIN")
+        results = []
+        try:
+            for sql, parameters in statements:
+                result = db.execute(sql, parameters)
+                results.append(
+                    {
+                        "column_names": [
+                            column[0] for column in result.description
+                        ],
+                        "rows": [list(row) for row in result.fetchall()],
+                    }
+                )
+            db.execute("COMMIT")
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+        if transaction == lose_reply:
+            raise DatabaseOutcomeUnknown("Lost fixture transport reply")
+        return {
+            "invocation_id": invocation,
+            "results": results,
+            "outcome": {
+                "settlement": "committed",
+                "transaction_id": transaction,
+                "connection_id": connection.connection_id,
+                "commit_id": "commit-" + transaction,
+            },
+        }
+
+    reader = Connection(
+        "open-read",
+        "db",
+        "storage",
+        "p",
+        "runtime",
+        "instance",
+        "reader",
+        "RO",
+        "C217",
+        object(),
+    )
+    read_grant = AdmissionContext(
+        "p",
+        "runtime",
+        "instance",
+        "db",
+        "storage",
+        "fixture",
+        "publish_atoms_and_relations",
+        "read-grant",
+        original_component="C217",
+    )
+
+    def read(handle, invocation, sql, parameters, *, context):
+        assert (
+            handle is reader
+            and context is read_grant
+            and invocation.endswith("/check")
+        )
+        return {
+            "data": {
+                "rows": [
+                    list(row) for row in db.execute(sql, parameters).fetchall()
+                ]
+            }
+        }
+
+    adapter.write_sql.side_effect = write
+    adapter.read_sql.side_effect = read
+    return Writer(
+        adapter, connection, batch, JournalReader(adapter, reader, read_grant)
+    ), sent
+
+
 def test_transition_recaptures_disk_before_new_int_and_mrt(
     sql_program, tmp_path
 ):
@@ -363,14 +486,69 @@ def test_transition_recaptures_disk_before_new_int_and_mrt(
         "SELECT count(*) FROM atom_processor.mrt_atoms"
     ).fetchone() == (0,)
 
-    db.execute(
-        "INSERT INTO atom_processor.ops_publication_commits VALUES ('p','db',repeat('a',64),8,NULL,'runtime','instance','writer','publish-8','tx-8','dispatching')"
+    from hashlib import sha256
+
+    from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217._raw_publication import (
+        Request,
+        publish_once,
     )
-    db.execute("BEGIN")
-    for statement in sql_program["migrated"]:
-        db.execute(statement["sql"], statement["parameters"])
-    assert db.fetchone() == (True, 8)
-    db.execute("COMMIT")
+
+    artifact = json.dumps(sql_program["artifact"]).encode()
+    digest = sha256(artifact).hexdigest()
+    issued = Request(
+        "p",
+        "db",
+        "runtime",
+        "instance",
+        "a" * 64,
+        "publish-8",
+        8,
+        None,
+        "stage-8",
+        "g8",
+        "/project/project.md",
+    )
+    writer, sent = _recording_writer(db)
+    with pytest.raises(ValueError, match="Unpinned C217 publication artifact"):
+        publish_once(writer, issued, artifact, "0" * 64)
+    assert not sent
+    from dataclasses import replace
+
+    from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
+        DatabaseOutcomeUnknown,
+    )
+
+    uncertain = replace(issued, invocation="lost-8")
+    losing_writer, losing_sent = _recording_writer(
+        db, lose_reply="lost-8/claim"
+    )
+    with pytest.raises(
+        DatabaseOutcomeUnknown, match="Lost fixture transport reply"
+    ):
+        publish_once(losing_writer, uncertain, artifact, digest)
+    assert losing_sent == ["lost-8/reserve", "lost-8/claim"]
+    with pytest.raises(
+        DatabaseOutcomeUnknown, match="publication intent; no replay"
+    ):
+        publish_once(losing_writer, uncertain, artifact, digest)
+    assert losing_sent == ["lost-8/reserve", "lost-8/claim"]
+    assert db.execute(
+        "SELECT settlement FROM atom_processor.ops_publication_commits"
+    ).fetchone() == ("dispatching",)
+    # Fixture supplies independent proof that this publication was not sent.
+    db.execute(
+        "UPDATE atom_processor.ops_publication_commits SET settlement='aborted' WHERE invocation_id='lost-8'"
+    )
+    published = publish_once(writer, issued, artifact, digest)
+    assert (
+        published.request == issued
+        and published.transaction_id == "publish-8/publication"
+    )
+    assert sent == [
+        "publish-8/reserve",
+        "publish-8/claim",
+        "publish-8/publication",
+    ]
     assert db.execute(
         "SELECT id FROM atom_processor.int_parsed_atoms"
     ).fetchall() == [("AN-S-8",)]
