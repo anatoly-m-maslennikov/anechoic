@@ -50,7 +50,7 @@ class NativeStartupReleaseCaseTests(TestCase):
                 for row in case["authorities"]
                 if "pin" in row and "owner" not in row
             ],
-            ["AN-S-5308@12", "AN-S-5330@6", "AN-S-5354@5"],
+            ["AN-S-5308@14", "AN-S-5330@6", "AN-S-5354@5"],
         )
         self.assertEqual(
             {
@@ -102,7 +102,7 @@ class NativeStartupReleaseCaseTests(TestCase):
 
     def test_stale_active_refs_refuse_generation(self):
         for relative, expected, old, pin in (
-            (cases._RUNTIME_SPEC, 12, 11, "AN-S-5308@12"),
+            (cases._RUNTIME_SPEC, 14, 13, "AN-S-5308@14"),
             (cases._ENDPOINT_SPEC, 6, 5, "AN-S-5330@6"),
             (cases._SCHEMA_SPEC, 5, 4, "AN-S-5354@5"),
             (self.ddl("AN-S-5855@2")["path"], 2, 1, "AN-S-5855@2"),

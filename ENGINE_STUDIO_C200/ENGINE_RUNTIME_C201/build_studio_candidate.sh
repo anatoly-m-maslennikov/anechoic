@@ -44,6 +44,12 @@ record_elapsed() {
     finished=$(monotonic_ms)
     printf '%s\n' "$((finished - $2))" > "$evidence/$1.elapsed-ms"
 }
+record_canon_elapsed() (
+    [ -n "$2" ] || exit 0
+    finished=$(monotonic_ms) || exit 0
+    [ "$finished" -ge "$2" ] || exit 0
+    printf '%s\n' "$((finished - $2))" > "$evidence/$1.elapsed-ms"
+)
 verify_source_tree
 rc=0
 static_started=$(monotonic_ms)
@@ -306,6 +312,7 @@ verify_source_tree
 linux_output="$evidence/linux-build"
 mkdir "$linux_output"
 linux_rc=0
+linux_started=$(monotonic_ms 2>/dev/null) || linux_started=
 docker --context orbstack run --rm -i --pull never --platform linux/arm64 --network none \
     -v "$PWD:/frozen:ro" -v "$linux_lean:/lean:ro" -v "$evidence:/evidence:ro" \
     -v "$linux_output:/output" -w /frozen \
@@ -328,12 +335,14 @@ try:
 except (OSError, ValueError, subprocess.CalledProcessError) as error:
     sys.exit(f'Linux Canon preparation failed: {error}')
 PY
+record_canon_elapsed linux-canon "$linux_started" 2>/dev/null || :
 printf '%s\n' "$linux_rc" > "$evidence/linux-canon.exit"
 if [ "$linux_rc" -ne 0 ]; then
     echo "Linux Canon preparation failed; image build not started. See $evidence/linux-canon.log" >&2
     exit "$linux_rc"
 fi
 context="$linux_output/canon"
+linux_verify_started=$(monotonic_ms 2>/dev/null) || linux_verify_started=
 verify_source_tree
 if ! cmp -s "$static_model" "$context/model.json"; then
     echo 'Linux Canon Model differs from the Model checked by the frozen candidate gates.' >&2
@@ -372,6 +381,7 @@ then
     exit 2
 fi
 IFS= read -r linux_canon_inventory < "$evidence/linux-canon-inventory.sha256"
+record_canon_elapsed linux-canon-verify "$linux_verify_started" 2>/dev/null || :
 parallel_started=$(monotonic_ms)
 (
     native_rc=0

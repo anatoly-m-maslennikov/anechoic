@@ -1,0 +1,190 @@
+---
+atom_family: SPEC
+atom_id: AN-S-5308
+container:
+  component: C200
+tier: 1
+context:
+  template: component_declaration
+  viewpoint: SWE
+state:
+  status: archived
+  version: 12
+  updated_at: '2026-12-29T01:30:50Z'
+relations:
+  IS_REPLACEMENT_FOR:
+  - AN-S-5308@11
+---
+
+## Summary
+
+Declare Engine Runtime
+
+## Purpose
+
+One resident C201 process per Studio owns exact in-process admitted Project
+Runtime contexts and the Project build queue, not the shared file watcher.
+C201 imports only C209 and C210 across Component boundaries; use existing
+owner operations, not their runtime implementation or types. Keep one
+resident C202, C211, Backend, and MCP per Studio, with independent Project
+bindings and no fallback to Current.
+
+Read the explicit Global settings and Project Manifest through C210. The
+TOML top-level `enabled_projects` lists canonical absolute roots, deduplicated
+in first-occurrence order; empty lists admit none. At each enabled root
+require exactly one regular non-symlink Project Declaration carrier directly
+in that directory. Read literal Project identity and startup settings without
+evaluating authored Lean. Resolve the canonical direct-child control root
+from the declaration's name and root-prefix mode; verify each declaration,
+manifest read and binding before Project work. Keep the existing shared C202
+process health check and C211 launch confirmation; neither is a Project state.
+
+The admitted lookup chooses one branch at `<Project root>/.anechoic_runtime/project.duckdb`:
+open existing, or create then open if confirmed absent. Errors never select
+the other branch. The fresh branch uses the existing component-owned schema
+and shipped Canonical Model/Template installation, with the existing checked
+C217 projection; the retained branch verifies the existing schema, shipped
+Canonical basis and projection without repair or a fresh install. Setup does
+not transfer writer authority. Authored Project Config is neither edited nor
+applied; dynamic Model work and startup reprojection are deferred. Keep the
+100 ms formal-input hash cadence separate from startup; it is not a startup
+observation path and must not apply deferred Model work.
+
+Invoke EP38 once for the exact admitted Project and Canonical program. The
+ordinary owner return settles the atomic foreground after the local coverage
+check and one matching native commit, not mere registration. Keep marker and
+receipt semantics in that transaction; do not read them through a separate
+startup observation. Use the normal operation return to sequence installed
+startup, without publishing a state or issuing a separate credential. Failure,
+unknown settlement or shutdown is terminal, with only confirmed effects
+retained. Stop only the exact Project queue, hash work, and matched C211
+registration via EP39; stop settlement requires correlated removal and
+settled work, not a stop request or lost reply. Neither EP38 nor EP39 controls
+the shared watcher or process. No second capture/registration, post-load
+refresh, or adoption exchange. C221 reads the selected DB for `query_run`;
+C218 lifecycle file effects are separate. Backend and MCP contracts and
+routing are unchanged by this Component draft.
+
+## Formal Identity
+
+```lean
+import StudioComponentIdentity
+
+open Anechoic.Programmatic
+
+def componentIdentity : AuthoredComponentIdentity where
+  component_id := "C201"
+  parent := "C200"
+  name := "Engine Runtime"
+  ordered := true
+  layer := some 1
+  viewpoint_whitelist := ["SWE"]
+  order_number := some 1
+  execution := some "Process"
+```
+
+## Formal Access
+
+```lean
+import C200
+import Manifest
+import ErrorPolicy
+import EndpointAdmission
+import RuntimeSupervision
+
+open Anechoic.Programmatic Anechoic.Programmatic.Endpoint
+
+def access := (manifest .engineRuntime).contract.access
+```
+
+## Formal Contract
+
+```lean
+open Anechoic.Programmatic Anechoic.Programmatic.Endpoint
+
+def process_lifecycle_role : String := "resident_request"
+
+def project_build_hash_check_ms : Nat := 100
+
+def db_adapter_access : List Access := [.dbRead, .dbWrite, .dbProvision]
+def file_adapter_access : List Access := [.fileRead, .fileFind]
+
+def component_api :=
+  selectedComponentInventory
+    (activeEndpoints.map fun endpoint => ⟨endpoint.owner, endpoint.name⟩)
+    .engineRuntime
+
+#guard component_api.direct.any (fun entry => entry.declaration.name == "start_project")
+#guard !component_api.direct.any (fun entry => entry.declaration.name == "reload_project_manifest")
+#guard !component_api.direct.any (fun entry => entry.declaration.name == "project_readiness")
+
+abbrev c201_start_input := Unit
+
+```
+
+## Formal Solution
+
+```lean
+import c201_contract
+import DraftC201CanonicalPlan
+import EndpointAdmission
+
+open Anechoic.Programmatic Anechoic.Programmatic.Endpoint
+open Anechoic.Foreground (PipelineReply)
+open Anechoic.LocalDatabase (Connection)
+
+example :
+    db_adapter_calls.all (fun call =>
+      (adapterAction call.owner call.name).any db_adapter_access.contains) &&
+    file_adapter_calls.all (fun call =>
+      (adapterAction call.owner call.name).any file_adapter_access.contains) = true := by decide
+
+example : c201_database_operations (.ok false) "/a" =
+    .ok [.createAt "/a/.anechoic_runtime/project.duckdb", .openAt "/a/.anechoic_runtime/project.duckdb"] := by
+  have path : c201_database_path "/a" = "/a/.anechoic_runtime/project.duckdb" := by native_decide
+  rw [c201_database_operations, path] <;> rfl
+
+example : c201_database_operations (.ok true) "/a" =
+    .ok [.openAt "/a/.anechoic_runtime/project.duckdb"] := by
+  have path : c201_database_path "/a" = "/a/.anechoic_runtime/project.duckdb" := by native_decide
+  rw [c201_database_operations, path] <;> rfl
+
+example : c201_database_operations (.error "lookup refused") "/a" = .error "lookup refused" := rfl
+
+example : c201_database_path "/a/" = c201_database_path "/a" := by native_decide
+
+example : engine_startup_plan ⟨[]⟩ [] =
+    some [.read_startup_file .globalSettings, .start_shared_db_server, .await_shared_db_server_health] := rfl
+
+example (settings : GlobalProjectSettings) (descriptor : c201_project_runtime_descriptor)
+    (roots : startupProjectRoots settings = [descriptor.project.root]) :
+    engine_startup_plan settings [descriptor] =
+      some ((runtimeStartupReads settings).map c201_engine_startup_step.read_startup_file ++
+        [.start_shared_db_server, .await_shared_db_server_health,
+         .start_admitted_project_context descriptor.project.boot.scope]) := by
+  simp [engine_startup_plan, roots, List.eraseDups_cons]
+
+example (settings : GlobalProjectSettings) (a b : c201_project_runtime_descriptor)
+    (roots : startupProjectRoots settings = [a.project.root, b.project.root])
+    (different_projects : a.project.boot.scope.project ≠ b.project.boot.scope.project)
+    (different_databases : a.project.database_path ≠ b.project.database_path) :
+    engine_startup_plan settings [a, b] =
+      some ((runtimeStartupReads settings).map c201_engine_startup_step.read_startup_file ++
+        [.start_shared_db_server, .await_shared_db_server_health,
+         .start_admitted_project_context a.project.boot.scope,
+         .start_admitted_project_context b.project.boot.scope]) := by
+  simp [engine_startup_plan, roots, List.eraseDups_cons,
+    Ne.symm different_projects, Ne.symm different_databases]
+
+example (settings : GlobalProjectSettings) (a b : c201_project_runtime_descriptor)
+    (same : a.project.database_path = b.project.database_path) :
+    engine_startup_plan settings [a, b] = none := by
+  simp [engine_startup_plan, same, List.eraseDups_cons]
+
+example (descriptor : c201_project_runtime_descriptor) :
+    owns_project_queue descriptor (project_queue descriptor) = true := by
+  simp [owns_project_queue, project_queue]
+
+example : project_build_hash_check_ms = 100 := rfl
+
+```

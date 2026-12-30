@@ -6,7 +6,12 @@ from secrets import token_urlsafe
 from typing import Protocol, TypeVar
 from uuid import uuid4
 
-from .project_discovery import ProjectSelection, discover_enabled_projects
+from .project_discovery import (
+    DEFAULT_MCP_PORT,
+    ProjectSelection,
+    discover_enabled_projects,
+    discover_mcp_launch,
+)
 
 
 class ProjectScope(Protocol):
@@ -94,14 +99,19 @@ def supervise_enabled_projects(
     ],
     launch_services: ServiceLauncher,
     mcp_host="127.0.0.1",
-    mcp_port=0,
+    require_mcp_folders=False,
 ):
     """Complete each ordinary Project start before launching shared tools."""
     from .startup_diagnostics import startup_step
 
     run_id = uuid4().hex
     with startup_step("discover_projects", run_id):
-        selections = discover_enabled_projects(settings_file)
+        if require_mcp_folders:
+            launch = discover_mcp_launch(settings_file)
+            selections, mcp_port = launch.projects, launch.port
+        else:
+            selections = discover_enabled_projects(settings_file)
+            mcp_port = DEFAULT_MCP_PORT
     with startup_step("admit_projects", run_id):
         owners, launch_database = prepare_projects(selections)
         check_project_bindings(selections, owners)
@@ -134,6 +144,11 @@ def supervise_enabled_projects(
                 launch_services(
                     residents[0],
                     project_bindings=bindings,
+                    project_folders={
+                        str(selected.root): selected.host_folder
+                        for selected in selections
+                        if selected.host_folder is not None
+                    },
                     mcp_host=mcp_host,
                     mcp_port=mcp_port,
                     tools=tools,

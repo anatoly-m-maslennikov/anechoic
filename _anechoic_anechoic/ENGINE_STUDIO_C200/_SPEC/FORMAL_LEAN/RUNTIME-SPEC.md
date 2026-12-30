@@ -336,7 +336,7 @@ slice does not attest to the full Runtime-to-MCP product trace.
 
 ### Stage 1
 
-See the [Stage 1 acceptance trace in the Epic Atom](../../../__TICKETS/TASKS/01_draft/AN-T-4514@1-draft-EPIC--rebuild-engine-studio-for-v0-6.md#stage-1-acceptance-trace).
+See the [Stage 1 acceptance trace in the Epic Atom](../../../__TICKETS/TASKS/done/AN-T-4514-EPIC--rebuild-engine-studio-for-v0-6.md#stage-1-acceptance-trace).
 
 ### First Realization delivery
 

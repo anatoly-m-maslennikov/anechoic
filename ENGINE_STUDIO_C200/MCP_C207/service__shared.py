@@ -13,6 +13,7 @@ from starlette.routing import Route
 
 from ..API_BACKEND_C206.service__shared import health_authorized
 from .decision_tools_http import DecisionToolsHttp
+from .public_transport import McpEndpoint, local_transport_security
 
 
 class BackendProbe:
@@ -33,21 +34,7 @@ class BackendProbe:
                 return False
 
 
-class McpEndpoint:
-    def __init__(self, sessions):
-        self.sessions = sessions
-
-    async def __call__(self, scope, receive, send):
-        await self.sessions.handle_request(scope, receive, send)
-
-
-def create_app(
-    launch_id,
-    health_token,
-    backend,
-    *,
-    lifecycle_tools=False,
-):
+def create_app(launch_id, health_token, backend, *, bindings):
     async def ping(_context, _params):
         if not await backend.ready():
             raise MCPError(types.INTERNAL_ERROR, "Backend unavailable")
@@ -62,14 +49,18 @@ def create_app(
             status_code=200 if ready else 503,
         )
 
-    tools = DecisionToolsHttp(backend) if lifecycle_tools else None
+    tools = DecisionToolsHttp(backend)
     server = Server(
         "ANECHOIC Studio",
         on_ping=ping,
-        on_list_tools=tools.list_tools if tools is not None else None,
-        on_call_tool=tools.call_tool if tools is not None else None,
+        on_list_tools=tools.list_tools,
+        on_call_tool=tools.call_tool,
     )
-    sessions = StreamableHTTPSessionManager(server, json_response=True)
+    sessions = StreamableHTTPSessionManager(
+        server,
+        json_response=True,
+        security_settings=local_transport_security(),
+    )
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -79,7 +70,11 @@ def create_app(
     routes = [
         Route("/health", health, methods=["GET"]),
         Route(
-            "/mcp", McpEndpoint(sessions), methods=["GET", "POST", "DELETE"]
+            "/anechoic/mcp",
+            McpEndpoint(sessions, bindings),
+            methods=["GET", "POST", "DELETE"],
         ),
     ]
-    return Starlette(routes=routes, lifespan=lifespan)
+    app = Starlette(routes=routes, lifespan=lifespan)
+    app.router.redirect_slashes = False
+    return app

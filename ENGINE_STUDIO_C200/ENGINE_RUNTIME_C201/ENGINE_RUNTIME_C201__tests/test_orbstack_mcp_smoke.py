@@ -1,7 +1,9 @@
 """Transport controls for the Studio release MCP smoke harness."""
 
 import csv
+import json
 import tempfile
+import tomllib
 from functools import partial
 from pathlib import Path
 from typing import ClassVar
@@ -11,11 +13,13 @@ from unittest.mock import patch
 import httpx
 import yaml
 
+from . import local_mcp_tool_gate as local_gate
 from . import orbstack_mcp_smoke as smoke
 from .local_mcp_atom_effects import DISPOSABLE_OWNER, check_atom_effects
 from .stage1_effect_cases import Stage1EffectCases
 
-_PROJECT = {"root": "/project", "instance": "instance", "token": "token"}
+_PROJECT = "/host/Project A + 東京"
+_PEER = "/different host/Project B"
 _DECLARATION = "AN-S-3037-SWE-PROJECT_DECLARATION--declare-anechoic.md"
 
 
@@ -62,7 +66,11 @@ class RecordingClient:
             202 if method == "notifications/initialized" else 200,
             json=response,
             headers=headers,
-            request=httpx.Request("POST", "http://studio.test/mcp"),
+            request=httpx.Request(
+                "POST",
+                f"{self.kwargs['base_url']}{args[0]}",
+                params=kwargs["params"],
+            ),
         )
 
     def tool(self, name, arguments):
@@ -175,8 +183,269 @@ class OrbStackMcpSmokeTransportTests(TestCase):
             smoke.check(
                 "must-not-be-inspected",
                 "http://studio.test",
+                fixture=Path(_PROJECT),
+                peer_fixture=Path(_PEER),
                 require_tools=True,
             )
+
+    def test_exact_session_json_requires_known_host_paths(self):
+        primary = {"project_folder": _PROJECT}
+        peer = {"project_folder": _PEER}
+        session = {"port": 7777, "projects": [peer, primary]}
+        self.assertEqual(
+            smoke.session_bindings(
+                session, {_PROJECT, _PEER}, expected_port=7777
+            ),
+            {_PROJECT: primary, _PEER: peer},
+        )
+        for invalid in (
+            {**session, "instance": "private"},
+            {**session, "token": "private"},
+            {**session, "port": True},
+            {**session, "port": 8000},
+            {**session, "projects": [primary]},
+            {**session, "projects": [primary, primary]},
+            {**session, "projects": [primary, {"project_folder": "/peer"}]},
+            {
+                **session,
+                "projects": [primary, {**peer, "instance": "private"}],
+            },
+            {**session, "projects": [primary, {**peer, "token": "private"}]},
+        ):
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaises(RuntimeError),
+            ):
+                smoke.session_bindings(
+                    invalid, {_PROJECT, _PEER}, expected_port=7777
+                )
+
+    def test_packaged_settings_round_trip_quoted_runtime_to_host_paths(self):
+        native = '/native/Project "C"'
+        folders = {"/project": _PROJECT, "/peer": _PEER, native: native}
+        expected = {
+            "enabled_projects": list(folders),
+            "mcp_project_folders": folders,
+        }
+        self.assertEqual(
+            tomllib.loads(smoke.studio_settings(folders)), expected
+        )
+        for port in (1, 7777, 18870, 65535):
+            self.assertEqual(
+                tomllib.loads(smoke.studio_settings(folders, mcp_port=port)),
+                {**expected, "mcp_port": port},
+            )
+        for port in (0, -1, 65536, True, 7777.0, "7777"):
+            with (
+                self.subTest(port=port),
+                self.assertRaisesRegex(ValueError, "mcp_port"),
+            ):
+                smoke.studio_settings(folders, mcp_port=port)
+
+    def test_smoke_validates_explicit_host_projects_before_requests(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve(strict=True)
+            fixture, peer = root / "Project A + 東京", root / "Peer Project 汉"
+            fixture.mkdir()
+            peer.mkdir(parents=True)
+            session = {
+                "port": 7777,
+                "projects": [
+                    {"project_folder": str(fixture)},
+                    {"project_folder": str(peer)},
+                ],
+            }
+            with (
+                patch.object(
+                    smoke.subprocess,
+                    "check_output",
+                    return_value=json.dumps(session),
+                ) as read,
+                patch.object(smoke, "check_session") as request,
+            ):
+                smoke.check(
+                    "candidate",
+                    "http://studio.test",
+                    fixture=fixture,
+                    peer_fixture=peer,
+                )
+                self.assertEqual(
+                    [call.args[0] for call in request.call_args_list],
+                    [str(fixture), str(peer)],
+                )
+                request.reset_mock()
+                read.return_value = json.dumps({**session, "port": 8000})
+                with self.assertRaisesRegex(
+                    RuntimeError, "issued transport port"
+                ):
+                    smoke.check(
+                        "candidate",
+                        "http://studio.test",
+                        fixture=fixture,
+                        peer_fixture=peer,
+                    )
+                request.assert_not_called()
+                read.return_value = json.dumps(
+                    {
+                        **session,
+                        "projects": list(reversed(session["projects"])),
+                    }
+                )
+                with self.assertRaisesRegex(
+                    RuntimeError, "changed enabled Project order"
+                ):
+                    smoke.check(
+                        "candidate",
+                        "http://studio.test",
+                        fixture=fixture,
+                        peer_fixture=peer,
+                    )
+                request.assert_not_called()
+                session["projects"][0]["project_folder"] = "/peer"
+                read.return_value = json.dumps(session)
+                with self.assertRaisesRegex(
+                    RuntimeError, "exact independent Projects"
+                ):
+                    smoke.check(
+                        "candidate",
+                        "http://studio.test",
+                        fixture=fixture,
+                        peer_fixture=peer,
+                    )
+                request.assert_not_called()
+
+    def local_gate_folders(self, command, binder):
+        binder.__enter__.return_value.bind.assert_called_once_with(
+            ("127.0.0.1", 0)
+        )
+        binder.__exit__.assert_called_once()
+        self.assertNotIn("--port", command)
+        settings_path = Path(command[command.index("--settings") + 1])
+        settings = tomllib.loads(settings_path.read_text(encoding="utf-8"))
+        folders = [
+            str(settings_path.parent / name) for name in ("project", "peer")
+        ]
+        self.assertEqual(
+            settings,
+            {
+                "enabled_projects": folders,
+                "mcp_port": 18870,
+                "mcp_project_folders": dict(
+                    zip(folders, folders, strict=True)
+                ),
+            },
+        )
+        return folders
+
+    def publish_local_session(self, state, folders, control):
+        projects = [{"project_folder": path} for path in folders]
+        record = {
+            "port": 7777 if control == "wrong-port" else 18870,
+            "projects": projects,
+        }
+        if control == "extra-session-field":
+            record["instance_id"] = "not-a-public-field"
+        if control == "extra-project-field":
+            projects[0]["runtime_id"] = "not-a-public-field"
+        if control == "reversed":
+            projects.reverse()
+        path = state / "session.json"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        wrong_modes = {"missing-owner-write": 0o400, "group-read": 0o640}
+        path.chmod(wrong_modes.get(control, 0o600))
+        if control == "pending-while-serving":
+            path.with_suffix(".pending").touch()
+
+    def check_local_gate_session(self, control, error, *, calls):
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(local_gate.socket, "socket") as socket,
+            patch.object(local_gate.subprocess, "Popen") as popen,
+            patch.object(local_gate, "check_session") as request,
+            patch.object(local_gate, "stop") as stop,
+        ):
+            root = Path(scratch)
+            binder = socket.return_value
+            binder.__enter__.return_value.getsockname.return_value = (
+                "127.0.0.1",
+                18870,
+            )
+            child = popen.return_value
+            child.poll.return_value = None
+            state = None
+
+            def launch(command, **_kwargs):
+                nonlocal state
+                folders = self.local_gate_folders(command, binder)
+                state = Path(command[command.index("--state") + 1])
+                self.publish_local_session(state, folders, control)
+                return child
+
+            def reap(process):
+                self.assertIs(process, child)
+                assert state is not None
+                if control != "session-after-stop":
+                    (state / "session.json").unlink()
+                pending = state / "session.pending"
+                if control == "pending-after-stop":
+                    pending.touch()
+                else:
+                    pending.unlink(missing_ok=True)
+                return 0
+
+            popen.side_effect, stop.side_effect = launch, reap
+            evidence = root / "evidence"
+            if error is None:
+                local_gate.check(root / "package", evidence)
+            else:
+                with self.assertRaisesRegex(RuntimeError, error):
+                    local_gate.check(root / "package", evidence)
+            self.assertEqual(
+                [call.args[1] for call in request.call_args_list],
+                ["http://127.0.0.1:18870"] * calls,
+            )
+            self.assertEqual((evidence / "launcher.exit").read_text(), "0\n")
+            popen.assert_called_once()
+            stop.assert_called_once_with(child)
+
+    def test_local_gate_passes_one_disposable_port_and_checks_readback(self):
+        self.check_local_gate_session("valid", None, calls=2)
+        self.check_local_gate_session(
+            "wrong-port", "issued transport port", calls=0
+        )
+
+    def test_local_gate_refuses_invalid_session_records_and_residue(self):
+        controls = (
+            ("extra-session-field", "return a transport session", 0),
+            ("extra-project-field", "exact Project transport binding", 0),
+            ("reversed", "changed enabled Project order", 0),
+            ("missing-owner-write", "must have mode 0600", 0),
+            ("group-read", "must have mode 0600", 0),
+            ("pending-while-serving", r"session\.pending", 2),
+            ("session-after-stop", r"session\.json", 2),
+            ("pending-after-stop", r"session\.pending", 2),
+        )
+        for control, error, calls in controls:
+            with self.subTest(control=control):
+                self.check_local_gate_session(control, error, calls=calls)
+
+    def test_client_session_ids_are_unique_and_host_path_is_url_encoded(self):
+        RecordingClient.instances.clear()
+        with patch.object(smoke.httpx, "Client", RecordingClient):
+            for folder in (_PROJECT, _PROJECT, _PEER):
+                smoke.check_session(folder, "http://studio.test")
+        ids = set()
+        for client, folder in zip(
+            RecordingClient.instances, (_PROJECT, _PROJECT, _PEER), strict=True
+        ):
+            for args, kwargs in client.posts:
+                url = httpx.URL(
+                    f"http://studio.test{args[0]}", params=kwargs["params"]
+                )
+                self.assertEqual(url.params["project_folder"], folder)
+                self.assertIn(b"project_folder=%2F", url.query)
+            ids.add(client.posts[0][1]["params"]["session_id"])
+        self.assertEqual(len(ids), 3)
 
     def test_routes_with_transport_only_and_does_not_retry_uncertain_write(
         self,
@@ -214,14 +483,25 @@ class OrbStackMcpSmokeTransportTests(TestCase):
                 "tools/call",
             ],
         )
-        for args, kwargs in client.posts:
-            self.assertEqual(args, ("/mcp",))
+        initialize = client.posts[0][1]
+        session_id = initialize["params"]["session_id"]
+        self.assertTrue(session_id)
+        self.assertNotEqual(session_id, "session")
+        self.assertNotIn("Mcp-Session-Id", initialize["headers"])
+        for index, (args, kwargs) in enumerate(client.posts):
+            self.assertEqual(args, ("/anechoic/mcp",))
             self.assertEqual(
-                kwargs["params"], {"root": "/project", "instance": "instance"}
+                kwargs["params"],
+                {"project_folder": _PROJECT, "session_id": session_id},
             )
-            self.assertEqual(
-                kwargs["headers"]["Authorization"], "Bearer token"
-            )
+            self.assertNotIn("authorization", httpx.Headers(kwargs["headers"]))
+            if index:
+                self.assertEqual(
+                    kwargs["headers"]["Mcp-Session-Id"], "session"
+                )
+                self.assertEqual(
+                    kwargs["headers"]["MCP-Protocol-Version"], "2025-03-26"
+                )
         write = client.posts[-1][1]
         self.assertEqual(write["json"]["params"]["name"], smoke.STATUS)
         self.assertEqual(write["headers"]["Mcp-Session-Id"], "session")
@@ -280,9 +560,9 @@ class OrbStackMcpSmokeTransportTests(TestCase):
                 patch.object(RecordingClient, "tool", side_effect=tool),
             ):
                 ids = smoke.check_session(
-                    _PROJECT,
+                    str(root),
                     "http://studio.test",
-                    project_host_path=root,
+                    runtime_root="/project",
                     stage1_cases=plan,
                     check_local_effects=partial(
                         check_atom_effects, root, stage1_cases=plan
@@ -322,10 +602,10 @@ class OrbStackMcpSmokeTransportTests(TestCase):
                 ),
             ):
                 smoke.check_session(
-                    _PROJECT,
+                    str(root),
                     "http://studio.test",
                     stage1_cases=plan,
-                    project_host_path=root,
+                    runtime_root="/project",
                     check_local_effects=lambda _request: self.fail(
                         "inline failure allowed a lifecycle write"
                     ),

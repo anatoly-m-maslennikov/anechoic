@@ -1,6 +1,6 @@
 # Local Studio Release
 
-Studio (`ENGINE_STUDIO_C200`) is the only packaged runtime in the Dockerfile. The retired Current image builder does not provide a fallback. Studio has no promotion command.
+This procedure qualifies candidates for Studio (`ENGINE_STUDIO_C200`). It does not use the legacy image builder as a fallback. Qualification does not install an image.
 
 ## Build a candidate
 
@@ -26,7 +26,7 @@ The smoke uses a non-production port, two disposable Projects, the exact image I
 
 ## Current release status
 
-No live-Project canary or production installation has been verified for Studio.
+Studio v0.6 Stage 1 passed the local live-Project canary and was installed from the same tested image ID. That installation still serves `/mcp`. The source changes for `/anechoic/mcp` have been checked with disposable host runtimes and Linux source overlays, not with a new built image that passed both smoke and live canary. They have not replaced the installed release. See [the candidate connection instructions](../ENGINE_STUDIO_C200/ENGINE_RUNTIME_C201/README.md#connecting-pi-and-codex-to-the-candidate) for the separate Pi and Codex verification and its limits.
 
 Stage 1 covers the Active Model, Active Studio declarations, and Templates used by at least one Active Atom in those scopes. It exposes `query_run`, `atom_lifecycle_create_update_atom`, and `atom_lifecycle_change_atom_status`. Queries accept one DuckDB-parsed `SELECT`, including CTEs, on the selected Project’s native RO connection. Saved SQL, retained Results, pagination, export, and the Console are out of scope. `query_run` returns the complete inline result without a fixed byte cap. Other public response bounds and private settlement correlation are unchanged. Archived migration and unused Templates are deferred.
 

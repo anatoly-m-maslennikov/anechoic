@@ -36,16 +36,8 @@ def installed(root: Path) -> InstalledStartup:
     return InstalledStartup(root / "bin/anechoic-db-kernel", image, *catalogs)
 
 
-def write_session(path, bindings, port):
-    records = []
-    for owner, token in bindings:
-        records.append(
-            {
-                "root": str(owner.admission.project_root),
-                "instance": owner.admission.scope.instance_id,
-                "token": token,
-            }
-        )
+def write_session(path, project_folders, port):
+    records = [{"project_folder": folder} for folder in project_folders]
     pending = path.with_suffix(".pending")
     fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
@@ -56,7 +48,7 @@ def write_session(path, bindings, port):
         pending.unlink()
 
 
-def run(settings, state, package, host, port):
+def run(settings, state, package, host):
     if (
         not canonical_directory(state)
         or state.stat().st_uid != os.getuid()
@@ -86,14 +78,14 @@ def run(settings, state, package, host, port):
         ),
         launch_services=start_services,
         mcp_host=host,
-        mcp_port=port,
-    ) as (owners, bindings, children, database):
+        require_mcp_folders=True,
+    ) as (owners, _bindings, children, database):
         if not owners or children is None or database is None:
             raise ValueError(
                 "Packaged Studio requires at least one enabled Project"
             )
         session = state / "session.json"
-        write_session(session, bindings, children[1].port)
+        write_session(session, children[1].project_folders, children[1].port)
         try:
             while not stopping.wait(0.25):
                 database.require_ready()
@@ -118,14 +110,7 @@ def main():
         default="127.0.0.1",
         help="Explicit C207 listen address inside the container",
     )
-    parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
-    if not 0 <= args.port <= 65535 or (
-        args.port == 0 and args.listen != "127.0.0.1"
-    ):
-        parser.error(
-            "Expected a valid TCP port (0 is available only on loopback)"
-        )
     handler = logging.StreamHandler()
     handler.setFormatter(
         logging.Formatter(
@@ -135,7 +120,7 @@ def main():
     startup_logger.addHandler(handler)
     startup_logger.setLevel(logging.INFO)
     startup_logger.propagate = False
-    run(args.settings, args.state, args.package, args.listen, args.port)
+    run(args.settings, args.state, args.package, args.listen)
 
 
 if __name__ == "__main__":

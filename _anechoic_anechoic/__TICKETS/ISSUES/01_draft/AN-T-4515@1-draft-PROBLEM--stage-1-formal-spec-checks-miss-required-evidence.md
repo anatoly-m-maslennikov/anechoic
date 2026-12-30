@@ -20,7 +20,7 @@ Stage 1 formal Spec checks miss required evidence
 
 ### Prose Claim
 
-The Stage 1 Lean suite passed at `ca9b165492d21db8f3824051f217832d841eebb4`. Targeted controls found four defects and one missing acceptance trace. This Problem tracks all five under [AN-T-4514](../../TASKS/01_draft/AN-T-4514@1-draft-EPIC--rebuild-engine-studio-for-v0-6.md).
+The Stage 1 Lean suite passed at `ca9b165492d21db8f3824051f217832d841eebb4`. Targeted controls found four defects and one missing acceptance trace. This Problem tracks all five under [AN-T-4514](../../TASKS/done/AN-T-4514-EPIC--rebuild-engine-studio-for-v0-6.md).
 
 ## Evidence
 

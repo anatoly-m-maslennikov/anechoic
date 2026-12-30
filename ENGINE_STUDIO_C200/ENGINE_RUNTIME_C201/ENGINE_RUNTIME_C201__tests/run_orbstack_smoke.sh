@@ -8,6 +8,7 @@ fi
 image=$1
 out=$2
 port=$3
+listener_port=7777
 shift 3
 require_tools=false
 effect_cases=
@@ -84,8 +85,8 @@ fi
 name="anechoic-studio-smoke-$$"
 mkdir "$out"
 out=$(cd "$out" && pwd -P)
-fixture="$out/project"
-peer="$out/peer"
+fixture="$out/Project A + 東京"
+peer="$out/Peer Project 汉"
 for root in "$fixture" "$peer"; do
     control="$root/_anechoic_anechoic"
     bucket="$control/01_TIER_1_ARCHITECTURE"
@@ -98,7 +99,17 @@ for root in "$fixture" "$peer"; do
     chmod a+rx "$root" "$control" "$bucket" "$control/LAYER_4_ENGINE_STUDIO_C14"
     chmod a+r "$root/"*.md "$bucket/"*.md
 done
-printf '%s\n' 'enabled_projects = ["/project", "/peer"]' > "$out/settings.toml"
+"$engine_python" -E -B - "$fixture" "$peer" "$listener_port" > "$out/settings.toml" <<'PY'
+import json
+import sys
+
+fixture, peer, listener_port = sys.argv[1:]
+print('enabled_projects = ["/project", "/peer"]')
+print(f"mcp_port = {int(listener_port)}")
+print("[mcp_project_folders]")
+print(f'"/peer" = {json.dumps(peer, ensure_ascii=False)}')
+print(f'"/project" = {json.dumps(fixture, ensure_ascii=False)}')
+PY
 chmod a+rx "$out"
 chmod a+r "$out/settings.toml"
 write_mode=,readonly
@@ -111,7 +122,7 @@ image_id=$(orb image inspect "$image" --format '{{.Id}}')
 [ "$require_tools" = false ] || [ "$image" = "$image_id" ]
 [ "$(orb image inspect "$image_id" --format '{{index .Config.Labels "org.anechoic.runtime.stack"}}')" = studio ]
 printf '%s\n' "$image_id" > "$out/image.id"
-orb run -d --name "$name" -p "127.0.0.1:$port:8000" \
+orb run -d --name "$name" -p "127.0.0.1:$port:$listener_port" \
     --mount "type=bind,source=$fixture,target=/project$write_mode" \
     --mount "type=bind,source=$peer,target=/peer,readonly" \
     --mount "type=bind,source=$fixture/.anechoic_runtime,target=/project/.anechoic_runtime" \
@@ -130,7 +141,7 @@ cleanup() {
 }
 trap cleanup EXIT
 [ "$(orb inspect "$name" --format '{{.Image}}')" = "$image_id" ]
-[ "$(orb port "$name")" = "8000/tcp -> 127.0.0.1:$port" ]
+[ "$(orb port "$name")" = "$listener_port/tcp -> 127.0.0.1:$port" ]
 remaining=180
 until orb exec "$name" test -s /var/lib/anechoic/session.json; do
     [ "$remaining" -gt 0 ] && [ "$(orb inspect "$name" --format '{{.State.Running}}')" = true ] || exit 1
@@ -145,12 +156,12 @@ orb exec "$name" sh -ec '
 '
 if [ "$require_tools" = true ]; then
     "$engine_python" -E -B -m "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.orbstack_mcp_smoke" \
-        "$name" "http://127.0.0.1:$port" --fixture "$fixture" \
+        "$name" "http://127.0.0.1:$port" --fixture "$fixture" --peer-fixture "$peer" \
         --require-tools --effect-cases "$effect_cases" \
         --effect-receipt "$out/verified-effect-cases.json" > "$out/smoke.log" 2>&1
 else
     "$engine_python" -B -m "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.ENGINE_RUNTIME_C201__tests.orbstack_mcp_smoke" \
-        "$name" "http://127.0.0.1:$port" --fixture "$fixture" > "$out/smoke.log" 2>&1
+        "$name" "http://127.0.0.1:$port" --fixture "$fixture" --peer-fixture "$peer" > "$out/smoke.log" 2>&1
 fi
 trap - EXIT
 cleanup

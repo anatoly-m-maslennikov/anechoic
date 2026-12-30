@@ -1,19 +1,26 @@
 """Own C206 and C207 in one container only after C201 settles the Project."""
 
+import json
 import os
 import secrets
 import socket
 import subprocess
 import sys
 from contextlib import ExitStack, contextmanager
-from dataclasses import field
+from dataclasses import field, replace
 from uuid import uuid4
 
 import httpx
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
+from .mcp_project_folders import private_mcp_bindings
 from .project_tool_http import tool_bridge
+
+_SERVICE_MODULES = {
+    "backend": "ENGINE_STUDIO_C200.API_BACKEND_C206._resident_entry",
+    "mcp": "ENGINE_STUDIO_C200.MCP_C207._resident_entry",
+}
 
 
 @dataclass(
@@ -30,6 +37,7 @@ class Child:
     port: int
     launch_id: str
     token: str = field(repr=False)
+    project_folders: tuple[str, ...] = ()
 
 
 def _stop(process):
@@ -44,8 +52,19 @@ def _launch(owned, service, host, port, level, extra):
         listener.bind((host, port))
         listener.listen()
         address = listener.getsockname()[1]
+        private = {
+            "ANECHOIC_MCP_BINDINGS",
+            "ANECHOIC_TOOL_PORT",
+            "ANECHOIC_BACKEND_PORT",
+            "ANECHOIC_BACKEND_LAUNCH",
+            "ANECHOIC_BACKEND_HEALTH_TOKEN",
+        }
         env = {
-            **os.environ,
+            **{
+                key: value
+                for key, value in os.environ.items()
+                if key not in private
+            },
             **extra,
             "ANECHOIC_LOG_LEVEL": level,
             "ANECHOIC_SERVICE_LAUNCH": launch_id,
@@ -56,8 +75,7 @@ def _launch(owned, service, host, port, level, extra):
             sys.executable,
             "-B",
             "-m",
-            f"{__package__}.service_process",
-            service,
+            _SERVICE_MODULES[service],
             str(fd),
         ]
         process = subprocess.Popen(argv, pass_fds=(fd,), env=env)
@@ -92,6 +110,7 @@ def start_services(
     mcp_port=0,
     log_level="INFO",
     project_bindings=(),
+    project_folders=None,
     tools=None,
 ):
     """Launch one Backend and then one MCP. Do not retry a refused child."""
@@ -99,6 +118,7 @@ def start_services(
         project is owner for project, _ in project_bindings
     ):
         raise ValueError("Services require the admitted Project tool bindings")
+    selections = private_mcp_bindings(project_bindings, project_folders)
     with ExitStack() as owned:
         port = owned.enter_context(tool_bridge(project_bindings, tools=tools))
         routing = {"ANECHOIC_TOOL_PORT": str(port)}
@@ -111,11 +131,11 @@ def start_services(
             mcp_port,
             log_level,
             {
-                **routing,
+                "ANECHOIC_MCP_BINDINGS": json.dumps(selections),
                 "ANECHOIC_BACKEND_PORT": str(backend.port),
                 "ANECHOIC_BACKEND_LAUNCH": backend.launch_id,
                 "ANECHOIC_BACKEND_HEALTH_TOKEN": backend.token,
             },
         )
         _await_health("MCP", mcp)
-        yield backend, mcp
+        yield backend, replace(mcp, project_folders=tuple(selections))

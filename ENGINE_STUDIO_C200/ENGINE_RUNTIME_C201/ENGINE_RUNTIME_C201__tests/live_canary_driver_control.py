@@ -1,6 +1,7 @@
 """No-live disposable controls for the private live-canary driver."""
 
 import subprocess
+import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -108,7 +109,8 @@ def check_candidate_command_is_scoped():
             "studio-live-canary-control",
             "-p",
         )
-        assert "127.0.0.1:18870:8000" in command
+        assert "127.0.0.1:18870:7777" in command
+        assert "--port" not in command
         assert f"type=bind,source={project},target=/project" in command
         assert (
             f"type=bind,source={database_home},target=/project/.anechoic_runtime"
@@ -134,16 +136,22 @@ def check_candidate_command_is_scoped():
 
 
 def check_session_requires_exact_transport_binding():
-    binding = {
-        "root": "/project",
-        "instance": "instance",
-        "token": "secret-not-printed",
-    }
-    complete = {"port": 8000, "projects": [binding]}
-    assert driver._selected_binding(complete) == binding
+    project = Path("/host/Project with spaces")
+    binding = {"project_folder": str(project)}
+    complete = {"port": 7777, "projects": [binding]}
+    assert driver._selected_binding(complete, project) == binding
     for malformed, message in (
-        ({**complete, "port": 8001}, "issued transport port"),
+        ({**complete, "port": 8000}, "issued transport port"),
         ({**complete, "projects": []}, "exact intended Projects"),
+        ({**complete, "token": "private"}, "transport session"),
+        (
+            {**complete, "projects": [{"project_folder": "/project"}]},
+            "exact independent Projects",
+        ),
+        (
+            {**complete, "projects": [{**binding, "instance": "private"}]},
+            "exact Project transport binding",
+        ),
         (
             {**complete, "projects": [{**binding, "token": ""}]},
             "exact Project transport binding",
@@ -155,7 +163,9 @@ def check_session_requires_exact_transport_binding():
     ):
         _expect(
             driver.CanaryDriverError,
-            lambda malformed=malformed: driver._selected_binding(malformed),
+            lambda malformed=malformed: driver._selected_binding(
+                malformed, project
+            ),
             message,
         )
 
@@ -211,9 +221,10 @@ def check_required_teardown_failure_blocks_acceptance():
 def check_database_cleanup_follows_confirmed_teardown():
     _check_database_cleanup(fail_teardown=False)
     _check_database_cleanup(fail_teardown=True)
+    _check_database_cleanup(fail_teardown=False, bad_mapping=True)
 
 
-def _check_database_cleanup(*, fail_teardown):
+def _check_database_cleanup(*, fail_teardown, bad_mapping=False):
     with TemporaryDirectory(prefix="studio-live-canary-driver-") as temporary:
         root = Path(temporary)
         project, control, component = _scope(root)
@@ -236,6 +247,29 @@ def _check_database_cleanup(*, fail_teardown):
         def verify_cleanup(*args, **kwargs):
             assert teardown.call_count == 1 and not database_home.exists()
 
+        def launch(*arguments, capture=False):
+            assert capture
+            if arguments[0] == "port":
+                assert arguments == ("port", "candidate-id")
+                listener = 8000 if bad_mapping else 7777
+                return f"{listener}/tcp -> 127.0.0.1:18870"
+            assert arguments[0] == "run"
+            assert "127.0.0.1:18870:7777" in arguments
+            assert _IMAGE in arguments and "--port" not in arguments
+            prefix = "type=bind,source="
+            suffix = ",target=/etc/anechoic/settings.toml,readonly"
+            (mount,) = (
+                argument for argument in arguments if argument.endswith(suffix)
+            )
+            settings = Path(mount.removeprefix(prefix).removesuffix(suffix))
+            assert str(project) != "/project"
+            assert tomllib.loads(settings.read_bytes().decode("utf-8")) == {
+                "enabled_projects": ["/project"],
+                "mcp_port": 7777,
+                "mcp_project_folders": {"/project": str(project)},
+            }
+            return "candidate-id"
+
         teardown = MagicMock(side_effect=teardown_effect)
         record = log.__enter__.return_value.record
         record.side_effect = verify_cleanup
@@ -245,20 +279,18 @@ def _check_database_cleanup(*, fail_teardown):
             patch.object(driver, "_inspect_candidate"),
             patch.object(driver, "_verify_write_scope"),
             patch.object(driver, "mkdtemp", return_value=str(database_home)),
-            patch.object(driver, "_docker", return_value="candidate-id"),
-            patch.object(driver, "_session"),
+            patch.object(driver, "_docker", side_effect=launch),
             patch.object(
                 driver,
-                "_selected_binding",
+                "_session",
                 return_value={
-                    "root": "/project",
-                    "instance": "project-instance",
-                    "token": "fixture-token-not-evidence",
+                    "port": 7777,
+                    "projects": [{"project_folder": str(project)}],
                 },
             ),
             patch.object(driver, "Evidence", return_value=log),
             patch.object(driver, "CanaryFiles"),
-            patch.object(driver, "check_session"),
+            patch.object(driver, "check_session") as request,
             patch.object(driver, "_teardown_candidate", teardown),
         ):
             arguments = (
@@ -272,6 +304,19 @@ def _check_database_cleanup(*, fail_teardown):
                 18870,
                 8000,
             )
+            if bad_mapping:
+                _expect(
+                    driver.CanaryDriverError,
+                    lambda: driver.run(*arguments),
+                    "exact loopback MCP port",
+                )
+                request.assert_not_called()
+                teardown.assert_called_once_with(
+                    teardown.call_args.args[0], required=False
+                )
+                record.assert_not_called()
+                assert database_home.is_dir()
+                return
             if fail_teardown:
                 _expect(
                     driver.CanaryDriverError,
@@ -280,6 +325,15 @@ def _check_database_cleanup(*, fail_teardown):
                 )
             else:
                 driver.run(*arguments)
+            assert request.call_count == 1
+            assert request.call_args.args == (
+                str(project),
+                "http://127.0.0.1:18870",
+            )
+            assert request.call_args.kwargs["runtime_root"] == "/project"
+            assert request.call_args.kwargs["check_local_effects"].args == (
+                project,
+            )
         assert teardown.call_count == 1 and teardown.call_args.kwargs == {
             "required": True
         }
@@ -295,7 +349,6 @@ def _check_database_cleanup(*, fail_teardown):
                 image_id=_IMAGE,
                 stage1_cases_sha256="plan",
                 project_root=str(project),
-                project_instance="project-instance",
                 component_id="C14",
                 container_id="candidate-id",
                 candidate_port=18870,

@@ -256,7 +256,7 @@ def generate(root: Path) -> dict:
     """Return the only native release case supported by checked Active authority."""
     root = root.resolve(strict=True)
     active = [
-        _active_authority(root, _RUNTIME_SPEC, "AN-S-5308@12"),
+        _active_authority(root, _RUNTIME_SPEC, "AN-S-5308@14"),
         _active_authority(root, _ENDPOINT_SPEC, "AN-S-5330@6"),
         _active_authority(root, _SCHEMA_SPEC, "AN-S-5354@5"),
     ]

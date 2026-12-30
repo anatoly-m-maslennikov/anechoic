@@ -7,15 +7,15 @@ tier: 1
 context:
   template: component_declaration
   viewpoint: SWE
-state:
-  status: active
-  version: 7
-  updated_at: '2026-12-25T08:02:27Z'
 relations:
   IS_REPLACEMENT_FOR:
   - AN-S-5314@6
+  - AN-S-5314@7
+state:
+  status: archived
+  version: 8
+  updated_at: '2026-12-29T16:25:51+00:00'
 ---
-
 ## Summary
 
 Declare MCP
@@ -29,6 +29,12 @@ lifecycle tools and C221's `query_run`, selected and forwarded through C206.
 MCP's calls and imports do not widen. C206 forwards inline queries and
 only delegates lifecycle file effects; MCP must not call C221 or C218 directly.
 The Console remains outside this release.
+
+C207 serves public Streamable HTTP MCP at `http://<ip>:<port>/anechoic/mcp`
+for GET, POST, and DELETE. `/mcp` is not a supported MCP route. Keep the
+explicit Project selection, existing authentication, catalog and invocation
+behavior, and selected C206 relay unchanged. The health and private relay
+routes do not move.
 
 ## Formal Identity
 

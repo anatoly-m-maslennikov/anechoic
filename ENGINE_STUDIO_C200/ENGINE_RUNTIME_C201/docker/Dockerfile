@@ -92,5 +92,5 @@ RUN cd /opt/anechoic \
     && sha256sum -c SHA256SUMS >/dev/null \
     && lean/bin/lean --version
 RUN /opt/venv/bin/python -B -m ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.runtime_start__shared --help
-EXPOSE 8000
+EXPOSE 7777
 ENTRYPOINT ["/opt/venv/bin/python", "-B", "-m", "ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.runtime_start__shared"]

@@ -145,9 +145,70 @@ under `/var/lib/anechoic`. For this fresh smoke, prepare an empty
 mount only that subdirectory writable if the Project sources are read-only.
 Use new disposable Projects for fresh smoke. The default retained branch
 checks the existing file identity, owner catalogs, Model and projection
-layout without recreating them. The mode-0600 session file is ephemeral and
-contains Project credentials; do not copy it to logs or share its contents.
-Use the exact-IID runner below, not a mutable tag.
+layout without recreating them. Use the exact-IID runner below, not a mutable
+tag.
+
+In the trusted Runtime settings, pair each enabled container root with the
+full absolute, canonical host folder used as that bind mount's source:
+
+```toml
+enabled_projects = ["/project"]
+mcp_port = 7777
+
+[mcp_project_folders]
+"/project" = "/Users/operator/Work/My Project"
+```
+
+Every enabled root needs one explicit, distinct host path. `mcp_port` is the
+container's MCP listener port and defaults to `7777` when omitted. Use a
+positive integer from `1` through `65535`. There is no `--port` override and
+no fallback after a failed bind. For Docker port forwarding, give Studio
+`--listen 0.0.0.0` inside the container and publish only on host loopback.
+For example, `-p 127.0.0.1:18870:7777` exposes the default container
+listener at host port `18870`; use the host port in the client URL. If you
+set a different `mcp_port`, change the container side of the mapping.
+The installed Stage 1 container keeps its original
+`127.0.0.1:7777 → 8000` mapping until a tested replacement.
+
+Do not change the container roots, Project mounts or databases just to
+change the public URL. The mode-0600 `session.json` reports the actual
+bound listener port and host folders, not tokens or Runtime instance IDs.
+
+### Connecting Pi and Codex to the candidate
+
+Use the Streamable HTTP URL for the selected host Project and client session:
+
+```text
+http://127.0.0.1:<port>/anechoic/mcp?project_folder=%2FUsers%2Foperator%2FWork%2FMy%20Project&session_id=<encoded-client-session-id>
+```
+
+Percent-encode both values. Put the full host folder and the actual client
+session ID in the URL at registration, not in tool arguments or custom
+headers. Keep both values fixed throughout that MCP transport session. Do
+not send a public bearer header or Runtime instance ID. The MCP library
+still manages its separate transport session ID. Publish only on trusted
+host loopback. Do not fall back to the bare URL or `/mcp`. `/health` and
+private relay credentials remain separate.
+
+- **Pi 1.12.0:** At `session_start`, an adapter can register `Anechoic` for
+  Codemode using the explicitly selected host folder and
+  `ctx.sessionManager.getSessionId()`. Do not substitute the working directory
+  or register one static URL across sessions. Two disposable Pi sessions
+  returned different selected Project rows inline; this does not install an
+  adapter or change Pi's saved configuration.
+- **Codex 0.180.0 app-server:** Do not use a shared
+  `config/value/write` followed by `config/mcpServer/reload` for multiple
+  threads. In a two-thread test, a call from the first thread used the second
+  thread's URL after reload. For an already persisted, unsubscribed thread,
+  the disposable test instead used `thread/resume` with that thread's ID and
+  `config.mcp_servers.anechoic.url`; two resumed threads read their own
+  Projects from the same app-server. This does not cover new empty threads,
+  currently active threads, or ordinary Codex startup. Do not create a turn
+  just to make a thread resumable. The legacy C65 installer and C49 hook do
+  not support this URL contract as-is.
+
+These client checks use disposable Runtime instances. They do not qualify
+or install a replacement for the existing Stage 1 release.
 
 ### Packaged MCP tool gate
 

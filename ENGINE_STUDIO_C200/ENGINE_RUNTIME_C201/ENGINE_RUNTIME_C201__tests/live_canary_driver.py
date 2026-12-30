@@ -22,7 +22,12 @@ from ..project_discovery import declaration_selection
 from .live_canary_cleanup import CanaryFiles, Evidence
 from .live_canary_receipts import verify_receipts
 from .local_mcp_atom_effects import check_atom_effects
-from .orbstack_mcp_smoke import check_session, session_bindings
+from .orbstack_mcp_smoke import (
+    PACKAGED_MCP_PORT,
+    check_session,
+    session_bindings,
+    studio_settings,
+)
 from .stage1_effect_cases import Stage1EffectCases
 
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
@@ -120,7 +125,7 @@ def _launch_command(
         "--name",
         container,
         "-p",
-        f"127.0.0.1:{port}:8000",
+        f"127.0.0.1:{port}:{PACKAGED_MCP_PORT}",
         "--mount",
         f"type=bind,source={project},target=/project",
         "--mount",
@@ -170,13 +175,23 @@ def _session(state, child, timeout=120):
     raise CanaryDriverError("Candidate did not publish its transport session")
 
 
-def _selected_binding(session):
+def _selected_binding(session, project):
     try:
-        return session_bindings(session, {"/project"}, expected_port=8000)[
-            "/project"
-        ]
+        folder = str(project)
+        return session_bindings(
+            session, {folder}, expected_port=PACKAGED_MCP_PORT
+        )[folder]
     except RuntimeError as error:
         raise CanaryDriverError(str(error)) from error
+
+
+def _verify_publication(child, host_port):
+    if _docker("port", child, capture=True) != (
+        f"{PACKAGED_MCP_PORT}/tcp -> 127.0.0.1:{host_port}"
+    ):
+        raise CanaryDriverError(
+            "Candidate did not publish its exact loopback MCP port"
+        )
 
 
 def _teardown_candidate(container, *, required):
@@ -308,7 +323,10 @@ def run(
         settings, state = scratch / "settings.toml", scratch / "state"
         state.mkdir(mode=0o700)
         settings.write_text(
-            'enabled_projects = ["/project"]\n', encoding="utf-8"
+            studio_settings(
+                {"/project": str(project)}, mcp_port=PACKAGED_MCP_PORT
+            ),
+            encoding="utf-8",
         )
         _database_mountpoint(project)
         database_home = Path(mkdtemp(prefix="studio-live-canary-db-")).resolve(
@@ -332,7 +350,8 @@ def run(
                 raise CanaryDriverError(
                     "Docker did not return a canary container ID"
                 )
-            binding = _selected_binding(_session(state, child))
+            _selected_binding(_session(state, child), project)
+            _verify_publication(child, candidate_port)
             with Evidence(
                 Path(source_root).resolve(strict=True), uuid4().hex
             ) as evidence:
@@ -340,7 +359,7 @@ def run(
                     project, control, component_directory, evidence
                 )
                 check_session(
-                    binding,
+                    str(project),
                     f"http://127.0.0.1:{candidate_port}",
                     require_tools=True,
                     check_local_effects=partial(
@@ -351,7 +370,7 @@ def run(
                         stage1_cases=cases,
                     ),
                     stage1_cases=cases,
-                    project_host_path=project,
+                    runtime_root="/project",
                 )
                 cases.complete()
                 teardown_attempted = True
@@ -367,7 +386,6 @@ def run(
                     image_id=image_id,
                     stage1_cases_sha256=cases.plan_sha256,
                     project_root=str(project),
-                    project_instance=binding["instance"],
                     component_id=component_id,
                     container_id=child,
                     candidate_port=candidate_port,

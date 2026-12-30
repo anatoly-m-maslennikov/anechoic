@@ -7,15 +7,16 @@ tier: 1
 context:
   template: component_declaration
   viewpoint: SWE
-state:
-  status: active
-  version: 12
-  updated_at: '2026-12-29T01:30:50Z'
 relations:
   IS_REPLACEMENT_FOR:
   - AN-S-5308@11
+  - AN-S-5308@12
+  - AN-S-5308@13
+state:
+  status: active
+  version: 14
+  updated_at: '2026-12-29T18:52:50+00:00'
 ---
-
 ## Summary
 
 Declare Engine Runtime
@@ -62,8 +63,39 @@ registration via EP39; stop settlement requires correlated removal and
 settled work, not a stop request or lost reply. Neither EP38 nor EP39 controls
 the shared watcher or process. No second capture/registration, post-load
 refresh, or adoption exchange. C221 reads the selected DB for `query_run`;
-C218 lifecycle file effects are separate. Backend and MCP contracts and
-routing are unchanged by this Component draft.
+C218 lifecycle file effects are separate.
+
+For an MCP-serving launch, require the explicit `mcp_project_folders` table
+in the trusted Global Runtime settings. Keys are the exact canonical roots
+from `enabled_projects` in the Runtime namespace. Each value is the exact
+canonical absolute Project folder path on the client host, supplied by the
+trusted launcher from the matching mount, not read from network input.
+Validate the table against the enabled roots before preparing Projects or
+opening databases: require each root exactly once, one distinct host folder
+per root, no extra roots, and no implicit identity mapping. A host-native
+launcher can state the same path on both sides explicitly. This mapping
+does not change Project, control, database or EP38/EP39 scope.
+
+From that same Global Runtime settings snapshot, read the optional top-level
+`mcp_port`. Use the integer `7777` only when the property is absent. Accept
+integers from 1 through 65535. Refuse zero, malformed, out-of-range, Boolean
+or string values before admitting any Project or opening a database. A
+disposable native fixture allocates a loopback port outside the Runtime and
+supplies its positive number explicitly. No separate command-line port override, retry or
+fallback port. Project Config is not the source of this setting.
+
+After the ordinary starts succeed, bind the host paths to the matching
+private admitted Project bindings for C207 and start the MCP listener on
+the checked settings port; credentials and Runtime instance IDs remain
+internal. The launch session record reports the actual bound MCP port and
+host folders, not Project credentials or Runtime instances. A separate
+host publisher may select a different host port but routes to the exact
+configured container listener and preserves trusted loopback publication.
+Do not change the installed Stage 1 host `7777` to container `8000` mapping
+until a new candidate passes the required local release and its installation
+is authorized. The user-facing MCP path and selector do not change. Do not derive an
+authoritative path from HTTP, infer an alias, expose a Docker control socket
+or change the C206/C201 private tool routing or settlement.
 
 ## Formal Identity
 
@@ -186,5 +218,24 @@ example (descriptor : c201_project_runtime_descriptor) :
   simp [owns_project_queue, project_queue]
 
 example : project_build_hash_check_ms = 100 := rfl
+
+
+inductive McpListenerPortSetting where
+  | absent
+  | integer (value : Int)
+  | malformed
+
+def mcp_listener_port : McpListenerPortSetting → Option Nat
+  | .absent => some 7777
+  | .malformed => none
+  | .integer n => if 1 ≤ n && n ≤ 65535 then some n.toNat else none
+
+#guard mcp_listener_port .absent == some 7777
+#guard mcp_listener_port (.integer 17870) == some 17870
+#guard (mcp_listener_port (.integer 0)).isNone
+#guard (mcp_listener_port .malformed).isNone
+#guard (mcp_listener_port (.integer (-1))).isNone
+#guard mcp_listener_port (.integer 65535) == some 65535
+#guard (mcp_listener_port (.integer 65536)).isNone
 
 ```

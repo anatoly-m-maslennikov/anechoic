@@ -92,10 +92,20 @@ def _git_repository(root, generated_plan, native_plan):
         dest.write_bytes((_CHECKOUT / relative).read_bytes())
     _write(
         root / _TESTS / "orbstack_mcp_smoke.py",
-        "import sys\nfrom pathlib import Path\n"
+        "import sys\nimport tomllib\nfrom pathlib import Path\n"
         "args = sys.argv\n"
+        'assert args[2] == "http://127.0.0.1:9876"\n'
+        'fixture = Path(args[args.index("--fixture") + 1])\n'
+        'peer = Path(args[args.index("--peer-fixture") + 1])\n'
         'build = Path(args[args.index("--effect-cases") + 1]).parent\n'
         'out = Path(args[args.index("--effect-receipt") + 1])\n'
+        'assert fixture == out.parent / "Project A + 東京" and peer == out.parent / "Peer Project 汉"\n'
+        "assert all(path == path.resolve(strict=True) and path.is_dir() "
+        "for path in (fixture, peer))\n"
+        'settings = tomllib.loads((out.parent / "settings.toml").read_text(encoding="utf-8"))\n'
+        'assert settings == {"enabled_projects": ["/project", "/peer"], "mcp_port": 7777, '
+        '"mcp_project_folders": {"/project": str(fixture), "/peer": str(peer)}}\n'
+        'assert list(settings["mcp_project_folders"]) == ["/peer", "/project"]\n'
         'out.write_bytes((build / "local-tools/verified-effect-cases.json").read_bytes())\n'
         'print("MCP effect control")\n',
     )
@@ -228,11 +238,16 @@ case "$1" in
         '{{{{.State.ExitCode}}}}') echo 0 ;;
         *) exit 99 ;;
     esac ;;
-    port) echo '8000/tcp -> 127.0.0.1:9876' ;;
+    port) echo '7777/tcp -> 127.0.0.1:9876' ;;
     logs) printf '%s\\n' ' C201 INFO start_project done ' ' C201 INFO start_project done ' \\
         ' C201 INFO start_shared_services done ' 'Application shutdown complete' \\
         'Application shutdown complete' ;;
-    run|rm) echo simulated-container ;;
+    run)
+        [ "$5 $6" = "-p 127.0.0.1:9876:7777" ]
+        case " $* " in *' --port '*) exit 99 ;; esac
+        echo simulated-container
+        ;;
+    rm) echo simulated-container ;;
     exec|stop) : ;;
     *) exit 99 ;;
 esac

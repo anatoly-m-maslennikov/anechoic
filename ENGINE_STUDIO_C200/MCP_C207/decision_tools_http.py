@@ -8,6 +8,7 @@ from mcp import types
 from mcp.shared.exceptions import MCPError
 
 from ..API_BACKEND_C206.service__shared import RELEASE_NAMES
+from .project_selection import BINDING_SCOPE_KEY, ProjectBinding
 
 
 class DecisionToolsHttp:
@@ -17,17 +18,23 @@ class DecisionToolsHttp:
     async def forward(self, context, *, body=None):
         """Relay one request without timing out the owner's settlement."""
         request = context.request
-        if request is None or not request.url.query:
+        binding = (
+            None if request is None else request.scope.get(BINDING_SCOPE_KEY)
+        )
+        if not isinstance(binding, ProjectBinding):
             raise MCPError(
-                types.INVALID_PARAMS, "Expected explicit Project selection"
+                types.INVALID_PARAMS, "Expected admitted Project selection"
             )
-        headers = {"Authorization": request.headers.get("authorization", "")}
+        headers = {"Authorization": f"Bearer {binding.token}"}
         async with httpx.AsyncClient(trust_env=False, timeout=None) as client:  # noqa: S113
             try:
                 reply = await client.request(
                     "GET" if body is None else "POST",
                     self.url,
-                    params=request.url.query,
+                    params={
+                        "root": binding.root,
+                        "instance": binding.instance,
+                    },
                     headers=headers,
                     json=body,
                 )

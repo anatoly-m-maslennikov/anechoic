@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic_ns
 
 STUDIO = Path("ENGINE_STUDIO_C200")
 BLUEPRINT = Path(
@@ -483,6 +484,29 @@ def verify_canon_context(
     return inventory_digest
 
 
+def _phase_start():
+    """Sample the clock without making timing a stage prerequisite."""
+    try:
+        return monotonic_ns()
+    except OSError, RuntimeError:
+        return None
+
+
+def _record_phase(phase, started):
+    """Write an unbuffered timing line without changing stage settlement."""
+    if started is None:
+        return
+    try:
+        elapsed_ms = (monotonic_ns() - started) // 1_000_000
+        if elapsed_ms >= 0:
+            os.write(
+                sys.stderr.fileno(),
+                f"phase={phase} elapsed_ms={elapsed_ms}\n".encode("ascii"),
+            )
+    except AttributeError, OSError, RuntimeError, ValueError:
+        return
+
+
 def prepare(
     repo, lean_root, output, work, *, verified_model=None, architecture=None
 ):
@@ -502,6 +526,7 @@ def prepare(
     formal = studio / "_SPEC/FORMAL_LEAN"
     work.mkdir()
     output.mkdir()
+    started = _phase_start()
     model, model_package = output / "model.json", output / "model-package"
     if verified_model is None:
         run(
@@ -551,6 +576,8 @@ def prepare(
         raise ValueError(
             "Linux Model differs from the Model checked by Static"
         )
+    _record_phase("model", started)
+    started = _phase_start()
     rule_logs = work / "rules"
     run(
         sys.executable,
@@ -563,9 +590,11 @@ def prepare(
     rules = output / "rule-package"
     baseline = rule_logs / "runs/baseline"
     stage_rule_package(baseline, rules)
+    _record_phase("rules", started)
     if architecture is not None:
         from ._linux_architecture import compile_and_seal
 
+        started = _phase_start()
         compile_and_seal(
             architecture,
             modules,
@@ -576,6 +605,8 @@ def prepare(
             work / "architecture-closure",
             output / "architecture-imports",
         )
+        _record_phase("architecture", started)
+    started = _phase_start()
     build_formal(
         formal,
         studio,
@@ -585,6 +616,8 @@ def prepare(
         output / "formal-package",
         work,
     )
+    _record_phase("formal", started)
+    started = _phase_start()
     run(
         sys.executable,
         "-B",
@@ -595,6 +628,8 @@ def prepare(
         output,
         cwd=repo,
     )
+    _record_phase("projection", started)
+    started = _phase_start()
     stage_schema(studio, output / "atoms")
     shutil.copytree(
         lean_root,
@@ -610,6 +645,7 @@ def prepare(
     (output / "SHA256SUMS").write_text(
         "\n".join(inventory) + "\n", encoding="utf-8"
     )
+    _record_phase("final-staging", started)
     print(f"PASS prepared context: {len(inventory)} hashed files", flush=True)
 
 

@@ -8,9 +8,9 @@ context:
   template: task
   label: Epic
 state:
-  status: draft
+  status: done
   version: 1
-  updated_at: '2026-12-27T14:13:22Z'
+  updated_at: '2026-12-29T14:38:40Z'
 ---
 
 ## Summary
@@ -86,9 +86,9 @@ Stage 1; no new public tool, export, or retained Results API is added.
 
 ### Stage 1 execution checkpoint
 
-**Status: not released.** These are the remaining release steps, not new
-scope or a second Spec. Evidence from a diagnostic or Draft review does
-not qualify the packaged candidate.
+**Status: released locally.** The checkpoint below records the earlier
+release plan. See [Definition of Done](#definition-of-done) for the
+completed release and its evidence.
 
 **Authoring and indexing are independent.** The Atom Revision Lifecycle Tools
 confirm their own file effects without waiting for indexing or consulting a
@@ -520,7 +520,7 @@ builders, and the lifecycle tools through Backend and MCP.
 Local Lean, Foundation, and conformance receipts support this handoff.
 Stage 1 acceptance still requires the linked Rust database checks,
 SQL-to-Model parity, bound source evidence, and the disposable Project
-trace. See [AN-T-4516 · Stage 1 MVP handoff](AN-T-4514@1-draft-EPIC--rebuild-engine-studio-for-v0-6/ASSETS/01_draft/AN-T-4516@1-draft-WORK_REPORT--hand-off-the-v0-6-stage-1-mvp.md).
+trace. See [AN-T-4516 · Stage 1 MVP handoff](AN-T-4514-EPIC--rebuild-engine-studio-for-v0-6/ASSETS/01_draft/AN-T-4516@1-draft-WORK_REPORT--hand-off-the-v0-6-stage-1-mvp.md).
 
 ### Stage 1 runtime limits
 
@@ -1646,19 +1646,24 @@ Re-review of the boundary candidate: the full Stage 1 verifier passed and reject
 
 ## Definition of Done
 
-- [ ] Current Stage 1 Spec is Active at exact revisions; every default
-  builder selects Active build authority and preserves non-Active history
-  as data where specified.
-- [ ] One frozen checkout passes configured Static and proves that every
-  non-Static release case comes from the current Active Spec. Full suite
-  wall time is recorded against the 15-minute target.
-- [ ] Actual host query/lifecycle effects, registered native startup, and
-  exact-image packaged effects and Project isolation pass; immutable IID
-  and receipts agree with the frozen checkout.
-- [ ] Exact-image live canary verifies effects and cleanup; the same IID is
-  manually installed and the selected production Project is verified Ready.
-- [ ] Completion audit records explicit evidence and the work is committed
-  locally without a remote push. Unverified obligations remain open.
+- [x] The exact Active Stage 1 revisions ship the Canonical Model only.
+  Authored Project Config stays intact and unapplied; history is preserved.
+- [x] Freeze `0bc9cd184a6fb5376ad741ce11a61534c946986d` passed configured
+  Static, Formal, Active-Spec case provenance, host effects and native startup.
+  The measured release suite took **36m 10s**, missing the 15-minute target.
+- [x] The Linux ARM64 image
+  `sha256:f29e5af331db87fd65c4e5373bd0f61f9d1bd679d641c50af613e6426fe845f5`
+  passed packaged smoke and live canary on the same IID. Both runs verified
+  all five effects and a complete query over 4 KiB inline. Smoke verified
+  isolation between two Projects; canary verified cleanup.
+- [x] The tested IID was installed on OrbStack at `127.0.0.1:7777`. The
+  exact three tools and the selected Project's inline read-only query passed.
+  A later production lifecycle probe verified create, status change, revise,
+  and copy with temporary Atoms; cleanup was verified. No Project Ready gate
+  applies under `AN-S-4737@6` and `AN-S-3292@16`.
+- [x] The [local release audit](/private/tmp/anechoic-stage1-0bc9cd184a.u2Kp7bzQ/RELEASE-AUDIT.md)
+  maps the configured gates, cleanup, installation and timing to receipts.
+  The release source was committed locally and not pushed.
 
 ### Historical completion checklist (not the release gate)
 
@@ -1692,5 +1697,6 @@ Keep the affected gate open when evidence is missing or an in-scope claim
 is violated or unverified. Track extended failure scenarios in AN-T-4515;
 keep Stage 1's focused Contract checks and declared refusals in scope.
 
-Continue with [AN-T-4517 · Stage 2](AN-T-4517@1-draft-EPIC--deliver-the-v0-6-stage-2-realization-graph.md) and
-[AN-T-4518 · Stage 3](AN-T-4518@1-draft-EPIC--deliver-the-v0-6-stage-3-studio-tools-and-console.md) in their own Epics.
+Continue with [AN-T-4521 · Studio consolidation](../in_work/AN-T-4521-EPIC--consolidate-studio-after-the-stage-1-release.md).
+[AN-T-4517 · Stage 2](../01_draft/AN-T-4517@1-draft-EPIC--deliver-the-v0-6-stage-2-realization-graph.md) and
+[AN-T-4518 · Stage 3](../01_draft/AN-T-4518@1-draft-EPIC--deliver-the-v0-6-stage-3-studio-tools-and-console.md) keep their own scope.

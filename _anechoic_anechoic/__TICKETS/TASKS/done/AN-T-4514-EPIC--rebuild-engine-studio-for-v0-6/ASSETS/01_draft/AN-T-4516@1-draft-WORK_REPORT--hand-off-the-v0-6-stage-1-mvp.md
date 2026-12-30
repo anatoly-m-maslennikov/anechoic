@@ -26,7 +26,7 @@ Hand off the v0.6 Stage 1 MVP
 Start from local `amm/dev` at formal verification baseline `9c8009e04490200e7c02755e152af28c6b235a1e`.
 Use the default Active Programmatic Beta selection. It contains 37 callable
 Endpoints and the bootstrap Seed. The
-[Epic](../../../AN-T-4514@1-draft-EPIC--rebuild-engine-studio-for-v0-6.md) owns the MVP scope and Definition of Done.
+[Epic](../../../AN-T-4514-EPIC--rebuild-engine-studio-for-v0-6.md) owns the MVP scope and Definition of Done.
 
 C211 uses one narrow Loader. Reuse compatible C30 parser and watcher
 pieces and the C59 path-delta pattern. C211 receives the shared watcher
@@ -95,7 +95,7 @@ The shared section, per-Declaration, and whole-inventory reporting
 proposal remains in the formal review. Extended failure evidence stays in
 [AN-T-4515](../../../../../ISSUES/01_draft/AN-T-4515@1-draft-PROBLEM--stage-1-formal-spec-checks-miss-required-evidence.md).
 
-[AN-T-4517 · Stage 2](../../../AN-T-4517@1-draft-EPIC--deliver-the-v0-6-stage-2-realization-graph.md) owns the Implementation Loader,
+[AN-T-4517 · Stage 2](../../../../01_draft/AN-T-4517@1-draft-EPIC--deliver-the-v0-6-stage-2-realization-graph.md) owns the Implementation Loader,
 SQL-queryable Realization Graph, and DuckPGQ.
-[AN-T-4518 · Stage 3](../../../AN-T-4518@1-draft-EPIC--deliver-the-v0-6-stage-3-studio-tools-and-console.md) owns IWE Console, automatic
+[AN-T-4518 · Stage 3](../../../../01_draft/AN-T-4518@1-draft-EPIC--deliver-the-v0-6-stage-3-studio-tools-and-console.md) owns IWE Console, automatic
 conformance publication, and the Component and Spec Bind editing tools.

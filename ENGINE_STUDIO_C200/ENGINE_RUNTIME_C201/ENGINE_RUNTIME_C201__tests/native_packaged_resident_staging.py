@@ -144,19 +144,21 @@ def check_resident_services(state, residents, ports, publications):
         owner.admission.scope.instance_id: port
         for owner, port in zip(residents, ports, strict=True)
     }
+    project_folders = {
+        str(owner.admission.project_root): str(owner.admission.project_root)
+        for owner in residents
+    }
     with start_services(
-        residents[0], project_bindings=bindings, tools=tools
+        residents[0],
+        project_bindings=bindings,
+        project_folders=project_folders,
+        tools=tools,
     ) as children:
         backend, mcp = children
-        for (owner, token), publication in zip(
-            bindings, publications, strict=True
-        ):
+        assert set(mcp.project_folders) == set(project_folders.values())
+        for owner, publication in zip(residents, publications, strict=True):
             assert owner.readiness == publication
-            project = {
-                "root": str(owner.admission.project_root),
-                "instance": owner.admission.scope.instance_id,
-                "token": token,
-            }
+            project = project_folders[str(owner.admission.project_root)]
             _check_ready_session(
                 project,
                 f"http://127.0.0.1:{mcp.port}",
@@ -164,8 +166,6 @@ def check_resident_services(state, residents, ports, publications):
                 check_local_effects=partial(
                     check_project_query, basis=publication.job.model_basis
                 ),
-                stage1_cases=None,
-                project_host_path=None,
             )
         assert backend.process.poll() is None and mcp.process.poll() is None
     assert all(child.process.returncode in (0, -SIGTERM) for child in children)

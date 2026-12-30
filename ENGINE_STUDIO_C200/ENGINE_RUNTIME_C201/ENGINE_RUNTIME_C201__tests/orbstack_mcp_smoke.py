@@ -1,4 +1,4 @@
-"""Check the launched local Studio image without printing Project credentials."""
+"""Check the launched local Studio image through its public MCP endpoint."""
 
 import argparse
 import csv
@@ -7,6 +7,7 @@ import json
 import subprocess
 from functools import partial
 from pathlib import Path, PurePosixPath
+from uuid import uuid4
 
 import httpx
 
@@ -15,6 +16,7 @@ from .stage1_effect_cases import Stage1EffectCases
 CREATE = "atom_lifecycle_create_update_atom"
 STATUS = "atom_lifecycle_change_atom_status"
 REQUIRED_TOOLS = {"query_run", CREATE, STATUS}
+PACKAGED_MCP_PORT = 7777
 STUDIO_CARRIER = Path(
     "_anechoic_anechoic/01_TIER_1_ARCHITECTURE/AN-S-3039-SWE-COMPONENT_DECLARATION--declare-engine-studio.md"
 )
@@ -235,7 +237,26 @@ def check_peer_absence(atom_ids, request, *, peer_root, wire_root):
     print("PASS peer Project has its own declaration and no authored Atom IDs")
 
 
-def session_bindings(session, roots, *, expected_port=None):
+def studio_settings(project_folders, *, mcp_port=None):
+    """Render trusted startup settings with explicit Runtime-to-host bindings."""
+    port_setting = ""
+    if mcp_port is not None:
+        if type(mcp_port) is not int or not 1 <= mcp_port <= 65535:
+            raise ValueError("mcp_port must be an integer between 1 and 65535")
+        port_setting = f"mcp_port = {mcp_port}\n"
+    roots = json.dumps(list(project_folders), ensure_ascii=False)
+    bindings = "\n".join(
+        f"{json.dumps(root, ensure_ascii=False)} = "
+        f"{json.dumps(folder, ensure_ascii=False)}"
+        for root, folder in project_folders.items()
+    )
+    return (
+        f"enabled_projects = {roots}\n{port_setting}"
+        f"[mcp_project_folders]\n{bindings}\n"
+    )
+
+
+def session_bindings(session, host_folders, *, expected_port=None):
     if not isinstance(session, dict) or set(session) != {"port", "projects"}:
         raise RuntimeError("Launcher did not return a transport session")
     port, projects = session["port"], session["projects"]
@@ -245,7 +266,7 @@ def session_bindings(session, roots, *, expected_port=None):
         or (expected_port is not None and port != expected_port)
     ):
         raise RuntimeError("Launcher did not return its issued transport port")
-    if not isinstance(projects, list) or len(projects) != len(roots):
+    if not isinstance(projects, list) or len(projects) != len(host_folders):
         raise RuntimeError(
             "Launcher did not return the exact intended Projects"
         )
@@ -253,18 +274,14 @@ def session_bindings(session, roots, *, expected_port=None):
     for project in projects:
         if (
             not isinstance(project, dict)
-            or set(project) != {"root", "instance", "token"}
-            or not all(
-                isinstance(value, str) and value for value in project.values()
-            )
+            or set(project) != {"project_folder"}
+            or not isinstance(project["project_folder"], str)
         ):
             raise RuntimeError(
                 "Launcher did not return an exact Project transport binding"
             )
-        bindings[project["root"]] = project
-    if set(bindings) != set(roots) or len(
-        {row["instance"] for row in projects}
-    ) != len(roots):
+        bindings[project["project_folder"]] = project
+    if set(bindings) != set(host_folders):
         raise RuntimeError(
             "Launcher did not return the exact independent Projects"
         )
@@ -275,7 +292,8 @@ def check(
     container,
     url,
     *,
-    fixture=None,
+    fixture,
+    peer_fixture,
     require_tools=False,
     stage1_effect_cases=None,
     effect_receipt=None,
@@ -288,6 +306,18 @@ def check(
         raise ValueError(
             "Tool-effect smoke requires a receipt path for its generated plan"
         )
+    fixture = fixture.resolve(strict=True)
+    peer_fixture = peer_fixture.resolve(strict=True)
+    if (
+        not fixture.is_dir()
+        or not peer_fixture.is_dir()
+        or fixture == peer_fixture
+        or fixture == Path("/project")
+        or peer_fixture == Path("/peer")
+    ):
+        raise ValueError(
+            "Smoke needs two distinct host fixtures, not Runtime roots"
+        )
     cases = (
         Stage1EffectCases.load(stage1_effect_cases)
         if stage1_effect_cases is not None
@@ -297,42 +327,36 @@ def check(
     raw = subprocess.check_output(
         [*docker, "exec", container, "cat", "/var/lib/anechoic/session.json"]
     )
-    bindings = session_bindings(
-        json.loads(raw), {"/project", "/peer"}, expected_port=8000
-    )
-    project, peer = bindings["/project"], bindings["/peer"]
-    effects = peer_root = None
+    session = json.loads(raw)
+    folders = [str(fixture), str(peer_fixture)]
+    session_bindings(session, set(folders), expected_port=PACKAGED_MCP_PORT)
+    if session["projects"] != [
+        {"project_folder": folder} for folder in folders
+    ]:
+        raise RuntimeError("Packaged session changed enabled Project order")
+    effects = None
     if require_tools:
         from .local_mcp_atom_effects import check_atom_effects
 
-        if fixture is None or not fixture.is_dir():
-            raise ValueError(
-                "The packaged Atom effect probe needs the disposable host fixture"
-            )
-        peer_root = fixture.parent / "peer"
-        if not peer_root.is_dir():
-            raise ValueError(
-                "The packaged Atom effect probe needs the disposable peer fixture"
-            )
         effects = partial(check_atom_effects, fixture, stage1_cases=cases)
     ids = check_session(
-        project,
+        str(fixture),
         url,
         check_local_effects=effects,
         stage1_cases=cases,
-        project_host_path=fixture,
+        runtime_root="/project",
     )
     check_session(
-        peer,
+        str(peer_fixture),
         url,
         require_tools=require_tools,
         check_local_effects=partial(
             check_peer_absence,
             ids,
-            peer_root=peer_root,
-            wire_root=peer["root"],
+            peer_root=peer_fixture,
+            wire_root="/peer",
         )
-        if peer_root is not None
+        if require_tools
         else None,
     )
     if cases is not None:
@@ -344,7 +368,7 @@ def check(
 
 
 def _check_session_effects(
-    request, project, stage1_cases, check_local_effects, project_host_path
+    request, project_folder, stage1_cases, check_local_effects, runtime_root
 ):
     if stage1_cases is None:
         return (
@@ -354,20 +378,22 @@ def _check_session_effects(
         )
     if check_local_effects is None:
         raise RuntimeError("Generated Stage 1 trace has no lifecycle oracle")
+    if runtime_root is None:
+        raise RuntimeError("Generated Stage 1 trace requires its Runtime root")
     _verify_inline_query(
-        request, project["root"], stage1_cases, project_host_path
+        request, runtime_root, stage1_cases, Path(project_folder)
     )
     return check_local_effects(request)
 
 
 def check_session(
-    project,
+    project_folder,
     url,
     *,
     require_tools=False,
     check_local_effects=None,
     stage1_cases=None,
-    project_host_path=None,
+    runtime_root=None,
 ):
     """Use the issued transport; an in-flight operation is never replayed.
 
@@ -377,10 +403,8 @@ def check_session(
         raise RuntimeError(
             "Expected exactly five generated Stage 1 effect cases"
         )
-    headers = {
-        "Authorization": f"Bearer {project['token']}",
-        "Accept": "application/json, text/event-stream",
-    }
+    selection = {"project_folder": project_folder, "session_id": uuid4().hex}
+    headers = {"Accept": "application/json, text/event-stream"}
     with httpx.Client(
         base_url=url, trust_env=False, timeout=EFFECT_TRANSPORT_TIMEOUT
     ) as client:
@@ -392,13 +416,10 @@ def check_session(
             if number is not None:
                 data["id"] = number
             return client.post(
-                "/mcp",
+                "/anechoic/mcp",
                 headers=headers,
                 json=data,
-                params={
-                    "root": project["root"],
-                    "instance": project["instance"],
-                },
+                params=selection,
             ).raise_for_status()
 
         reply = request(
@@ -420,10 +441,10 @@ def check_session(
             check_tool_catalog(request)
         observed = _check_session_effects(
             request,
-            project,
+            project_folder,
             stage1_cases,
             check_local_effects,
-            project_host_path,
+            runtime_root,
         )
     if stage1_cases is not None:
         stage1_cases.complete()
@@ -448,7 +469,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--fixture",
         type=Path,
+        required=True,
         help="Disposable host directory mounted at /project",
+    )
+    parser.add_argument(
+        "--peer-fixture",
+        type=Path,
+        required=True,
+        help="Disposable host directory mounted at /peer",
     )
     parser.add_argument(
         "--effect-cases",
@@ -469,6 +497,7 @@ if __name__ == "__main__":
         args.container,
         args.url,
         fixture=args.fixture,
+        peer_fixture=args.peer_fixture,
         require_tools=args.require_tools,
         stage1_effect_cases=(
             args.effect_cases.resolve(strict=True)

@@ -4,6 +4,8 @@ import argparse
 import json
 import os
 import shutil
+import socket
+import stat
 import subprocess
 import sys
 from functools import partial
@@ -17,6 +19,7 @@ from .orbstack_mcp_smoke import (
     check_peer_absence,
     check_session,
     session_bindings,
+    studio_settings,
 )
 from .stage1_effect_cases import Stage1EffectCases
 
@@ -46,6 +49,22 @@ def stop(child):
         raise
 
 
+def verify_session(path, child, port, folders):
+    session = wait_for_session(path, child)
+    session_bindings(session, set(folders), expected_port=port)
+    if session["projects"] != [
+        {"project_folder": folder} for folder in folders
+    ]:
+        raise RuntimeError("Local session changed enabled Project order")
+    if stat.S_IMODE(path.stat().st_mode) != 0o600:
+        raise RuntimeError("Local session must have mode 0600")
+
+
+def require_session_path_absent(path):
+    if os.path.lexists(path):
+        raise RuntimeError(f"Unexpected local session residue: {path.name}")
+
+
 def check(package, evidence, *, stage1_effect_cases=None):
     cases = (
         Stage1EffectCases.load(stage1_effect_cases)
@@ -65,11 +84,19 @@ def check(package, evidence, *, stage1_effect_cases=None):
             shutil.copy2(ROOT_CARRIER, root)
             shutil.copy2(STUDIO_CARRIER, declaration)
         state.mkdir(mode=0o700)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as binder:
+            binder.bind(("127.0.0.1", 0))
+            listener_port = binder.getsockname()[1]
         settings = base / "settings.toml"
         settings.write_text(
-            f"enabled_projects = {json.dumps([str(project), str(peer)])}\n",
+            studio_settings(
+                {str(project): str(project), str(peer): str(peer)},
+                mcp_port=listener_port,
+            ),
             encoding="utf-8",
         )
+        session_path = state / "session.json"
+        pending_path = session_path.with_suffix(".pending")
         with (evidence / "launcher.log").open("w", encoding="utf-8") as log:
             child = subprocess.Popen(
                 [
@@ -83,37 +110,39 @@ def check(package, evidence, *, stage1_effect_cases=None):
                     str(state),
                     "--package",
                     str(package),
-                    "--port",
-                    "0",
                 ],
                 env=os.environ.copy(),
                 stdout=log,
                 stderr=subprocess.STDOUT,
             )
             try:
-                session = wait_for_session(state / "session.json", child)
-                bindings = session_bindings(session, {str(project), str(peer)})
-                binding, neighbor = bindings[str(project)], bindings[str(peer)]
-                url = f"http://127.0.0.1:{session['port']}"
+                verify_session(
+                    session_path,
+                    child,
+                    listener_port,
+                    (str(project), str(peer)),
+                )
+                url = f"http://127.0.0.1:{listener_port}"
                 authored = check_session(
-                    binding,
+                    str(project),
                     url,
                     check_local_effects=partial(
                         check_atom_effects, project, stage1_cases=cases
                     ),
                     stage1_cases=cases,
-                    project_host_path=project,
+                    runtime_root=str(project),
                 )
                 check_session(
-                    neighbor,
+                    str(peer),
                     url,
                     check_local_effects=partial(
                         check_peer_absence,
                         authored,
                         peer_root=peer,
-                        wire_root=neighbor["root"],
+                        wire_root=str(peer),
                     ),
                 )
+                require_session_path_absent(pending_path)
             finally:
                 exit_code = stop(child)
                 (evidence / "launcher.exit").write_text(
@@ -121,6 +150,9 @@ def check(package, evidence, *, stage1_effect_cases=None):
                 )
         if exit_code != 0:
             raise RuntimeError("Local launcher did not shut down cleanly")
+        require_session_path_absent(session_path)
+        require_session_path_absent(pending_path)
+        print("PASS ordered private session record and clean session removal")
     if cases is not None:
         with (evidence / "verified-effect-cases.json").open(
             "x", encoding="utf-8"
