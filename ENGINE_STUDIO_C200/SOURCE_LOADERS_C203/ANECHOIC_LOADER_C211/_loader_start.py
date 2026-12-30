@@ -5,6 +5,7 @@ import os
 import signal
 import sys
 from dataclasses import field
+from itertools import combinations
 from pathlib import Path
 from typing import Literal
 
@@ -22,6 +23,7 @@ from ._registration import AdmittedProject
 from ._resident import ResidentLoader
 from ._resident_checkpoint import CheckpointReader
 from ._types import Scope, WatcherAdmission
+from ._watcher import _require_disjoint, _watch_paths
 
 
 class _Record(BaseModel):
@@ -190,6 +192,7 @@ def _admit(launch: _Launch) -> tuple[AdmittedProject, ...]:
             tuple(row.roots),
             row.project_declaration,
         )
+        _watch_paths(admission, launch.watcher_id)
         projection = (
             None
             if row.projection is None
@@ -211,6 +214,17 @@ def _admit(launch: _Launch) -> tuple[AdmittedProject, ...]:
             )
         )
 
+    for left, right in combinations(projects, 2):
+        if left[0].checkpoint is not None or right[0].checkpoint is not None:
+            _require_disjoint(left[1], right[1])
+            if (
+                left[1].scope == right[1].scope
+                or left[0].opening["storage_id"]
+                == right[0].opening["storage_id"]
+            ):
+                raise ValueError(
+                    "Raw C211 Projects require distinct scopes and database bindings"
+                )
     return tuple(
         AdmittedProject(
             row.folder,

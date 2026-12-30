@@ -142,6 +142,37 @@ def test_admission_preserves_grants_and_order(tmp_path, monkeypatch):
         assert vars(project.batch_grant) == row["batch"]
 
 
+def test_raw_launch_rejects_overlap_before_any_database_request(
+    tmp_path, monkeypatch
+):
+    outer = _project(tmp_path, "outer")
+    inner = _project(Path(outer["folder"]), "inner")
+    outer["roots"] = [outer["folder"]]
+    outer["checkpoint"] = {
+        "opening": dict(
+            outer["opening"],
+            operation="open_read",
+            authority_ref="outer/read-open",
+        ),
+        "statement": dict(
+            outer["statement"],
+            operation="read_sql",
+            authority_ref="outer/read",
+        ),
+        "prefix": "OUT-",
+    }
+    launch = _loader_start._Launch.model_validate(
+        _launch(tmp_path, outer, inner)
+    )
+    monkeypatch.setattr(
+        C209Adapter,
+        "_call",
+        lambda *_args, **_kwargs: pytest.fail("unexpected native dispatch"),
+    )
+    with pytest.raises(ValueError, match="watch coverage overlaps"):
+        _loader_start._admit(launch)
+
+
 @pytest.mark.parametrize(
     "case",
     [

@@ -53,13 +53,19 @@ checkpoint, handoff, and schema-admission modules. It elaborates the EP11,
 EP23, and EP38 packages and checks their Access/Contract section shapes with
 `FormalSpec.check_section_definitions`. It also elaborates the four table
 identities and the two path-failure rules. Native C201/C211/C217 suites check
-the SQL and installed behavior separately. The three component declarations
-are pinned but still need the registered C200 environment for full review.
+the SQL and installed behavior separately.
 
-This test does not change registration, the existing Ready delivery review,
+Add `--diagnose-component-candidate` to try the three pinned Ready Component
+carriers against a temporary C200 registry. The proposal refreshes the stale
+C201 and C207 base pins (`AN-S-5308@12` → `@14`, `AN-S-5314@7` → `@9`) and
+selects the exact watcher Ready revisions. The diagnostic checks the generated
+component identities and elaborates C201, C211 and C217. It does not adopt the
+proposal or qualify the existing delivery gate.
+
+Neither invocation changes registration, the existing Ready delivery review,
 or any release gate. The delivery review still requests the archived
 `AN-S-5313@7` predecessor; the Active policy review also names a missing
-C207 carrier path. Neither failure is a passing result for the full review.
+C207 carrier path.
 
 ## Bound regression evidence pilot
 

@@ -5,6 +5,7 @@ import os
 from dataclasses import field
 from functools import partial
 from hashlib import sha256
+from itertools import combinations
 from pathlib import Path
 from threading import RLock
 from typing import Never
@@ -82,7 +83,15 @@ from .startup_grants import (
 from .tool_dispatch_http import ProjectToolPorts
 
 
-def _admit_database_intakes(selections, run_dir):
+def _admit_database_intakes(selections, run_dir, *, raw=False):
+    if raw:
+        for left, right in combinations(selections, 2):
+            if left.control.is_relative_to(
+                right.control
+            ) or right.control.is_relative_to(left.control):
+                raise ValueError(
+                    "Enabled raw Project control roots must not overlap"
+                )
     for selected in selections:
         if selected.control.parent != selected.root or not canonical_directory(
             selected.control
@@ -552,7 +561,7 @@ class InstalledStartup:
             )
         if raw:
             admit_packaged_raw_publication(self.image)
-        intakes = _admit_database_intakes(selections, run_dir)
+        intakes = _admit_database_intakes(selections, run_dir, raw=raw)
         verified = self.image.verify()
         bindings: list[_FreshProjectBinding | _RetainedProjectBinding] = []
         for selected, intake in zip(selections, intakes, strict=True):

@@ -17,15 +17,15 @@ from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210 import file_adapter__shared
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._capture import (
     capture_carriers,
 )
-from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._watcher import (
-    ObservedBatch,
-    ProjectWatcher,
-)
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
     Change,
     Scope,
     StagedAtom,
     WatcherAdmission,
+)
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._watcher import (
+    ObservedBatch,
+    ProjectWatcher,
 )
 
 
@@ -92,6 +92,23 @@ class ProjectWatcherTests(unittest.TestCase):
             tuple(map(str, roots)),
             None if declaration is None else str(declaration),
         )
+
+    def test_raw_nested_coverage_is_refused_before_scheduling(self) -> None:
+        self.watcher.register(self.admit_a)
+        before = self.backend.scheduled()
+        nested = self.a / "nested"
+        nested.mkdir()
+        with self.assertRaisesRegex(ValueError, "watch coverage overlaps"):
+            self.watcher.register(
+                self.admission("nested", nested), checkpointed=True
+            )
+        self.assertEqual(self.backend.scheduled(), before)
+        neighbor = self.a.with_name(self.a.name + "-peer")
+        neighbor.mkdir()
+        self.watcher.register(
+            self.admission("neighbor", neighbor), checkpointed=True
+        )
+        self.assertIn((str(neighbor), True), self.backend.scheduled())
 
     def test_exact_declaration_and_raw_path(self) -> None:
         a = self.watcher.register(self.admit_a)

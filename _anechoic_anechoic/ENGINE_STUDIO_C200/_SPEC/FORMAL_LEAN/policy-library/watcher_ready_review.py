@@ -6,10 +6,11 @@ import json
 import os
 import re
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from studio_atoms import STUDIO, frontmatter, revision, status
+from studio_atoms import STUDIO, atoms, frontmatter, revision, status
 
 PINS = {
     "AN-S-5308@15": "0ee88229aa1c9df7ae61742745e245115cfb2c0cf9d9bd6068c894b78542c029",
@@ -104,6 +105,13 @@ class Review:
                 "programmatic-endpoints",
             )
         )
+        source_tree = STUDIO.parents[1] / "ENGINE_STUDIO_C200/PROCESSORS_C204"
+        self.sources += (
+            STUDIO
+            / "PROCESSORS_C204/ATOM_AND_RELATION_PROJECTION_C217/01_draft",
+            source_tree / "ATOM_AND_RELATION_PROJECTION_C217",
+            source_tree / "PROJECT_MODEL_C213/lean_engine",
+        )
         self.built = set()
         self.building = set()
         self.host = host
@@ -129,8 +137,10 @@ class Review:
             for base in self.sources
             if (base / module.with_suffix(".lean")).is_file()
         ]
-        if not candidates and name not in LOCAL and name not in self.synthetic:
-            for package in self.packages:
+        if name not in LOCAL and name not in self.synthetic:
+            # C213's verified package already includes its checked manifest inputs.
+            packages = (self.packages[2],) if candidates else self.packages
+            for package in packages:
                 packaged = package / module.with_suffix(".olean")
                 if packaged.is_file():
                     self._check_packaged(packaged)
@@ -211,9 +221,117 @@ class Review:
             print(f"PASS exact Ready declaration shape {ref}", flush=True)
 
 
+_CANDIDATE_BASE = {
+    "AN-S-5308@12": "AN-S-5308@14",
+    "AN-S-5314@7": "AN-S-5314@9",
+}
+
+
+@contextmanager
+def _component_candidate(directory, ready):
+    """Propose only the identified pins in scratch; never adopt the proposal."""
+    import verify as policy
+
+    try:
+        registry = json.loads(policy.REGISTRATION.read_bytes())
+    except (OSError, ValueError) as error:
+        raise ValueError(
+            "Cannot read the existing registry for a proposal"
+        ) from error
+    repo = STUDIO.parents[1]
+    active = {revision(path, frontmatter(path)): path for path in atoms()}
+    replacements = {
+        ref.split("@")[0]: (ref, path) for ref, path in ready.items()
+    }
+    for previous, current in _CANDIDATE_BASE.items():
+        (row,) = (r for r in registry["components"] if r["ref"] == previous)
+        row.update(
+            ref=current, path=active[current].relative_to(repo).as_posix()
+        )
+        print(
+            f"Temporary registry proposal: {previous} → {current}", flush=True
+        )
+    for group in ("components", "entries"):
+        for row in registry[group]:
+            if (pin := replacements.get(row["ref"].split("@")[0])) is not None:
+                ref, path = pin
+                row.update(ref=ref, path=path.relative_to(repo).as_posix())
+    effective = {
+        ref: path
+        for ref, path in active.items()
+        if ref.split("@")[0] not in replacements
+    }
+    effective.update(ready)
+    directory.mkdir()
+    (directory / "ready-registration.json").write_text(json.dumps(registry))
+    (directory / "ready-inputs.json").write_text(
+        json.dumps(
+            {
+                "effective_atoms": [
+                    {
+                        "ref": ref,
+                        "path": path.relative_to(repo).as_posix(),
+                        "sha256": digest(path),
+                    }
+                    for ref, path in sorted(effective.items())
+                ]
+            }
+        )
+    )
+    prior = policy.READY_REVIEW
+    try:
+        policy.READY_REVIEW = directory
+        yield policy
+    finally:
+        policy.READY_REVIEW = prior
+
+
+def _diagnose_components(runner, paths):
+    with _component_candidate(
+        runner.work / "candidate-registry", paths
+    ) as policy:
+        runner.synthetic["ActiveEndpointSources"] = (
+            policy.active_endpoint_sources()
+        )
+        identities = policy.component_identity_checks()
+        imports = dict.fromkeys(IMPORT.findall(identities))
+        runner.synthetic["CandidateComponentIdentities"] = (
+            "".join(f"import {name}\n" for name in imports)
+            + "\n"
+            + IMPORT.sub("", identities)
+        )
+    runtime = _lean_blocks(paths["AN-S-5308@15"])
+    own_imports = tuple(
+        dict.fromkeys(
+            name for block in runtime[:3] for name in IMPORT.findall(block)
+        )
+    )
+    runner.synthetic["c201_contract"] = "".join(
+        f"import {name}\n" for name in own_imports
+    ) + "\n".join(IMPORT.sub("", block) for block in runtime[:3])
+    runner.build("CandidateComponentIdentities")
+    runner.build("c201_contract")
+    solution = runner.work / "C201CandidateSolution.lean"
+    solution.write_text(runtime[3])
+    for name in IMPORT.findall(runtime[3]):
+        runner.build(name)
+    runner.run(solution)
+    print("PASS candidate C201 component declaration and solution", flush=True)
+    for ref in sorted(COMPONENTS - {"AN-S-5308@15"}):
+        runner.elaborate(ref, paths[ref])
+    print(
+        "Candidate component diagnostics do not adopt the registry or qualify the delivery gate."
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("verified_host_package", type=Path)
+    parser.add_argument(
+        "--diagnose-component-candidate",
+        action="store_true",
+        help="try the component checks against a scratch registry proposal only",
+    )
     args = parser.parse_args()
     paths = selected()
     failures = []
@@ -224,6 +342,9 @@ def main():
             paths,
         )
         runner._check_packaged(runner.lean)
+        if args.diagnose_component_candidate:
+            _diagnose_components(runner, paths)
+            return
         for name in LOCAL:
             runner.build(name)
         for ref, path in paths.items():

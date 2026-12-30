@@ -96,6 +96,23 @@ def _project(root, label):
     return selection, carrier
 
 
+def test_nested_raw_projects_are_refused_before_creating_any_database(
+    raw_startup, tmp_path
+):
+    root = tmp_path.resolve()
+    parent, _ = _project(root, "parent")
+    child, _ = _project(parent.control, "child")
+    state = root / "state"
+    state.mkdir(mode=0o700)
+    with pytest.raises(ValueError, match="roots must not overlap"):
+        raw_startup.prepare_projects(
+            (parent, child), state, resident_staging=True
+        )
+    assert not list(state.iterdir())
+    assert not (parent.root / ".anechoic_runtime").exists()
+    assert not (child.root / ".anechoic_runtime").exists()
+
+
 def test_raw_publication_unknown_pauses_only_one_project(raw_startup):
     with TemporaryDirectory(prefix="raw-two-", dir="/tmp") as scratch:
         root = Path(scratch).resolve()

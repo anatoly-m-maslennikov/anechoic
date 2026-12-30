@@ -78,6 +78,16 @@ class _Watch:
         )
 
 
+def _require_disjoint(left: WatcherAdmission, right: WatcherAdmission) -> None:
+    for path in left.coverage:
+        for peer in right.coverage:
+            a, b = os.fsencode(path), os.fsencode(peer)
+            if _within(a, b) or _within(b, a):
+                raise ValueError(
+                    "Raw C211 Project watch coverage overlaps another Project"
+                )
+
+
 def _unique_owner(
     registrations: tuple[Registration, ...], path: bytes
 ) -> Registration | None:
@@ -207,6 +217,9 @@ class ProjectWatcher:
                 "Project scope already has a registration or a failed watch operation"
             )
 
+        for peer in self._active:
+            if checkpointed or peer.checkpointed:
+                _require_disjoint(admission, peer.admission)
         registration = Registration(admission, roots, exact, checkpointed)
         handles: list[object] = []
         self._handles[admission.scope] = handles
