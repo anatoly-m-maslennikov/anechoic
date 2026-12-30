@@ -191,20 +191,24 @@ theorem plan_has_one_effect_per_observation
     (plan yamlToJson attempt captured).length = captured.length := by
   simp [plan]
 
+structure Capture where
+  order : Anechoic.Programmatic.C211PathCheckpoint.Observation
+  input : CapturedPath
+
 structure Batch where
-  issued : StageRequest
-  basis : Anechoic.Programmatic.C211PathCheckpoint.Basis
-  checkpointDelta : Anechoic.Programmatic.C211PathCheckpoint.CheckpointDelta
-  observations : List Anechoic.Programmatic.C211PathCheckpoint.Observation
-  captured : List CapturedPath
+  claimed : StageRequest
+  captured : List Capture
 
 abbrev StageReceipt := Anechoic.Programmatic.C211ProjectionHandoff.StageReceipt
 
-def preflight (basis : Anechoic.Programmatic.C211PathCheckpoint.Basis) (generation : Option Nat) (batch : Batch) : Bool :=
-  batch.issued.version == wireVersion && batch.basis == basis &&
-    batch.issued.predecessor == generation &&
-    Anechoic.Programmatic.C211PathCheckpoint.matchesCheckpoint basis generation batch.checkpointDelta &&
-    Anechoic.Programmatic.C211PathCheckpoint.orderedBatch batch.observations
+def resolve (captures : List Capture) : List Capture :=
+  let observations := captures.map Capture.order
+  captures.filter fun capture =>
+    Anechoic.Programmatic.C211PathCheckpoint.finalObservation observations capture.order.path == some capture.order
+
+def preflight (issued : StageRequest) (generation : Option Nat) (batch : Batch) : Bool :=
+  issued.version == wireVersion && batch.claimed == issued && issued.predecessor == generation &&
+    Anechoic.Programmatic.C211PathCheckpoint.orderedBatch (batch.captured.map Capture.order)
 
 private def testYaml (_ : String) : Except Diagnostic Lean.Json :=
   .ok (Lean.Json.mkObj [])
@@ -247,30 +251,43 @@ def load_anechoic : FormalSpec.Api.ApcContract access where
 
 ## Formal Solution
 
-The owner validates the issued binding and checkpoint before dispatch and
-matches the native commit against authoritative retained state before
-reporting success. A possible dispatch with unverified settlement is unknown.
+The capture port constructs each typed observation with its bytes or typed
+fault from one normalized path. It cannot submit a second path list or an
+independent checkpoint delta. Resolve once, then derive the STG effects and
+checkpoint from the same capture and checked predecessor. The STG writer
+rechecks the predecessor inside the transaction. Apply subtree closures
+before inserting verified surviving child replacements; retain issue
+evidence without closing a replacement inserted in the same generation.
 
 ```lean
 open C211CarrierFormat
-open Anechoic.Programmatic.C211ProjectionHandoff (StageRequest verifyStage)
+open Anechoic.Programmatic.C211ProjectionHandoff (StageRequest NativeOutcome verifyStage)
 
 @[endpoint]
-def load_anechoic (yamlToJson : String → Except C211CarrierFormat.Diagnostic Lean.Json)
-    (basis : Anechoic.Programmatic.C211PathCheckpoint.Basis) (generation : Option Nat)
-    (commitStaging : Batch → List StagingEffect → PipelineReply StageReceipt)
+def load_anechoic
+    (yamlToJson : String → Except Diagnostic Lean.Json)
+    (issued : StageRequest) (basis : Anechoic.Programmatic.C211PathCheckpoint.Basis) (generation : Option Nat)
+    (deriveCheckpoint : List Capture → List StagingEffect → Anechoic.Programmatic.C211PathCheckpoint.CheckpointDelta)
+    (commitStaging : StageRequest → List StagingEffect →
+      Anechoic.Programmatic.C211PathCheckpoint.CheckpointDelta → PipelineReply StageReceipt)
     (readRetained : StageRequest → Option StageReceipt)
+    (readNative : StageRequest → NativeOutcome StageRequest StageReceipt)
     (batch : Batch) : PipelineReply StageReceipt :=
-  if !preflight basis generation batch then
-    .failure (.invalid_input "Invalid STG binding, checkpoint or capture order")
+  if !preflight issued generation batch then
+    .failure (.invalid_input "Invalid STG issuance or capture order")
   else
-    let response := commitStaging batch (plan yamlToJson batch.issued.attempt batch.captured)
-    match response.result with
-    | .error _ => response
-    | .ok receipt =>
-      match verifyStage batch.issued (readRetained batch.issued) (.confirmed receipt) with
-      | .confirmed _ => response
-      | _ => .failure (.internal_error
-          (.database (.database (.commit_outcome_unknown batch.issued.transaction)))
-          batch.issued.attempt)
+    let resolved := resolve batch.captured
+    let effects := plan yamlToJson issued.attempt (resolved.map Capture.input)
+    let delta := deriveCheckpoint resolved effects
+    if !Anechoic.Programmatic.C211PathCheckpoint.matchesCheckpoint basis generation delta then
+      .failure (.invalid_input "Invalid derived checkpoint")
+    else
+      let response := commitStaging issued effects delta
+      let reply := match response.result with
+        | .ok receipt => .confirmed receipt
+        | .error _ => if response.is_unknown then .unknown else .knownNoCommit
+      match verifyStage issued (readRetained issued) (readNative issued) reply with
+      | .confirmed _ | .knownNoCommit => response
+      | .unknown => .failure (.internal_error
+          (.database (.database (.commit_outcome_unknown issued.transaction))) issued.attempt)
 ```

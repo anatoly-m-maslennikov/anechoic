@@ -36,15 +36,26 @@ inductive Settlement (receipt : Type) where
   | unknown
   deriving DecidableEq, Repr
 
-/-- The retained evidence comes from the issued writer's authoritative state.
-    Missing, uncorrelated, or unconfirmed evidence after dispatch is unknown. -/
-def verifyStage (issued : StageRequest) (retained : Option StageReceipt) :
+/-- Produced by the authenticated C209 result or settlement lookup, never
+    deserialized from the C211/C217 reply or supplied by a caller. -/
+inductive NativeOutcome (request receipt : Type) where
+  | committed (value : receipt)
+  | aborted (issued : request)
+  | unresolved
+  deriving DecidableEq, Repr
+
+/-- The owner obtains issuance independently of the batch body. C209 evidence
+    proves a particular write committed or definitively did not commit. -/
+def verifyStage (issued : StageRequest) (retained : Option StageReceipt)
+    (native : NativeOutcome StageRequest StageReceipt) :
     Settlement StageReceipt → Settlement StageReceipt
-  | .knownNoCommit => .knownNoCommit
+  | .knownNoCommit =>
+    if issued.version == wireVersion && native == .aborted issued && retained.isNone
+    then .knownNoCommit else .unknown
   | .unknown => .unknown
   | .confirmed reply =>
-    if issued.version == wireVersion && reply.issued == issued &&
-       !reply.nativeCommit.isEmpty && retained == some reply then .confirmed reply
+    if issued.version == wireVersion && reply.issued == issued && !reply.nativeCommit.isEmpty &&
+       native == .committed reply && retained == some reply then .confirmed reply
     else .unknown
 
 /-- C201 supplies the admitted declaration separately from staged content.
@@ -74,6 +85,13 @@ structure PublicationReceipt where
   nativeCommit : String
   deriving DecidableEq, Repr
 
+/-- The owner obtains `minted` only from the just-confirmed intent insertion,
+    never from reading an existing intent after restart. Consuming this
+    authority and beginning dispatch is serialized per publication basis. -/
+def permitsDispatch (issued : PublicationRequest) (unresolved : List PublicationRequest)
+    (minted : Option PublicationRequest) : Bool :=
+  unresolved == [issued] && minted == some issued
+
 inductive Phase where
   | startup
   | continuous
@@ -86,21 +104,33 @@ inductive Refusal where
   | wrongGeneration
   deriving DecidableEq, Repr
 
-/-- `retained` enumerates the committed generations for the admitted DB.
-    `cursor` is C217's durable publication marker, not C211's checkpoint. -/
+/-- Private startup keeps retained intervals available; ordinary loading does
+    not prune them. C217 reads the issued generation from the same checked
+    snapshot used by publication. A nonempty cursor cannot skip a generation. -/
 def admitTarget (phase : Phase) (basis : DeclarationBasis) (cursor : Option Nat)
-    (retained : List Nat) (staged : StageReceipt) (request : PublicationRequest) :
+    (retained : List Nat) (startupCeiling : Option Nat) (request : PublicationRequest) :
     Except Refusal Nat := do
-  if request.version != wireVersion || request.basis != basis || staged.issued.scope != basis.scope then
-    throw .badBindingOrVersion
+  if request.version != wireVersion || request.basis != basis then throw .badBindingOrVersion
   if request.expectedCursor != cursor then throw .lostCursor
   if !retained.contains request.target then throw .notRetained
-  let required := match phase with
-    | .startup => some staged.issued.generation
-    | .continuous => (retained.filter (fun n => cursor.all (· < n))).mergeSort.head?
-  if required != some request.target then throw .wrongGeneration
-  if !cursor.all (· < request.target) then throw .wrongGeneration
+  let next := (retained.filter (fun n => cursor.all (· < n))).mergeSort.head?
+  match phase, cursor, startupCeiling with
+  | .startup, none, some ceiling =>
+    if request.target != ceiling then throw .wrongGeneration
+  | .startup, some _, some ceiling =>
+    if next != some request.target || request.target > ceiling then throw .wrongGeneration
+  | .continuous, some _, none =>
+    if next != some request.target then throw .wrongGeneration
+  | _, _, _ => throw .wrongGeneration
   pure request.target
+
+/-- C201 learns the startup ceiling only from an independently issued and
+    corroborated STG write, not an unverified caller-supplied receipt. -/
+def startupCeiling (issued : StageRequest) (retained : Option StageReceipt)
+    (native : NativeOutcome StageRequest StageReceipt) (staged : Settlement StageReceipt) : Option Nat :=
+  match verifyStage issued retained native staged with
+  | .confirmed checked => some checked.issued.generation
+  | _ => none
 
 /-- C217 reads precisely the issued retained generation: valid_from is
     inclusive and valid_until is exclusive, even if a newer STG commit exists. -/
@@ -128,9 +158,11 @@ def recoverPublication (issued : PublicationRequest) (retained : Option Publicat
     else .unknown
   | _, _ => .unknown
 
-def mayMarkReady (stage : Settlement StageReceipt) (issued : PublicationRequest)
-    (retained : Option PublicationMarker) (settled : Option PublicationReceipt) : Bool :=
-  match stage, recoverPublication issued retained settled with
+def mayMarkReady (stageIssued : StageRequest) (stageRetained : Option StageReceipt)
+    (stageNative : NativeOutcome StageRequest StageReceipt) (stageReply : Settlement StageReceipt)
+    (issued : PublicationRequest) (retained : Option PublicationMarker)
+    (settled : Option PublicationReceipt) : Bool :=
+  match verifyStage stageIssued stageRetained stageNative stageReply, recoverPublication issued retained settled with
   | .confirmed stg, .confirmed _ =>
     stg.issued.scope == issued.basis.scope && stg.issued.generation == issued.target
   | _, _ => false
@@ -143,22 +175,28 @@ private def publish : PublicationRequest := ⟨2, basis, "pub-writer", "invocati
 private def receipt : PublicationReceipt := ⟨publish, "pub-commit"⟩
 private def marker : PublicationMarker := markerFor publish
 
-#guard verifyStage stage (some stg) (.confirmed stg) == .confirmed stg
-#guard verifyStage stage none (.confirmed stg) == .unknown
-#guard verifyStage stage (some stg) (.confirmed { stg with issued := { stage with batch := "other" } }) == .unknown
-#guard (match admitTarget .startup basis (some 3) [5, 4, 3] stg publish with
+#guard verifyStage stage (some stg) (.committed stg) (.confirmed stg) == .confirmed stg
+#guard verifyStage stage none (.committed stg) (.confirmed stg) == .unknown
+#guard verifyStage stage (some stg) .unresolved (.confirmed stg) == .unknown
+#guard verifyStage stage none (.aborted stage) .knownNoCommit == .knownNoCommit
+#guard verifyStage stage none (.aborted { stage with transaction := "other" }) .knownNoCommit == .unknown
+#guard startupCeiling stage (some stg) (.committed stg) (.confirmed stg) == some 4
+#guard permitsDispatch publish [publish] (some publish)
+#guard !permitsDispatch publish [publish] none
+#guard !permitsDispatch publish [publish, { publish with invocation := "other" }] (some publish)
+#guard (match admitTarget .startup basis (some 3) [5, 4, 3] (some 4) publish with
   | .ok 4 => true | _ => false)
-#guard (match admitTarget .startup basis (some 3) [5, 4, 3] stg { publish with target := 5 } with
+#guard (match admitTarget .startup basis (some 2) [5, 4, 3] (some 4) { publish with expectedCursor := some 2 } with
   | .error .wrongGeneration => true | _ => false)
-#guard (match admitTarget .continuous basis (some 3) [6, 4, 3, 5] stg { publish with target := 5 } with
+#guard (match admitTarget .continuous basis (some 3) [6, 4, 3, 5] none { publish with target := 5 } with
   | .error .wrongGeneration => true | _ => false)
 #guard visibleAt 4 2 (some 5) && !visibleAt 5 2 (some 5)
 #guard recoverPublication publish (some marker) (some receipt) == .confirmed receipt
 #guard recoverPublication publish (some marker) none == .unknown
 #guard recoverPublication publish (some { marker with cursor := 3 }) (some receipt) == .unknown
 #guard recoverPublication { publish with transaction := "other" } (some marker) (some receipt) == .unknown
-#guard mayMarkReady (.confirmed stg) publish (some marker) (some receipt)
-#guard !mayMarkReady (.confirmed stg) publish none (some receipt)
-#guard !mayMarkReady .unknown publish (some marker) (some receipt)
+#guard mayMarkReady stage (some stg) (.committed stg) (.confirmed stg) publish (some marker) (some receipt)
+#guard !mayMarkReady stage (some stg) (.committed stg) (.confirmed stg) publish none (some receipt)
+#guard !mayMarkReady stage (some stg) .unresolved (.confirmed stg) publish (some marker) (some receipt)
 
 end Anechoic.Programmatic.C211ProjectionHandoff

@@ -105,18 +105,22 @@ structure Reply where
   registrationId : Option String
   staging : Staging
 
-def settle (issued : StageRequest) (retained : Option StageReceipt) (reply : Reply) : Reply :=
+def settle (issued : StageRequest) (retained : Option StageReceipt)
+    (native : NativeOutcome StageRequest StageReceipt) (reply : Reply) : Reply :=
   if reply.registrationId != some issued.registration then ⟨none, .unknown⟩
   else
-    match reply.staging with
-    | .retained receipt =>
-      match verifyStage issued retained (.confirmed receipt) with
-      | .confirmed checked => ⟨reply.registrationId, .retained checked⟩
-      | _ => ⟨reply.registrationId, .unknown⟩
-    | _ => reply
+    let reported := match reply.staging with
+      | .retained receipt => .confirmed receipt
+      | .refused _ => .knownNoCommit
+      | .unknown => .unknown
+    match verifyStage issued retained native reported with
+    | .confirmed checked => ⟨reply.registrationId, .retained checked⟩
+    | .knownNoCommit => reply
+    | .unknown => ⟨reply.registrationId, .unknown⟩
 
-def mayDrain (issued : StageRequest) (retained : Option StageReceipt) (reply : Reply) : Bool :=
-  match (settle issued retained reply).staging with
+def mayDrain (issued : StageRequest) (retained : Option StageReceipt)
+    (native : NativeOutcome StageRequest StageReceipt) (reply : Reply) : Bool :=
+  match (settle issued retained native reply).staging with
   | .retained _ => true
   | _ => false
 
@@ -124,10 +128,9 @@ private def issued : StageRequest :=
   ⟨wireVersion, ⟨"p", "r", "i", "db"⟩, "writer", "watch-A", "attempt-A", "batch-A", none, 1, "txn-A"⟩
 private def retained : StageReceipt := ⟨issued, "commit-A"⟩
 
-#guard mayDrain issued (some retained) ⟨some "watch-A", .retained retained⟩
-#guard !mayDrain issued none ⟨some "watch-A", .retained retained⟩
-#guard !mayDrain issued (some retained) ⟨some "watch-B", .retained retained⟩
-#guard !mayDrain issued (some retained) ⟨some "watch-A", .unknown⟩
+#guard mayDrain issued (some retained) (.committed retained) ⟨some "watch-A", .retained retained⟩
+#guard !mayDrain issued (some retained) .unresolved ⟨some "watch-A", .retained retained⟩
+#guard !mayDrain issued (some retained) (.committed retained) ⟨some "watch-B", .retained retained⟩
 
 inductive Continuation where
   | drain (generation : Nat)
@@ -204,13 +207,14 @@ Reject the old combined-wire layout before dispatch.
 
 ```lean
 open C211WatchRegistration
-open Anechoic.Programmatic.C211ProjectionHandoff (StageRequest StageReceipt wireVersion)
+open Anechoic.Programmatic.C211ProjectionHandoff (StageRequest StageReceipt NativeOutcome wireVersion)
 
 @[endpoint]
 def start_loaders
     (registerAndSettle : C211WatchRegistration.Request →
       IO (RuntimeEndpoint.Reply (StageRequest × C211WatchRegistration.Reply)))
     (readRetained : StageRequest → IO (Option StageReceipt))
+    (readNative : StageRequest → IO (NativeOutcome StageRequest StageReceipt))
     (request : C211WatchRegistration.Request) : IO (RuntimeEndpoint.Reply C211WatchRegistration.Reply) := do
   if request.version != wireVersion then
     return .error (.invalid_input "Unsupported staging wire version")
@@ -220,5 +224,5 @@ def start_loaders
     if issued.version != request.version || issued.scope != request.scope || issued.attempt != request.attemptId then
       pure (.ok ⟨none, .unknown⟩)
     else
-      pure (.ok (settle issued (← readRetained issued) reply))
+      pure (.ok (settle issued (← readRetained issued) (← readNative issued) reply))
 ```

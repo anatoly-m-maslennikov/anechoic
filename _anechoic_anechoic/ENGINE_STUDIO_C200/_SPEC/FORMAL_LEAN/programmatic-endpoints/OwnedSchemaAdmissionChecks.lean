@@ -11,10 +11,10 @@ private def request (id : String) : Request := ⟨id, "project-A", writer id, de
 
 #guard (requiredObjects "C211").map (·.qualifiedName) ==
   ["anechoic_loader.stg_atoms", "anechoic_loader.stg_ops_ingestion_issues_atoms",
-   "anechoic_loader.stg_ops_load_attempts"]
+   "anechoic_loader.stg_ops_load_attempts", "anechoic_loader.stg_watch_checkpoint"]
 #guard (requiredObjects "C217").map (·.qualifiedName) ==
   ["atom_processor.int_parsed_atoms", "atom_processor.int_parsed_atom_relations",
-   "atom_processor.ops_parse_atom_issues", "atom_processor.ops_startup_reprojection"]
+   "atom_processor.ops_parse_atom_issues", "atom_processor.ops_publication_commits"]
 #guard (requiredObjects "C213").map (·.qualifiedName) ==
   ["canon.mrt_model", "canon.mrt_resolved_templates"]
 #guard admits (caller "C211") (request "C211")
@@ -34,9 +34,11 @@ private def request (id : String) : Request := ⟨id, "project-A", writer id, de
 #guard !(admits (caller "C217") (request "C211"))
 #guard !(admits (caller "C217") { request "C217" with declarations := (declarations "C217").take 3 })
 #guard !(admits (caller "C217") { request "C217" with declarations := (declarations "C217").take 3 ++
-  [⟨⟨.atomProcessor, "ops_startup_reprojection", true⟩, "C217"⟩] })
+  [⟨⟨.atomProcessor, "ops_publication_commits", true⟩, "C217"⟩] })
+#guard !(admits (caller "C217") { request "C217" with declarations := (declarations "C217").take 3 ++
+  [⟨⟨.atomProcessor, "ops_startup_reprojection", false⟩, "C217"⟩] })
 #guard !(admits (caller "C211") { request "C211" with declarations := declarations "C211" ++
-  [⟨⟨.atomProcessor, "ops_startup_reprojection", false⟩, "C211"⟩] })
+  [⟨⟨.atomProcessor, "ops_publication_commits", false⟩, "C211"⟩] })
 #guard !(admits (caller "C217") { request "C217" with
   declarations := (declarations "C217").drop 1 ++ [⟨⟨.atomProcessor, "mrt_atoms", false⟩, "C217"⟩] })
 #guard !(admits (caller "C213") { request "C213" with

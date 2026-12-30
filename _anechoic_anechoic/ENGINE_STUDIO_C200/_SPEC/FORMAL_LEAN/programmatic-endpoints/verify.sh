@@ -245,7 +245,7 @@ for m in $base_modules anechoic_model_types; do
 done
 for m in $modules ForegroundTransactions AnechoicStageSql AnechoicLoadSolution C211ForegroundCompletion C211AtomicStagePlan PublishedAtomSchema ParsedAtomRows AtomSectionProjection AtomProjectionCommands AtomProjectionSolution AtomProjectionScoped DraftAtomProjectionScoped DraftC217StageSelection DraftC217Publication PrepareSchemaSolution CanonOwnedTables OwnedSchemaAdmission OwnedSchemaSolution BootstrapModelSolution DraftC213OwnedBootstrap DraftC213StartupConfig C204 \
     FileAdapterTypes FileAdapterReadSolution FileAdapterWriteSolution C210 CanonAttemptStore CanonAttemptFixtures RuntimeReadiness RuntimeEndpoint LoaderWire LoaderStartOwnerDraft LoaderStopOwnerDraft RuntimeProjectAdmission RuntimeWatcher RuntimeStop RuntimeStart RuntimeHashDiscovery RuntimeFormalDispatch RuntimeManifestReload \
-    C211 DraftC201CanonicalStart C201; do
+    C211PathCheckpoint C211ProjectionHandoff C211 DraftC201CanonicalStart C201; do
     check_lean -o "$scratch/$m.olean" "$m.lean"
     set -- "$@" "$m.lean"
 done

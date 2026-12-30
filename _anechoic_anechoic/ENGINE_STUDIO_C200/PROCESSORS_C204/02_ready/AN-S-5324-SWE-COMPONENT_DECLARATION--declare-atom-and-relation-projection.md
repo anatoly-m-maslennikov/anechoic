@@ -44,11 +44,14 @@ in the INT/MRT transaction; return the matching
 identity, generation and native publication commit only after confirmation.
 C201 uses this separate receipt for readiness.
 
-On empty projection start from the retained STG snapshot. Otherwise catch
-up incrementally from the last confirmed publication checkpoint, including
-retirements. Consume later durable STG generations in order, without relying
-on events. Unknown settlement neither advances the checkpoint nor authorizes
-replay. Model mismatch refuses publication rather than silently rebuilding.
+On empty projection start from the pinned foreground snapshot. With a
+retained cursor publish each pending generation through the foreground target
+in order before confirming startup. Never discard retained intervals needed
+by a pending publication. Read the issued generation with half-open interval
+predicates in the same checked transaction. Record intent before dispatch;
+an unresolved intent survives restart and blocks any new dispatch for that
+basis until authoritative C209 settlement. Consume later durable generations
+in order, without relying on events. Model mismatch refuses publication rather than silently rebuilding.
 Full rebuild is an explicitly authorized private Runtime operation. Preserve
 Component role, Layer and order; add no public tool or filesystem reads.
 
@@ -99,9 +102,6 @@ open Anechoic.Programmatic.Endpoint
 
 
 def componentAPI := activeComponentInventory .atomProjection
-
-def startup_refresh_contract := Anechoic.C217.StartupRefreshTask.contract
-def startup_refresh_task_host := Anechoic.C217.StartupRefreshTask.taskHost
 
 def c217_admit_publication := Anechoic.Programmatic.C211ProjectionHandoff.admitTarget
 def c217_visible_at := Anechoic.Programmatic.C211ProjectionHandoff.visibleAt
