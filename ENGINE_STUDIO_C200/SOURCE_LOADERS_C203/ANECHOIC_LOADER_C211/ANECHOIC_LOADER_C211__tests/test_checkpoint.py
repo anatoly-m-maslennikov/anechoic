@@ -128,6 +128,125 @@ def _request(attempt, generation, previous):
     return request, (captured,)
 
 
+def test_raw_snapshot_reuses_only_the_retained_versions(tmp_path, monkeypatch):
+    from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210.file_adapter__shared import (
+        ReadContext,
+    )
+    from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._file_capture import (
+        CheckpointInput,
+        FileCapture,
+    )
+    from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
+        RetainedCarrier,
+        WatcherAdmission,
+    )
+
+    duckdb = pytest.importorskip("duckdb")
+    root = tmp_path / "control"
+    root.mkdir()
+    (root / "empty").mkdir()
+    keep, edit = [root / name for name in ("AN-keep.md", "AN-edit.md")]
+    for path in [keep, edit, root / "ignored.md"]:
+        path.write_bytes(b"---\r\nkey: value\r\n---\r\ninitial body\r\n")
+    scope = Scope("project", "runtime", "instance")
+    watcher = WatcherAdmission(scope, "watcher", (str(root),))
+    basis = replace(BASIS, control_root=str(root))
+    cold = FileCapture(
+        watcher,
+        raw_markdown=True,
+        checkpoint=CheckpointInput(basis, None, 1, None, True),
+    )
+    first = LoadRequest(
+        "attempt-1",
+        scope,
+        "watcher",
+        "g1",
+        None,
+        "foreground",
+        watcher.roots,
+        tuple(Change("created", path) for path in cold.initial_paths()),
+    )
+    assert {change.path for change in first.changes} == {str(keep), str(edit)}
+    captured = cold(first)
+    assert captured.checkpoint is not None
+    project = Path(__file__).resolve().parents[4]
+    specs = (
+        project
+        / "_anechoic_anechoic/ENGINE_STUDIO_C200/SOURCE_LOADERS_C203/ANECHOIC_LOADER_C211/02_ready"
+    )
+    db = duckdb.connect(":memory:")
+    db.execute("CREATE SCHEMA anechoic_loader")
+    for id in ("5853", "5935"):
+        ddl = next(specs.glob(f"AN-S-{id}-*.md")).read_text()
+        block = re.search(r"```sql\n(.*?)\n```", ddl, re.S)
+        assert block is not None
+        db.execute(block[1])
+    db.execute(
+        "CREATE TABLE anechoic_loader.stg_ops_load_attempts (attempt_id VARCHAR, status VARCHAR, generation VARCHAR, generation_no UBIGINT, retained BOOLEAN)"
+    )
+
+    def stage(request, capture):
+        db.execute(
+            "INSERT INTO anechoic_loader.stg_ops_load_attempts VALUES (?, 'started', NULL, NULL, false)",
+            [request.attempt_id],
+        )
+        db.execute("BEGIN")
+        for sql, arguments in stage_transaction(
+            request,
+            capture.changes,
+            checkpoint=capture.checkpoint,
+            raw_markdown=True,
+        ):
+            db.execute(sql, arguments)
+        db.execute("COMMIT")
+
+    stage(first, captured)
+    prior = restore(
+        captured.checkpoint.basis, 1, db.execute(READ_ROWS).fetchall()
+    )
+    assert prior is not None and "empty" in prior.entries
+    edit.write_bytes(
+        b"---\r\nkey: value\r\n---\r\nnew edited markdown body\r\n"
+    )
+    reads = []
+    original_read = ReadContext.read
+
+    def observe_reads(self, path, **kwargs):
+        reads.append(path)
+        return original_read(self, path, **kwargs)
+
+    monkeypatch.setattr(ReadContext, "read", observe_reads)
+    warm = FileCapture(
+        watcher,
+        raw_markdown=True,
+        checkpoint=CheckpointInput(basis, 1, 2, prior, True),
+    )
+    request = LoadRequest(
+        "attempt-2",
+        scope,
+        "watcher",
+        "g2",
+        "g1",
+        "continuous",
+        watcher.roots,
+        tuple(Change("changed", path) for path in warm.initial_paths()),
+        reconcile=True,
+    )
+    reconciled = warm(request)
+    assert reads == [edit]
+    assert any(
+        isinstance(change.carrier, RetainedCarrier)
+        for change in reconciled.changes
+    )
+    stage(request, reconciled)
+    assert db.execute(
+        "SELECT filename, valid_from FROM anechoic_loader.stg_atoms WHERE valid_until IS NULL ORDER BY filename"
+    ).fetchall() == [("AN-edit.md", 2), ("AN-keep.md", 1)]
+    assert db.execute(
+        "SELECT changed_generation FROM anechoic_loader.stg_watch_checkpoint WHERE path='.'"
+    ).fetchone() == (2,)
+
+
 def test_stg_and_checkpoint_write_share_one_transaction():
     duckdb = pytest.importorskip("duckdb")
     project = Path(__file__).resolve().parents[4]

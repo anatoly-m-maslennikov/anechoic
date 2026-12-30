@@ -3,7 +3,7 @@
 import json
 
 from ._checkpoint_sql import statements as checkpoint_statements
-from ._types import IngestionIssue, StagedAtom
+from ._types import IngestionIssue, RetainedCarrier, StagedAtom
 
 START_ATTEMPT = (
     "INSERT INTO anechoic_loader.stg_ops_load_attempts "
@@ -41,6 +41,8 @@ def _captures_and_issues(attempt, changes):
             if isinstance(carrier, StagedAtom)
             else None,
         }
+        if isinstance(carrier, RetainedCarrier):
+            captures[carrier.filepath]["reuse_staged"] = carrier.staged
         if isinstance(carrier, IngestionIssue):
             issues.append(
                 (
@@ -65,6 +67,14 @@ def stage_transaction(
     previous = request.previous_generation
     foreground = request.phase == "foreground"
     captures, issues = _captures_and_issues(attempt, changes)
+    if any("reuse_staged" in entry for entry in captures) and (
+        not raw_markdown or checkpoint is None or not request.full_inventory
+    ):
+        raise ValueError(
+            "Retained carriers require a bound raw snapshot checkpoint"
+        )
+    if raw_markdown:
+        captures = [{"reuse_staged": None, **entry} for entry in captures]
     return [
         *([_RAW_LAYOUT_GUARD] if raw_markdown else []),
         (
@@ -108,9 +118,18 @@ _RAW_LAYOUT_GUARD = (
 )
 _RAW_CAPTURE = (
     "CREATE TEMP TABLE c211_capture AS SELECT filepath, filename, "
-    "coalesce(header, 'null'::JSON) AS header, content FROM "
+    "coalesce(header, 'null'::JSON) AS header, content, reuse_staged FROM "
     "(SELECT unnest(carrier) FROM (SELECT unnest(json_transform_strict(?::JSON, "
-    '\'[{"filepath":"VARCHAR","filename":"VARCHAR","header":"JSON","content":"VARCHAR"}]\')) AS carrier));'
+    '\'[{"filepath":"VARCHAR","filename":"VARCHAR","header":"JSON","content":"VARCHAR","reuse_staged":"BOOLEAN"}]\')) AS carrier));'
+)
+
+
+_REUSED_ROWS_GUARD = (
+    "SELECT CASE WHEN EXISTS (SELECT 1 FROM temp.main.c211_capture c WHERE c.reuse_staged IS NOT NULL "
+    "AND (SELECT count(*) FROM anechoic_loader.stg_atoms s WHERE s.filepath=c.filepath "
+    "AND s.valid_until IS NULL) <> CASE WHEN c.reuse_staged THEN 1 ELSE 0 END) "
+    "THEN error('Retained checkpoint carrier disagrees with STG') ELSE true END;",
+    [],
 )
 
 
@@ -122,6 +141,7 @@ def _version_statements(
     else:
         serial = "(SELECT generation_no FROM anechoic_loader.stg_ops_load_attempts WHERE attempt_id = ?)"
         pin_params = [attempt]
+    replaceable = " AND captured.reuse_staged IS NULL " if raw_markdown else ""
     return [
         (
             _RAW_CAPTURE
@@ -141,12 +161,14 @@ def _version_statements(
                 )
             ],
         ),
+        *([_REUSED_ROWS_GUARD] if raw_markdown else []),
         (
             "UPDATE anechoic_loader.stg_atoms AS old SET valid_until = "  # noqa: S608 - fixed generation expression; values bound
             + serial
             + " WHERE old.valid_until IS NULL AND (EXISTS "
             "(SELECT 1 FROM temp.main.c211_capture AS captured WHERE captured.filepath = old.filepath "
-            "AND (captured.filename IS DISTINCT FROM old.filename OR captured.header IS DISTINCT FROM old.header "
+            + replaceable
+            + "AND (captured.filename IS DISTINCT FROM old.filename OR captured.header IS DISTINCT FROM old.header "
             "OR captured.content IS DISTINCT FROM old.content)) OR "
             "(?::BOOLEAN AND NOT EXISTS (SELECT 1 FROM temp.main.c211_capture AS captured WHERE captured.filepath = old.filepath)));",
             [*pin_params, full_inventory],

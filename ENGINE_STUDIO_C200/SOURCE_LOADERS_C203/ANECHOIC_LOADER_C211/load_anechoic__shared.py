@@ -29,6 +29,7 @@ from ._types import (
     LoadError,
     PipelineReply,
     Removed,
+    RetainedCarrier,
     Scope,
     StagedAtom,
     StagingCommit,
@@ -115,7 +116,9 @@ def _capture_matches(request, captured):
         expected = change.to_path if change.kind == "renamed" else change.path
         if (
             expected is None
-            or not isinstance(carrier, (StagedAtom, IngestionIssue))
+            or not isinstance(
+                carrier, (StagedAtom, IngestionIssue, RetainedCarrier)
+            )
             or carrier.filepath != expected
             or carrier.filename != expected.rsplit("/", 1)[-1]
         ):
@@ -124,6 +127,12 @@ def _capture_matches(request, captured):
             captured.raw_markdown
             and isinstance(carrier, StagedAtom)
             and not isinstance(carrier.content, str)
+        ):
+            return False
+        if isinstance(carrier, RetainedCarrier) and (
+            not captured.raw_markdown
+            or captured.checkpoint is None
+            or not request.full_inventory
         ):
             return False
         if isinstance(carrier, IngestionIssue) and (

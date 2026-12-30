@@ -121,9 +121,16 @@ class Removed:
 
 
 @dataclass(frozen=True, config=_RECORD_CONFIG)
+class RetainedCarrier:
+    filename: str
+    filepath: str
+    staged: bool
+
+
+@dataclass(frozen=True, config=_RECORD_CONFIG)
 class CapturedChange:
     change: Change
-    carrier: StagedAtom | IngestionIssue | Removed
+    carrier: StagedAtom | IngestionIssue | Removed | RetainedCarrier
 
 
 @dataclass(frozen=True, config=_RECORD_CONFIG)
