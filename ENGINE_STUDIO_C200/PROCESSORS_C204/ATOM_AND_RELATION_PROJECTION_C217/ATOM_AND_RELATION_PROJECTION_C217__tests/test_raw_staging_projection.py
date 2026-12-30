@@ -279,6 +279,7 @@ def _recording_writer(db, lose_reply=None):
         original_component="C217",
     )
     adapter = MagicMock(spec=C209Adapter)
+    adapter._server_instance = "fixture-server"
 
     def write(handle, invocation, transaction, *, statements, batch_context):
         assert (
@@ -336,7 +337,7 @@ def _recording_writer(db, lose_reply=None):
         "db",
         "storage",
         "fixture",
-        "publish_atoms_and_relations",
+        "read_sql",
         "read-grant",
         original_component="C217",
     )

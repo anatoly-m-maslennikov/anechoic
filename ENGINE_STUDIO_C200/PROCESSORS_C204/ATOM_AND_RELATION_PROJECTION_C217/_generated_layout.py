@@ -22,6 +22,8 @@ from ..PROJECT_MODEL_C213.projection_artifacts.projection_layout__shared import 
     require_raw_publication_program,
 )
 from ._catalog import layout_guard, reflect_layout, verify_layout
+from ._raw_catchup import Lane
+from ._raw_publication import Writer
 
 MODEL_ROWS = """
 WITH installed AS (
@@ -216,20 +218,16 @@ def admit_atomic_projection(
         package,
         lean_version,
     )
-    _, ddl = _layout_document(raw_layout)
-    installed = adapter.read_sql(
-        reader, invocation, _INSTALLED, context=context
+    guards = _installed_guards(
+        raw_layout,
+        model,
+        program.model_digest,
+        parsed_atoms_ddl,
+        adapter,
+        reader,
+        context,
+        invocation,
     )
-    try:
-        ((model_rows, template_rows, table, view),) = installed["data"]["rows"]
-    except (KeyError, TypeError, ValueError) as error:
-        raise ValueError("Incomplete C217 installed basis snapshot") from error
-    _verify_installed_basis(
-        model, program.model_digest, model_rows, template_rows
-    )
-    expected = reflect_layout(ddl["definition"], ddl["view"], parsed_atoms_ddl)
-    verify_layout(expected, {"rows": [(table, view)]})
-    catalog_sql, catalog_parameters = layout_guard(expected)
     return AdmittedAtomicProjection(
         reader.project,
         reader.runtime,
@@ -239,10 +237,35 @@ def admit_atomic_projection(
         adapter._server_instance,
         declaration,
         program,
-        (
-            (MODEL_ROWS, (True, model_rows, template_rows)),
-            (catalog_sql, tuple(catalog_parameters)),
-        ),
+        guards,
+    )
+
+
+def _installed_guards(
+    raw_layout,
+    model,
+    model_digest,
+    parsed_atoms_ddl,
+    adapter,
+    reader,
+    context,
+    invocation,
+):
+    _, ddl = _layout_document(raw_layout)
+    installed = adapter.read_sql(
+        reader, invocation, _INSTALLED, context=context
+    )
+    try:
+        ((model_rows, template_rows, table, view),) = installed["data"]["rows"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("Incomplete C217 installed basis snapshot") from error
+    _verify_installed_basis(model, model_digest, model_rows, template_rows)
+    expected = reflect_layout(ddl["definition"], ddl["view"], parsed_atoms_ddl)
+    verify_layout(expected, {"rows": [(table, view)]})
+    catalog_sql, catalog_parameters = layout_guard(expected)
+    return (
+        (MODEL_ROWS, (True, model_rows, template_rows)),
+        (catalog_sql, tuple(catalog_parameters)),
     )
 
 
@@ -324,6 +347,48 @@ def admit_packaged_raw_publication(image):
         image.model,
         image.package,
         version,
+    )
+
+
+def admit_raw_publication_lane(
+    image,
+    catalog,
+    writer: Writer,
+    *,
+    invocation,
+    project_root,
+    declaration,
+    declaration_sha256,
+) -> Lane:
+    """Admit the packaged raw program and pin the real installed Model and layout."""
+    if catalog.owner != "C217":
+        raise ValueError("Expected the pinned fixed C217 catalog")
+    catalog.verify(catalog.basis)
+    (parsed_atoms,) = (
+        item
+        for item in catalog.declarations
+        if item.name == "atom_processor.int_parsed_atoms"
+    )
+    journal = writer.journal
+    journal.verify(writer.connection)
+    if journal.adapter._server_instance != writer.adapter._server_instance:
+        raise ValueError("C217 publication ports belong to different servers")
+    checked = admit_packaged_raw_publication(image)
+    raw_layout = (image.model.parent / "projection-layout.json").read_bytes()
+    if sha256(raw_layout).hexdigest() != checked.layout_digest:
+        raise ValueError("C217 layout changed during raw admission")
+    guards = _installed_guards(
+        raw_layout,
+        image.model,
+        checked.model_digest,
+        parsed_atoms.sql,
+        journal.adapter,
+        journal.connection,
+        journal.grant,
+        invocation + "/basis",
+    )
+    return Lane(
+        writer, checked, project_root, declaration, declaration_sha256, guards
     )
 
 

@@ -12,6 +12,8 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     BatchAdmissionContext,
     C209Adapter,
     Connection,
+    DatabaseCallError,
+    DatabaseNotDispatched,
     DatabaseOutcomeUnknown,
 )
 
@@ -25,17 +27,26 @@ _RESERVE = (
     "(project_id,database_id,publication_basis_sha256,generation_no,predecessor_no,"
     "runtime_id,instance_id,writer_binding,invocation_id,transaction_id,settlement) "
     "SELECT ?,?,?,?,?,?,?,?,?,?,'issued' WHERE NOT EXISTS (SELECT 1 FROM atom_processor.ops_publication_commits "
-    "WHERE project_id=? AND database_id=? AND settlement IN ('issued','dispatching')) "
+    "WHERE project_id=? AND database_id=? AND (settlement IN ('issued','dispatching') "
+    "OR (settlement='committed' AND publication_basis_sha256<>?))) "
     "AND (SELECT max(generation_no) FROM atom_processor.ops_publication_commits "
     "WHERE project_id=? AND database_id=? AND publication_basis_sha256=? AND settlement='committed') "
     "IS NOT DISTINCT FROM ?::UBIGINT RETURNING invocation_id,settlement;"
 )
-_CLAIM = (
-    "UPDATE atom_processor.ops_publication_commits SET settlement='dispatching' "
+_INTENT = (
     "WHERE project_id=? AND database_id=? AND publication_basis_sha256=? AND generation_no=? "
     "AND predecessor_no IS NOT DISTINCT FROM ?::UBIGINT AND runtime_id=? AND instance_id=? "
-    "AND writer_binding=? AND invocation_id=? AND transaction_id=? AND settlement='issued' "
-    "RETURNING invocation_id,settlement;"
+    "AND writer_binding=? AND invocation_id=? AND transaction_id=? "
+)
+_CLAIM = (
+    "UPDATE atom_processor.ops_publication_commits SET settlement='dispatching' "  # noqa: S608 - fixed intent predicate
+    + _INTENT
+    + "AND settlement='issued' RETURNING invocation_id,settlement;"
+)
+_ABORT = (
+    "UPDATE atom_processor.ops_publication_commits SET settlement='aborted' "  # noqa: S608 - fixed intent predicate
+    + _INTENT
+    + "AND settlement='dispatching' RETURNING invocation_id,settlement;"
 )
 
 
@@ -169,7 +180,7 @@ class JournalReader:
     connection: Connection
     grant: AdmissionContext
 
-    def require_unissued(self, request: Request, writer: Connection) -> None:
+    def verify(self, writer: Connection) -> None:
         fields = (
             "project",
             "database",
@@ -179,7 +190,7 @@ class JournalReader:
             "original_component",
         )
         if (
-            self.grant.operation != _OPERATION
+            self.grant.operation != "read_sql"
             or any(
                 getattr(self.connection, key) != getattr(writer, key)
                 for key in fields
@@ -192,12 +203,21 @@ class JournalReader:
             raise ValueError(
                 "C217 journal reader is not bound to the issued writer"
             )
-        reply = self.adapter.read_sql(
+
+    def read(self, invocation, sql, parameters=()):
+        return self.adapter.read_sql(
             self.connection,
+            invocation,
+            sql,
+            parameters,
+            context=self.grant,
+        )
+
+    def require_unissued(self, request: Request) -> None:
+        reply = self.read(
             request.invocation + "/check",
             _EXISTING,
             [request.database, request.invocation, request.project],
-            context=self.grant,
         )
         data = reply.get("data") if isinstance(reply, dict) else None
         rows = data.get("rows") if isinstance(data, dict) else None
@@ -253,6 +273,14 @@ class Writer:
             raise ValueError(
                 "Raw publication requires its independently issued C217 writer"
             )
+        if (
+            self.adapter._server_instance
+            != self.journal.adapter._server_instance
+        ):
+            raise ValueError(
+                "C217 publication ports belong to different servers"
+            )
+        self.journal.verify(self.connection)
         self.adapter._check_handle(self.connection, "RW")
         self.adapter._execute_batch_context(self.batch)
 
@@ -302,7 +330,12 @@ def _confirm(reply, writer, transaction, statement_count, fields, row):
 
 
 def publish_once(
-    writer: Writer, request: Request, artifact: bytes, artifact_sha256: str
+    writer: Writer,
+    request: Request,
+    artifact: bytes,
+    artifact_sha256: str,
+    *,
+    guards=(),
 ) -> PublicationReceipt:
     """One serial owner invocation. A native failure never authorizes replay.
 
@@ -311,13 +344,18 @@ def publish_once(
     existing intent. Only the current, just-confirmed claim permits the send.
     """
     with writer._slot:
-        return _publish_locked(writer, request, artifact, artifact_sha256)
+        return _publish_locked(
+            writer, request, artifact, artifact_sha256, guards
+        )
 
 
-def _publish_locked(writer, request, artifact, artifact_sha256):
+def _publish_locked(writer, request, artifact, artifact_sha256, guards):
     writer.verify(request)
     conn_id = writer.connection.connection_id
-    statements = _bind(artifact, artifact_sha256, request.bindings(conn_id))
+    statements = [
+        *guards,
+        *_bind(artifact, artifact_sha256, request.bindings(conn_id)),
+    ]
     scope = [request.project, request.database]
     identity = [
         *scope,
@@ -330,7 +368,7 @@ def _publish_locked(writer, request, artifact, artifact_sha256):
         request.invocation,
         request.transaction,
     ]
-    writer.journal.require_unissued(request, writer.connection)
+    writer.journal.require_unissued(request)
     writer.write(
         request.invocation + "/reserve",
         [
@@ -339,6 +377,7 @@ def _publish_locked(writer, request, artifact, artifact_sha256):
                 [
                     *identity,
                     *scope,
+                    request.publication_basis,
                     *scope,
                     request.publication_basis,
                     request.predecessor,
@@ -354,10 +393,32 @@ def _publish_locked(writer, request, artifact, artifact_sha256):
         ["invocation_id", "settlement"],
         [request.invocation, "dispatching"],
     )
-    commit = writer.write(
-        request.transaction,
-        statements,
-        ["published", "generation_no"],
-        [True, request.target],
-    )
+    try:
+        commit = writer.write(
+            request.transaction,
+            statements,
+            ["published", "generation_no"],
+            [True, request.target],
+        )
+    except (DatabaseCallError, DatabaseNotDispatched) as error:
+        if isinstance(error, DatabaseNotDispatched) or _proves_abort(
+            error, request, conn_id
+        ):
+            writer.write(
+                request.invocation + "/abort",
+                [(_ABORT, identity)],
+                ["invocation_id", "settlement"],
+                [request.invocation, "aborted"],
+            )
+        raise
     return PublicationReceipt(request, conn_id, request.transaction, commit)
+
+
+def _proves_abort(error, request, conn_id):
+    details = error.reply["error"]
+    return (
+        error.code == "transaction_aborted"
+        and error.invocation_id == request.transaction
+        and details.get("transaction_id") == request.transaction
+        and details.get("connection_id") == conn_id
+    )

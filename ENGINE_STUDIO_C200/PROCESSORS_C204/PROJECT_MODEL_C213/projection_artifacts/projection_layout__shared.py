@@ -273,6 +273,7 @@ class CheckedRawPublicationProgram:
     artifact_digest: str
     payload: bytes
     payload_digest: str
+    layout_digest: str
 
 
 def _raw_envelope(layout_raw, layout_digest, model, package, lean_version):
@@ -344,4 +345,5 @@ def require_raw_publication_program(
         expected_digest,
         payload,
         _digest(payload),
+        layout_digest,
     )

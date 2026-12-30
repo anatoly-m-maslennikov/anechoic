@@ -60,7 +60,7 @@ private def pin (bound : Inputs) : SqlStatement :=
     "NOT EXISTS (SELECT 1 FROM atom_processor.int_parsed_atom_relations) AND " ++
     "NOT EXISTS (SELECT 1 FROM atom_processor.ops_parse_atom_issues) AND " ++
     "NOT EXISTS (SELECT 1 FROM atom_processor.mrt_atoms) " ++
-    "ELSE pending.next=(SELECT generation_no FROM staged) END) " ++
+    "ELSE pending.next=cursor.prior+1 AND pending.next=(SELECT generation_no FROM staged) END) " ++
     "THEN (SELECT generation_no FROM staged) ELSE error('Invalid C217 publication claim or staged generation') END AS number, " ++
     "cursor.prior AS predecessor FROM cursor,pending;",
     bound.claim ++ bound.staged ++ bound.cursorBasis⟩
