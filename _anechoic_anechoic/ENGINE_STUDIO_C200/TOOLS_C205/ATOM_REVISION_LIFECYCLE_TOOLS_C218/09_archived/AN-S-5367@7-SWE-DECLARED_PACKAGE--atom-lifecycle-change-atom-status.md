@@ -7,15 +7,15 @@ tier: 2
 context:
   template: declared_package
   viewpoint: SWE
+state:
+  status: archived
+  version: 7
+  updated_at: '2026-12-28T16:31:25Z'
 relations:
   IS_REPLACEMENT_FOR:
   - AN-S-5367@6
-  - AN-S-5367@7
-state:
-  status: draft
-  version: 8
-  updated_at: '2026-12-29T21:38:14+00:00'
 ---
+
 ## Summary
 
 atom_lifecycle_change_atom_status
@@ -50,52 +50,6 @@ uses the Tier/Viewpoint bucket, and Draft/Ready/Archived use the existing
 owner-relative revision folders. Under C218's guard re-read all used placement
 inputs and recheck every planned path, revision, occupancy and effect. Keep
 existing companion placement and settlement rules.
-
-### Top-level Task and Epic status changes
-
-For the Canonical Ticket Role `Task` with an exact `Task` or `Epic` label,
-accept the existing bare `T` Atom ID argument only together with an explicit
-`version`. Resolve exactly one physical revision under the selected Project
-and offer only Draft to In Work (`in_work`) and In Work to Done (`done`), as
-admitted by the shipped Model. Do not default the target, use a bare Ticket
-lookup, or reinterpret historic queue or Active spellings in this slice.
-Keep the existing Specification selectors, status spellings and reply.
-Issue, Asset, nested Tickets and Project Config are not admitted here.
-
-Resolve the Header's semantic Component under the Active ancestry rule.
-Require the checked top-level Task/Epic placement at the shared control-root
-`__TICKETS/TASKS` bucket. The Draft source is in `01_draft`; the destinations
-are `in_work` and `done`, without a Draft filename marker. Derive the exact
-filename and retain the semantic owner, ID and revision. For this slice, resolve any authored replacement reference to an exact
-revision of the same Task Atom ID and semantic Component. Refuse a cross-ID
-or foreign-owner replacement rather than ignore, filter or execute the
-Model's additional effects. Check the complete Canonical archival result;
-admit only its exact live predecessor for this same Task and own Component
-and write it under `09_archived` using the explicit version. Already archived
-history is not rewritten. Do not archive anything on first publication
-without a predecessor or on In Work to Done. Refuse unresolved, duplicate,
-foreign or ambiguous revisions or destinations before any effect; do not
-move unrelated files, rename queues, renumber IDs or cross a Project.
-
-Check the complete proposed carrier, population and replacement effects
-against the selected Canonical Model using the existing scoped-validator
-boundary. Keep the exact source and destination bindings distinct from
-staging, projection or Model application. Guard and recheck both the
-semantic Component chain and the shared physical bucket, plus the source,
-relevant history, destination and every archived path. At dispatch and
-readback, the shared directory alone must not stand in for the Component
-owner. If the planned owner-bound effect cannot be confirmed, preserve the
-existing distinction between refusal and unknown settlement; never replay,
-fall back or claim a wider effect. Return the existing exact saved `ref_id`
-shape. Preserve the Model warning policy; check its delivery and treatment
-before adoption without changing the Specification reply.
-
-Verify a disposable exact-version Epic Draft through In Work and Done by
-reading the saved carrier, checking source removal, owner, bytes and paths.
-Verify first publication, real replacement archival and unlinked In Work to
-Done separately; include wrong owner, ambiguous history, occupied target and
-unexpected archival refusals, and unchanged Specification behavior. None of
-these authoring changes applies Project Config or switches the serving Model.
 
 ## Formal Identity
 

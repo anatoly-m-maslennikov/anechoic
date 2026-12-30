@@ -13,7 +13,7 @@ relations:
   - AN-S-5308@12
   - AN-S-5308@13
 state:
-  status: active
+  status: archived
   version: 14
   updated_at: '2026-12-29T18:52:50+00:00'
 ---

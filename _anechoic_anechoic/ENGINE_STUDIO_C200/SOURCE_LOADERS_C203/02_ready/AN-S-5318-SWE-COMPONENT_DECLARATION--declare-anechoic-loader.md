@@ -7,15 +7,15 @@ tier: 1
 context:
   template: component_declaration
   viewpoint: SWE
-state:
-  status: active
-  version: 8
-  updated_at: '2026-12-29T01:30:50Z'
 relations:
   IS_REPLACEMENT_FOR:
   - AN-S-5318@7
+  - AN-S-5318@8
+state:
+  status: ready
+  version: 9
+  updated_at: '2026-12-30T15:57:50+00:00'
 ---
-
 ## Summary
 
 Declare ANECHOIC Loader
@@ -26,9 +26,9 @@ Stage ANECHOIC source with schema-agnostic format parsing.
 
 Exactly one standalone resident background C211 process runs per Studio
 instance and owns exactly one shared file watcher. There are no per-Project
-C211 processes or watchers. Observe only admitted roots and any separately
-admitted exact Project Declaration path; such a file does not admit its
-parent directory or siblings. Route each observed path effect to its exact
+C211 processes or watchers. Observe only the supplied ANECHOIC roots. C201 reads the Project Declaration
+directly; it does not add that carrier or its siblings to C211's subscription.
+Route each observed path effect to its exact
 admitted Project/Runtime/instance binding. Do not route unadmitted or
 ambiguous effects, mix Projects in a batch, or give one Project's observation
 or settlement any bearing on another Project's work. The watcher passes
@@ -47,16 +47,16 @@ EP39 on its existing Unix socket, not their parent C203. They register or
 remove only the exact admitted Project; neither controls the shared watcher
 or process.
 
-Separate registration from foreground settlement. EP38 performs one capture
-and one load using the admitted shipped Canonical program. Success requires
-exact scope, watcher, attempt, batch, generation and projection coverage
-and the confirmed combined staging/publication commit on the issued writer.
-Keep the local atomic result and marker, but do not require a consumer to
-observe them through a separate startup read. Preserve only confirmed effects
-on refusal/incomplete/unknown outcome. Retain matched registration for EP39;
-no retry, inferred rollback, release exchange, or second EP38. After
-successful foreground, ordinary serialized watcher work proceeds on the same registration and Canonical
-program with ordered observations, without a startup barrier or continuation.
+Separate registration from foreground settlement. EP38 captures once and
+commits STG only. Match the exact Project/Runtime/instance, DB/writer,
+registration, attempt, batch, predecessor, generation and native STG commit.
+Commit staged rows, retirements, issues and checkpoint together. C211 does
+not publish or attest INT/MRT and has no C217 dependency. C201 owns the
+handoff and readiness. Keep only confirmed effects on refusal or unknown
+settlement and retain a matched registration for EP39. Never replay an
+unknown write or issue a second EP38. After a confirmed foreground commit,
+the watcher drains independently of C217; a path-local fault is part of
+STG settlement, not a reason to stop the registration.
 
 First capture, file-event routing and `load_anechoic` remain owner-local.
 `stop_loaders` confirms removal only for the exact Project registration and
@@ -118,7 +118,6 @@ def watchers_per_studio : Nat := 1
 structure c211_project_registration where
   scope : RuntimeScope
   anechoic_roots : List String
-  declaration_path : Option String := none
 
 structure c211_shared_watcher where
   id : String
@@ -128,7 +127,7 @@ def route_admitted_path (watcher : c211_shared_watcher) (path : String) : Option
   if watcher.id.trimAscii.isEmpty || path.trimAscii.isEmpty then none
   else
     match watcher.admitted.filter (fun project =>
-      withinRoots project.anechoic_roots path || project.declaration_path == some path) with
+      withinRoots project.anechoic_roots path) with
     | [project] => some project.scope
     | _ => none
 
@@ -136,12 +135,11 @@ example :
     let a : RuntimeScope := ⟨"A", "runtime-A", "instance-A"⟩
     let b : RuntimeScope := ⟨"B", "runtime-B", "instance-B"⟩
     let watcher : c211_shared_watcher :=
-      ⟨"studio-watcher", [⟨a, ["/a/.anechoic"], some "/a/declare-a.md"⟩,
-        ⟨b, ["/b/.anechoic"], none⟩]⟩
-    route_admitted_path watcher "/a/declare-a.md" = some a ∧
+      ⟨"studio-watcher", [⟨a, ["/a/.anechoic"]⟩, ⟨b, ["/b/.anechoic"]⟩]⟩
+    route_admitted_path watcher "/a/declare-a.md" = none ∧
     route_admitted_path watcher "/b/.anechoic/edit.md" = some b ∧
     route_admitted_path watcher "/a/sibling.md" = none ∧
-    route_admitted_path { watcher with admitted := [⟨a, ["/a"], none⟩, ⟨b, ["/a/nested"], none⟩] }
+    route_admitted_path { watcher with admitted := [⟨a, ["/a"]⟩, ⟨b, ["/a/nested"]⟩] }
       "/a/nested/edit.md" = none := by native_decide
 
 example : local_load_identity.name = "load_anechoic" ∧ componentAPI.isEmpty = true := ⟨rfl, rfl⟩

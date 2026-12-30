@@ -1,48 +1,69 @@
-import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 
-export const ROOT_HEADER = 'X-Anechoic-Project-Root';
-export const SESSION_HEADER = 'X-Anechoic-Session-Id';
+const unsafeText = /[\p{Cc}\p{Cs}]/u;
+const loopback = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
-export function projectRoot(cwd) {
-  const directory = realpathSync(cwd);
+function parseHttpUrl(value) {
+  if (typeof value !== 'string') return undefined;
   try {
-    const root = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-      cwd: directory,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 2_000,
-    });
-    return realpathSync(root.replace(/\r?\n$/, ''));
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : undefined;
   } catch {
-    return directory;
+    return undefined;
   }
 }
 
-export function isAnechoicEndpoint(endpoint) {
-  const url = new URL(endpoint);
-  return `${url.hostname}${url.pathname}${url.search}`.toLowerCase().includes('anechoic');
+export function isAnechoicUrl(value) {
+  const url = parseHttpUrl(value);
+  return !!url && `${url.hostname}${url.pathname}${url.search}`.toLowerCase().includes('anechoic');
 }
 
-export function contextualFetch(endpoint, root, sessionId, send = globalThis.fetch) {
-  const target = new URL(endpoint).href;
-  if (!isAnechoicEndpoint(target)) return send;
-  const encodedRoot = encodeURIComponent(root);
+export function isStudioRoute(value) {
+  const url = parseHttpUrl(value);
+  return !!url && loopback.has(url.hostname) && url.pathname === '/anechoic/mcp';
+}
 
+function sessionFolder(cwd, canonicalize) {
+  if (typeof cwd !== 'string' || !isAbsolute(cwd) || unsafeText.test(cwd)) {
+    throw new Error('Pi did not provide a valid absolute Project folder');
+  }
+  try {
+    return canonicalize(cwd);
+  } catch {
+    throw new Error('Cannot resolve the current Pi Project folder');
+  }
+}
+
+export function projectMcpUrl(configuredUrl, cwd, sessionId, canonicalize = realpathSync) {
+  const url = parseHttpUrl(configuredUrl);
+  if (!url || !isAnechoicUrl(configuredUrl)) throw new Error('Expected a configured Anechoic MCP URL');
+  if (typeof sessionId !== 'string' || !sessionId.trim() || unsafeText.test(sessionId)) {
+    throw new Error('Expected the actual Pi session ID');
+  }
+  const folder = sessionFolder(cwd, canonicalize);
+  if (isStudioRoute(configuredUrl)) url.search = ''; // Studio accepts exactly the two selectors.
+  url.searchParams.delete('project_folder');
+  url.searchParams.delete('session_id');
+  const selectors = `project_folder=${encodeURIComponent(folder)}&session_id=${encodeURIComponent(sessionId)}`;
+  url.search = url.search ? `${url.search}&${selectors}` : selectors;
+  return url.href;
+}
+
+function isMcpRequest(init) {
+  const headers = new Headers(init?.headers);
+  const accept = (headers.get('accept') ?? '').toLowerCase();
+  if (init?.method === 'POST') return accept.includes('application/json') && accept.includes('text/event-stream');
+  if (init?.method === 'GET') return accept.includes('text/event-stream');
+  return init?.method === 'DELETE' && headers.has('mcp-session-id');
+}
+
+export function contextualFetch(configuredUrl, selectedUrl, send = globalThis.fetch) {
+  const original = parseHttpUrl(configuredUrl)?.href;
   return (input, init) => {
-    if (new URL(input).href !== target) return send(input, init);
-    const headers = new Headers(init?.headers);
-    const accepts = headers.get('accept')?.split(',').map((part) => part.trim()) ?? [];
-    const eventStream = accepts.includes('text/event-stream');
-    const mcpRequest =
-      (init?.method === 'POST' && eventStream && accepts.includes('application/json')) ||
-      (init?.method === 'GET' && eventStream) ||
-      (init?.method === 'DELETE' && headers.has('mcp-session-id'));
-    if (!mcpRequest) return send(input, init); // e.g. OAuth discovery on the same URL
-
-    headers.set(ROOT_HEADER, encodedRoot);
-    headers.set(SESSION_HEADER, sessionId);
-    // Fetch would otherwise forward custom headers across redirects.
-    return send(input, { ...init, headers, redirect: 'error' });
+    // OAuth and other auxiliary requests never receive the project selectors.
+    if (String(input) !== original || !isMcpRequest(init)) return send(input, init);
+    // Do not forward local folder or session data to a redirect target.
+    return send(selectedUrl, { ...init, redirect: 'error' });
   };
 }

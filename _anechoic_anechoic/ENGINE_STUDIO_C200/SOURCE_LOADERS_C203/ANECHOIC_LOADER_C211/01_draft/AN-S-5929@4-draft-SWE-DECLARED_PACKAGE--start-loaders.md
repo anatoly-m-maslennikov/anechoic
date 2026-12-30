@@ -14,7 +14,7 @@ relations:
 state:
   status: draft
   version: 4
-  updated_at: '2026-12-29T23:17:41+00:00'
+  updated_at: '2026-12-30T16:01:48+00:00'
 ---
 ## Summary
 
@@ -31,8 +31,13 @@ Cold start reads all candidates. Warm start and detected loss, overflow,
 restart or root replacement share one reconciliation against the committed
 checkpoint. Reuse hashes on trusted unchanged file versions; read only
 new, changed or uncertain files. Submit ordered captured bytes, removals
-and unavailable paths to EP23, without mixing Projects. A path fault never
-blocks unrelated captures.
+and unavailable paths to EP23, without mixing Projects. If a create/change
+loses its file before capture, submit a vanished-file observation. Explicit
+removal stays a removal; a read or enumeration error carries its affected
+file or subtree and typed reason. Do not abort unrelated captures. A later
+appearance is a fresh observation, not a replay of the failed read. If the
+capture is known superseded or the inventory invalidated before dispatch,
+discard it without any retirement and reconcile from disk.
 
 Hash file bytes with SHA-256. Hash a folder from the sorted direct child
 names, kinds and hashes, using folder hashes for subfolders. Advance the
@@ -40,9 +45,20 @@ checkpoint only on the matching STG commit. Full body rereads are fallback:
 target fewer than 5% of warm starts, excluding cold or explicitly requested
 full reads. Periodic reconciliation is deferred (`AN-T-4535`).
 
-Return registration and STG settlement only. A confirmed load with path
-issues keeps draining. Keep any known registration for EP39; do not replay
-unknown settlement. The watcher does not call C217 or wait for MRT.
+Return registration and STG settlement only. A confirmed commit with path
+issues advances that Project and keeps draining. Only a matching receipt from the issued work and authoritative retained
+state moves the cursor. A proven continuous transaction abort preserves the
+checkpoint and coalesces one fresh reconciliation on current disk. Do not
+replay the batch or spin on an unchanged fault. A permanent refusal stops
+that registration with a typed reason; a failed foreground load fails
+startup and preserves a confirmed registration for EP39. An unknown commit pauses only that Project until
+authoritative settlement; keep any known registration for EP39. No C217 call
+or wait for INT or MRT.
+
+Emit registration, reconciliation start/end and drain resumption to stdout.
+Emit event loss, typed capture failures and any pause to stderr. Include
+Project, registration, attempt, phase and reason; include the admitted path
+when known. Log neither carrier bytes nor credentials.
 
 ## Formal Identity
 
@@ -97,6 +113,43 @@ def mayDrain (reply : Reply) : Bool :=
 
 #guard mayDrain ⟨some "watch-A", .retained ⟨"attempt-A", 1, "commit-A"⟩⟩
 #guard !mayDrain ⟨some "watch-A", .unknown⟩
+
+inductive Continuation where
+  | drain (generation : Nat)
+  | reconcile (checkpoint : Option Nat)
+  | stopped (checkpoint : Option Nat)
+  | awaitSettlement (checkpoint : Option Nat)
+  deriving DecidableEq
+
+inductive ContinuousOutcome where
+  | confirmedMatching (commit : Commit)
+  | supersededBeforeDispatch
+  | confirmedAbort
+  | permanentRefusal
+  | unknown
+
+def continuousNext (checkpoint : Option Nat) : ContinuousOutcome → Continuation
+  | .confirmedMatching commit => .drain commit.generation
+  | .supersededBeforeDispatch | .confirmedAbort => .reconcile checkpoint
+  | .permanentRefusal => .stopped checkpoint
+  | .unknown => .awaitSettlement checkpoint
+
+#guard continuousNext (some 4) (.confirmedMatching ⟨"attempt-B", 5, "commit-B"⟩) == .drain 5
+#guard continuousNext (some 4) .supersededBeforeDispatch == .reconcile (some 4)
+#guard continuousNext (some 4) .confirmedAbort == .reconcile (some 4)
+#guard continuousNext (some 4) .permanentRefusal == .stopped (some 4)
+#guard continuousNext (some 4) .unknown == .awaitSettlement (some 4)
+
+inductive LogEvent where
+  | registered | reconcileStarted | reconcileFinished | resumed
+  | eventLoss | captureFailed | paused
+  deriving DecidableEq
+
+def toStderr : LogEvent → Bool
+  | .eventLoss | .captureFailed | .paused => true
+  | _ => false
+
+#guard toStderr .captureFailed && toStderr .paused && !toStderr .resumed
 
 end C211WatchRegistration
 

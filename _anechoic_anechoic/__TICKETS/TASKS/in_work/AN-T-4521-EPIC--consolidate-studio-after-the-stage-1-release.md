@@ -13,7 +13,7 @@ relations:
 state:
   status: in_work
   version: 1
-  updated_at: '2026-12-29T21:44:13Z'
+  updated_at: '2026-12-30T17:21:15Z'
 ---
 
 ## Summary
@@ -67,6 +67,8 @@ stopped and does not block this sequence; keep the configured gates unchanged.
    is authorized. Use the Stage 1 breakdown to eliminate repeated work and
    shorten the slowest steps. Measure the comparable end-to-end suite against
    15 minutes, with no loss of gate coverage, severity, or case provenance.
+   Shorten the time from a fix to the verified replacement serving in production, and from a production issue to the next fix. Fail on cheap checks first, reuse exact verified Lean compilation and preparation artifacts, and run independent checks in parallel where safe. Report time to first failure, qualification and verified production cutover separately. Keep production installation separately authorized and preserve all configured gates and verified cleanup. Use a new Spec, independent Spec review, and Active promotion before implementation.
+   Keep reusable `.olean` artifacts between releases under the explicitly selected and trusted host Project’s `.anechoic_tmp/cache/olean/`, or another Project-local location approved by the Operator. Never fall back to a global cache, a peer Project, or the frozen checkout. Rebuild on unknown, changed, or corrupt compiler inputs; keep mutable entries outside the source freeze, image, packaged evidence, and authored Project artifacts. Run admission and all configured gates fresh, and compare clean/warm results and fix-to-production timing.
 3. **Retire the legacy runtime after the local release.** Identify the
    remaining launch, build, release, and consumer paths. Move supported uses
    and needed shared code to their Studio-owned paths, then remove the legacy
@@ -107,7 +109,7 @@ stopped and does not block this sequence; keep the configured gates unchanged.
   immutable tested image through every configured gate, including host
   effects, same-IID smoke and live canary, and verified cleanup. Its evidence
   identifies the tested IID and reports comparable suite timing against the
-  15-minute target without weakening case provenance, coverage or severity.
+  15-minute target without weakening case provenance, coverage or severity. Measure fix-to-verified-production latency and demonstrate faster iteration against matched evidence; a diagnostic pass alone is not a release.
 - After the local release, Studio is the only supported runtime in code,
   launch, and release paths. Project data, authored configuration, and
   history are preserved.

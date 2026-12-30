@@ -14,7 +14,7 @@ relations:
 state:
   status: draft
   version: 7
-  updated_at: '2026-12-29T23:12:54+00:00'
+  updated_at: '2026-12-30T16:01:48+00:00'
 ---
 ## Summary
 
@@ -26,6 +26,12 @@ EP23 stages one watcher-captured ANECHOIC batch to its admitted Project DB.
 It does not scan or reopen files, interpret Atom schemas, or call C217.
 The implementation loader is out of scope.
 
+Accept one final observation per normalized relative path. Compare path
+components, not string prefixes. Never follow a symlink outside the admitted
+root. A lost subtree retires its descendants unless a newer verified
+observation establishes replacement content. A superseded capture is
+discarded before dispatch and has no STG effect.
+
 Require UTF-8 and `---` on the first line. Decode the nonblank, unambiguous
 YAML mapping up to the closing `---` as JSON; reject duplicate keys.
 Store the complete following Markdown unchanged. An empty or
@@ -33,12 +39,27 @@ ASCII-whitespace-only body is missing. Do not require or deduplicate headings.
 
 Retire current rows for removed paths. For malformed, unreadable, or
 unavailable paths, retire affected rows (all descendants for a subtree) and
-record one issue for that path. Continue the batch. Preserve retired history.
+record one issue for that path. A file that vanishes after a create/change
+observation is `CARRIER_VANISHED`, not a batch error; a confirmed remove
+retires without an issue. Continue the batch. Preserve retired history.
 
 Commit staged rows, retirements, issues, and the checkpoint delta together
 against the exact binding and predecessor. Return the confirmed STG
-generation and commit; do not attest MRT readiness. Never replay an unknown
-commit or advance the checkpoint on unconfirmed settlement.
+generation and commit; do not attest INT or MRT readiness. Never replay an
+unknown commit or advance the checkpoint on unconfirmed settlement. Apply typed upserts or
+removals against the prior generation, including affected file and ancestor
+hash rows, before stamping the root checkpoint. A lost root has no reusable
+checkpoint. A mismatched or absent receipt after possible dispatch is
+unknown, never a confirmed abort.
+
+Emit batch begin and confirmed commit to stdout: Project, registration,
+attempt, phase, predecessor and counts; commit adds generation and commit ID.
+Emit a typed diagnostic to stderr for each path issue or failed batch; include
+the same correlation, disposition and affected path or subtree if known. Log
+no carrier body, credentials, or raw exception text. Use fixed sanitized
+messages keyed by diagnostic code, and distinguish an observed issue from
+an issue committed with a generation. EP23 owns
+staging diagnostics; EP38 owns capture and watcher state transitions.
 
 ## Formal Identity
 
@@ -129,6 +150,7 @@ inductive AffectedPath where
 inductive CapturedPath where
   | carrier (filename filepath : String) (bytes : ByteArray)
   | removed (affected : AffectedPath)
+  | vanished (filename filepath : String)
   | unavailable (affected : AffectedPath) (filename filepath : String)
       (reason : Diagnostic)
 
@@ -146,6 +168,9 @@ def classify (yamlToJson : String → Except Diagnostic Lean.Json)
       let d := formatDiagnostic fault
       .retireAndIssue (.file filepath) ⟨attempt, filename, filepath, d.code, d.message⟩
   | .removed affected => .retire affected
+  | .vanished filename filepath =>
+    .retireAndIssue (.file filepath)
+      ⟨attempt, filename, filepath, "CARRIER_VANISHED", "Observed file vanished before capture"⟩
   | .unavailable affected filename filepath d =>
     .retireAndIssue affected ⟨attempt, filename, filepath, d.code, d.message⟩
 
@@ -161,16 +186,40 @@ theorem plan_has_one_effect_per_observation
 
 structure Batch where
   projectBinding : String
+  registrationId : String
   writerBinding : String
   attemptId : String
   predecessor : Option Nat
   captured : List CapturedPath
   checkpointDelta : Lean.Json
 
-structure StageReceipt where
-  attemptId : String
+structure StgCorrelation where
+  project : String
+  runtime : String
+  instanceId : String
+  database : String
+  writer : String
+  registration : String
+  attempt : String
+  predecessor : Option Nat
   generation : Nat
+  transaction : String
+  deriving DecidableEq
+
+structure StageReceipt where
+  correlation : StgCorrelation
   commitId : String
+
+def matchesReceipt (issued : StgCorrelation) (retained : StageReceipt)
+    (reply : StageReceipt) : Bool :=
+  reply.correlation == issued && retained.correlation == issued &&
+    !reply.commitId.isEmpty && reply.commitId == retained.commitId
+
+private def issued : StgCorrelation :=
+  ⟨"p", "r", "i", "db", "writer", "watch", "attempt", some 4, 5, "txn"⟩
+#guard matchesReceipt issued ⟨issued, "commit"⟩ ⟨issued, "commit"⟩
+#guard !matchesReceipt issued ⟨issued, "commit"⟩ ⟨{ issued with registration := "other" }, "commit"⟩
+#guard !matchesReceipt issued ⟨issued, "commit"⟩ ⟨issued, "other-commit"⟩
 
 private def testYaml (_ : String) : Except Diagnostic Lean.Json :=
   .ok (Lean.Json.mkObj [])
@@ -190,6 +239,15 @@ private def testYaml (_ : String) : Except Diagnostic Lean.Json :=
   | _ => false)
 #guard (match envelope "before\n---\n{}\n---\nbody" with
   | .error .invalidEnvelope => true
+  | _ => false)
+
+#guard (match plan testYaml "attempt"
+    [.vanished "AN-raced.md" "/p/AN-raced.md",
+     .removed (.file "/p/AN-removed.md"),
+     .carrier "AN-good.md" "/p/AN-good.md" "---\n{}\n---\nbody\n".toUTF8] with
+  | [.retireAndIssue (.file raced) issue, .retire (.file removed), .stage _ good _] =>
+    raced == issue.filepath && issue.code == "CARRIER_VANISHED" &&
+    removed == "/p/AN-removed.md" && good == "/p/AN-good.md"
   | _ => false)
 
 end C211CarrierFormat

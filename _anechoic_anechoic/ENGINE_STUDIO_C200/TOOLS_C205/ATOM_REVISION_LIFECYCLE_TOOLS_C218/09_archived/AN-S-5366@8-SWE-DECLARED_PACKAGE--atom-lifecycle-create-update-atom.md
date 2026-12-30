@@ -7,15 +7,15 @@ tier: 2
 context:
   template: declared_package
   viewpoint: SWE
+state:
+  status: archived
+  version: 8
+  updated_at: '2026-12-28T16:31:25Z'
 relations:
   IS_REPLACEMENT_FOR:
   - AN-S-5366@7
-  - AN-S-5366@8
-state:
-  status: draft
-  version: 9
-  updated_at: '2026-12-29T21:48:41+00:00'
 ---
+
 ## Summary
 
 atom_lifecycle_create_update_atom
@@ -53,50 +53,6 @@ path under the resolved owner and checks the exact filename, source, effect
 and occupancy. Under its guard, recheck the same Model/Project/placement,
 including declaration bytes, directory identity and uniqueness; changed,
 missing, duplicate or foreign input refuses the write.
-
-### Top-level Task and Epic Drafts
-
-For direct create and exact in-place Draft edit only, admit the Canonical
-Ticket Role `Task` with an explicit `Task` or `Epic` label and the existing
-`T` Atom ID namespace. The Header names one Component in the selected Project
-as the semantic container. Resolve that Component under the Active ancestry
-rule above; neither the request nor the shared path proves ownership. Reject
-an Atom container or an unresolved, duplicate, inactive or foreign Component.
-This exception does not admit Issues, Assets, Project Config, Ticket copy or
-revision, nested Tickets or a status change.
-
-The physical destination is the one shared `__TICKETS/TASKS/01_draft` bucket
-relative to the selected control root, not a subdirectory of the semantic
-Component. Retain the resolved Component in the Header and use the Task or
-Epic filename with the exact Draft revision marker. Under the writer guard,
-revalidate the control root and exact bucket ancestry and identity, Component
-declaration and ancestry, same-ID physical carriers across Draft, queue,
-Current and Archive paths, and exact destination occupancy. Refuse ambiguous
-owner or inventory, indirection outside control, invalid role/label/ID, or
-unexpected occupancy. Do not relocate queues, renumber history, or allow a
-peer to satisfy an input. Create saves one new Draft. Edit requires the exact
-Draft Ref and `expected_updated_at`, preserves identity, owner and status, and
-settles only the confirmed Draft file effect.
-
-Use the selected shipped Canonical Model through C218 `DecisionBasis` and its
-paired validator, which invokes C217 `BootstrapCarrierValidation.validateOwnedCandidate`.
-Preserve the existing Specification branch. Resolve the Task Template and
-Role from that compiled Model and require the Role's `T` marker; do not add
-an authored Role field. Validate the complete normalized candidate and
-relevant population. Preserve the Model's warning policy, including optional
-Priority and the Task, Decomposition and Definition of Done sections. Report
-warnings as bounded, sanitized C218 technical diagnostics on the configured
-Studio operator stream, following `AN-S-5839`, `AN-S-5187` and `AN-S-1902`.
-Use the selected Project prefix, exact Draft Ref, operation, outcome and
-correlation so the Operator can associate the warning with its invocation.
-Separate stable diagnostic codes and section names from raw authored text.
-Do not treat warnings or logging failure as write failure, hide logging
-failure, or alter the public `source` reply. Retained projection, Header-only validation and
-rendering do not establish scoped authoring admission. Verify actual Task and
-Epic carrier acceptance, missing or wrong Role, invalid label, wrong owner,
-namespace collision and stale edit refusals, and unchanged Specification
-verdicts before adopting this exception. Keep the exact source reply and
-existing writer confirmation. This Draft grants no new cross-owner access.
 
 ## Formal Identity
 

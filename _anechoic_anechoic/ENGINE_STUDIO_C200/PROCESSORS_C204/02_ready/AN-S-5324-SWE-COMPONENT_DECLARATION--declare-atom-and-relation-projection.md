@@ -1,0 +1,101 @@
+---
+atom_family: SPEC
+atom_id: AN-S-5324
+container:
+  component: C204
+tier: 1
+context:
+  template: component_declaration
+  viewpoint: SWE
+relations:
+  IS_REPLACEMENT_FOR:
+  - AN-S-5324@5
+  - AN-S-5324@6
+state:
+  status: ready
+  version: 7
+  updated_at: '2026-12-30T16:01:48+00:00'
+---
+## Summary
+
+Declare Atom and Relation Projection
+
+## Purpose
+
+Publish queryable Atoms, relations and findings in INT and MRT. C217 owns
+publication on independently issued C209 authority. It receives the admitted
+Project identity and root from C201, not from a staged carrier or watcher.
+Do not call C211, write STG or create a staging generation.
+
+Read the complete Markdown body as VARCHAR from the staged interval.
+Perform section and fence interpretation in C217; keep repeated or
+unexpected headings long enough for model diagnostics, without changing
+STG. Retain file path and generation on every rejected verdict. A legacy
+JSON section-map storage layout is not raw Markdown: refuse incompatible
+layout on ordinary startup. A separately reviewed storage transition must
+retain old interval history and recapture the current files; never infer
+the original Markdown from section maps.
+
+At ordinary startup C201 requests the exact confirmed foreground STG
+generation. Check identity, selected DB, retained generation and installed
+Model basis before dispatch. Publish that generation or refuse it. Record
+the consumed generation in the INT/MRT transaction; return the matching
+identity, generation and native publication commit only after confirmation.
+C201 uses this separate receipt for readiness.
+
+On empty projection start from the retained STG snapshot. Otherwise catch
+up incrementally from the last confirmed publication checkpoint, including
+retirements. Consume later durable STG generations in order, without relying
+on events. Unknown settlement neither advances the checkpoint nor authorizes
+replay. Model mismatch refuses publication rather than silently rebuilding.
+Full rebuild is an explicitly authorized private Runtime operation. Preserve
+Component role, Layer and order; add no public tool or filesystem reads.
+
+## Formal Identity
+
+```lean
+import StudioComponentIdentity
+
+open Anechoic.Programmatic
+
+def componentIdentity : AuthoredComponentIdentity where
+  component_id := "C217"
+  parent := "C204"
+  name := "Atom and Relation Projection"
+  ordered := true
+  layer := some 3
+  viewpoint_whitelist := ["SWE"]
+  order_number := some 4
+  execution := some "In-Process"
+```
+
+## Formal Access
+
+```lean
+import C200
+import C217
+import EndpointAdmission
+
+open Anechoic.Programmatic.Endpoint
+
+def access : FormalSpec.Api.Access :=
+  let ordinary := Anechoic.AtomPublication.access
+  let startup := Anechoic.C217.StartupRefreshTask.access
+  { ordinary with db := { ordinary.db with
+    ro := (ordinary.db.ro ++ Anechoic.C217.StartupRefreshTask.inputTables).eraseDups
+    rw := (ordinary.db.rw ++ startup.db.rw).eraseDups
+    definitions := ordinary.db.definitions ++ [.table "atom_processor.ops_startup_reprojection"] } }
+```
+
+## Formal Contract
+
+```lean
+open Anechoic.Programmatic.Endpoint
+
+
+
+def componentAPI := activeComponentInventory .atomProjection
+
+def startup_refresh_contract := Anechoic.C217.StartupRefreshTask.contract
+def startup_refresh_task_host := Anechoic.C217.StartupRefreshTask.taskHost
+```

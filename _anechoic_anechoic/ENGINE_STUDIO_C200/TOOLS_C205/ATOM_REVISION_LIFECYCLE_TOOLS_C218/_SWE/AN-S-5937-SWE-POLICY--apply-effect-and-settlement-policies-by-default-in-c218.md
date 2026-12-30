@@ -8,9 +8,9 @@ context:
   template: policy
   viewpoint: SWE
 state:
-  status: draft
+  status: active
   version: 1
-  updated_at: '2026-12-30T01:50:55+00:00'
+  updated_at: '2026-12-30T09:49:13+00:00'
 ---
 ## Summary
 
@@ -19,9 +19,9 @@ Apply effect and settlement policies by default in C218
 ## Claim
 
 Apply the effect and settlement obligations by default in C218, its descendants, and their declared packages.
-Use AN-S-5844 to check the operation and operands of consequential effects.
-Use AN-S-5903 to retain reservations until matching terminal evidence; unknown does not release ownership.
-Inheritance adds obligations, never permissions; AN-S-5850 still prohibits retry or fallback.
+Use the observable-effect contract trait to check the operation and operands of consequential effects.
+Use the matching-settlement trait to retain reservations until matching terminal evidence; unknown does not release ownership.
+Inheritance adds obligations, never permissions; the no-retry policy still prohibits retry or fallback.
 
 ## Formal Claim
 
