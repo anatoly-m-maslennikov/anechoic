@@ -15,11 +15,15 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     BatchAdmissionContext,
     C209Adapter,
     Connection,
+    DatabaseCallError,
+    DatabaseNotDispatched,
+    DatabaseUnavailable,
 )
 
 from ._atomic_launch import AtomicProjectionGrant
 from ._diagnostics import batch_event, emit, issue_code
 from ._file_capture import FileCapture
+from ._resident_checkpoint import CheckpointReader
 from ._types import (
     AtomicLoadReceipt,
     Change,
@@ -64,6 +68,9 @@ class AdmittedProject:
     batch_grant: BatchAdmissionContext = field(repr=False)
     projection: AtomicProjectionGrant | None = field(default=None, repr=False)
     startup_id: str | None = None
+    checkpoint_reader: InstanceOf[CheckpointReader] | None = field(
+        default=None, repr=False
+    )
 
     def verify(self) -> None:
         """Verify the writer and grants against the issuing adapter.
@@ -94,6 +101,8 @@ class AdmittedProject:
         self.adapter._check_handle(self.writer, "RW")
         self.adapter._execute_context(self.statement_grant)
         self.adapter._execute_batch_context(self.batch_grant)
+        if self.checkpoint_reader is not None:
+            self.checkpoint_reader.verify(self)
 
 
 def project_binding(project: AdmittedProject) -> ProjectBinding:
@@ -304,13 +313,28 @@ class ProjectRegistrations:
             self._attempts.add(attempt_id)
             self._generations.add(generation)
             self._started.add(scope)
-            watch = self._watcher.register(admission)
+            reader = project.checkpoint_reader
+            watch = (
+                self._watcher.register(admission, checkpointed=True)
+                if reader is not None
+                else self._watcher.register(admission)
+            )
             registration = RegisteredProject(project, attempt_id, watch)
             work = self._work[scope] = _Work(registration)
 
             try:
-                paths = FileCapture(watch.admission).initial_paths()
-            except OSError as error:
+                previous, capture = (
+                    (None, FileCapture(watch.admission))
+                    if reader is None
+                    else reader.read(project, attempt_id)
+                )
+                paths = capture.initial_paths()
+            except (
+                OSError,
+                DatabaseCallError,
+                DatabaseNotDispatched,
+                DatabaseUnavailable,
+            ) as error:
                 work.settled = True
                 return ForegroundStart(
                     registration,
@@ -321,14 +345,21 @@ class ProjectRegistrations:
                 scope,
                 admission.watcher_id,
                 generation,
-                None,
+                previous,
                 "foreground",
                 admission.coverage,
                 tuple(Change("created", path) for path in paths),
             )
-            return ForegroundStart(registration, self._dispatch(work, request))
+            return ForegroundStart(
+                registration,
+                self._dispatch(
+                    work, request, capture if reader is not None else None
+                ),
+            )
 
-    def _dispatch(self, work: _Work, request: LoadRequest) -> PipelineReply:
+    def _dispatch(
+        self, work: _Work, request: LoadRequest, capture=None
+    ) -> PipelineReply:
         registration = work.registration
         project = registration.project
         work.settled = False
@@ -350,6 +381,7 @@ class ProjectRegistrations:
                 request,
                 statement_grant=project.statement_grant,
                 batch_grant=project.batch_grant,
+                **({"capture": capture} if capture is not None else {}),
             )
         else:
             basis, statements = program.bind(project, request)
@@ -457,6 +489,8 @@ class ProjectRegistrations:
     def _reconcile(self, work: _Work) -> PipelineReply | Exception:
         work.reconcile_pending = False
         registration = work.registration
+        if registration.project.checkpoint_reader is not None:
+            return self._continuous(work, (), reconcile=True)
         try:
             paths = FileCapture(registration.watch.admission).initial_paths()
         except OSError as error:
@@ -490,8 +524,22 @@ class ProjectRegistrations:
             token = self._new_id()
             if not _identifier(token):
                 raise ValueError("Invalid continuous staging identity")
+            attempt = f"c211-attempt-{token}"
+            project = work.registration.project
+            capture = None
+            if project.checkpoint_reader is not None:
+                latest, capture = project.checkpoint_reader.read(
+                    project, attempt
+                )
+                if latest != work.generation:
+                    raise OSError(
+                        "C211 staging predecessor differs from committed watcher state"
+                    )
+                changes = tuple(
+                    Change("changed", path) for path in capture.initial_paths()
+                )
             request = LoadRequest(
-                f"c211-attempt-{token}",
+                attempt,
                 admission.scope,
                 admission.watcher_id,
                 f"c211-generation-{token}",
@@ -500,6 +548,7 @@ class ProjectRegistrations:
                 admission.coverage,
                 changes,
                 reconcile=reconcile,
+                checkpoint_inventory=capture is not None,
             )
             if (
                 request.attempt_id in self._attempts
@@ -509,7 +558,7 @@ class ProjectRegistrations:
             self._attempts.add(request.attempt_id)
             self._generations.add(request.generation)
             dispatching = True
-            return self._dispatch(work, request)
+            return self._dispatch(work, request, capture)
         except Exception as error:  # noqa: BLE001 - expose faults without dropping peers
             if not dispatching:
                 work.settled = True

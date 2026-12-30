@@ -17,7 +17,7 @@ import pytest
 from c211_process import check
 from pydantic import BaseModel
 from test_project_watcher import _ControlledObserver, _IdleEmitter
-from watchdog.events import FileModifiedEvent
+from watchdog.events import DirCreatedEvent, FileModifiedEvent
 
 from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     AdmissionContext,
@@ -108,6 +108,101 @@ class RegistrationTests(unittest.TestCase):
             writer,
             statement,
             batch,
+        )
+
+    def test_raw_resident_restores_checkpoint_and_reconciles_folder_events(
+        self,
+    ):
+        def case(
+            root,
+            scope,
+            rows,
+            adapter,
+            writer,
+            statement,
+            batch,
+            _sock,
+            _via,
+            server,
+            *,
+            checkpoint_reader,
+        ):
+            control = root / "control"
+            control.mkdir()
+            body = "\r\n## Summary\r\nRaw body\r\n"
+            carrier = control / "AN-S-1.md"
+            carrier.write_bytes(("---\r\nid: test\r\n---\r\n" + body).encode())
+            (control / "ignored.md").write_text("not a candidate")
+            project = _registration.AdmittedProject(
+                str(control),
+                "manifest",
+                WatcherAdmission(scope, "shared-watcher", (str(control),)),
+                server,
+                adapter,
+                writer,
+                statement,
+                batch,
+                checkpoint_reader=checkpoint_reader,
+            )
+            cold = self.owner.start(project, "cold", "g1")
+            assert cold.staging.result is not None, cold.staging.error
+            assert rows(
+                "SELECT valid_from,valid_until,content FROM anechoic_loader.stg_atoms"
+            ) == [[1, None, body]]
+            self.owner.remove(cold.registration, "remove-cold")
+            warm_owner = _registration.ProjectRegistrations(self.watcher)
+            with patch.object(
+                file_adapter__shared.ReadContext,
+                "read",
+                side_effect=AssertionError("unchanged body reread"),
+            ) as read:
+                warm = warm_owner.start(project, "warm", "g2")
+                assert warm.staging.result is not None, warm.staging.error
+                assert warm.staging.result.request.previous_generation == "g1"
+                folder = control / "empty"
+                folder.mkdir()
+                self.backend.deliver(
+                    control, True, DirCreatedEvent(str(folder))
+                )
+                (update,) = warm_owner.drain()
+                assert isinstance(
+                    update.outcome, _registration.PipelineReply
+                ), update.outcome
+                assert update.outcome.result is not None, update.outcome.error
+                read.assert_not_called()
+            assert rows(
+                "SELECT path,entry_kind,changed_generation FROM anechoic_loader.stg_watch_checkpoint ORDER BY path"
+            ) == [
+                [".", "folder", 3],
+                ["AN-S-1.md", "file", 1],
+                ["empty", "folder", 3],
+            ]
+            assert rows(
+                "SELECT valid_from,valid_until,content FROM anechoic_loader.stg_atoms"
+            ) == [[1, None, body]]
+            warm_owner.remove(warm.registration, "remove-warm")
+            control.rename(root / "old-control")
+            control.mkdir()
+            new_body = body.replace("Raw body", "Replacement root")
+            carrier.write_bytes(("---\r\nid: test\r\n---\r\n" + new_body).encode())
+            replacement = _registration.ProjectRegistrations(
+                self.watcher
+            ).start(project, "replace", "g4")
+            assert replacement.staging.result is not None, (
+                replacement.staging.error
+            )
+            assert rows(
+                "SELECT path FROM anechoic_loader.stg_watch_checkpoint ORDER BY path"
+            ) == [["."], ["AN-S-1.md"]]
+            assert rows(
+                "SELECT valid_from,valid_until,content FROM anechoic_loader.stg_atoms ORDER BY valid_from"
+            ) == [[1, 4, body], [4, None, new_body]]
+
+        check(
+            self.binary,
+            registration_cases=case,
+            raw=True,
+            project="resident-raw",
         )
 
     def test_loader_socket_stages_and_removes_through_declared_calls(self):

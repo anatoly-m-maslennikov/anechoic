@@ -66,6 +66,7 @@ def stage_transaction(
     attempt = request.attempt_id
     previous = request.previous_generation
     foreground = request.phase == "foreground"
+    unpinned_foreground = foreground and not raw_markdown
     captures, issues = _captures_and_issues(attempt, changes)
     if any("reuse_staged" in entry for entry in captures) and (
         not raw_markdown or checkpoint is None or not request.full_inventory
@@ -82,16 +83,16 @@ def stage_transaction(
             "generation = ?, generation_no = (SELECT COALESCE(max(generation_no), 0) + 1 "
             "FROM anechoic_loader.stg_ops_load_attempts), retained = true "
             "WHERE attempt_id = ? AND status = 'started' AND "
-            "((?::BOOLEAN AND ?::VARCHAR IS NULL) OR (NOT ?::BOOLEAN AND ?::VARCHAR = "
+            "((?::BOOLEAN AND ?::VARCHAR IS NULL) OR (NOT ?::BOOLEAN AND ?::VARCHAR IS NOT DISTINCT FROM "
             "(SELECT generation FROM anechoic_loader.stg_ops_load_attempts "
             "WHERE status = 'done' ORDER BY generation_no DESC LIMIT 1))) RETURNING generation_no) "
             "SELECT CASE WHEN count(*) = 1 THEN true ELSE error('Invalid staged generation or predecessor') END FROM staged;",
             [
                 request.generation,
                 attempt,
-                foreground,
+                unpinned_foreground,
                 previous,
-                foreground,
+                unpinned_foreground,
                 previous,
             ],
         ),

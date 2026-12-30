@@ -52,7 +52,7 @@ def _within_roots(roots, path):
     )
 
 
-def _admitted(scope, watcher, request):
+def _admitted(scope, watcher, request, *, checkpointed=False):
     if (
         not request.attempt_id.strip()
         or not request.generation.strip()
@@ -60,8 +60,16 @@ def _admitted(scope, watcher, request):
         or request.basis is not None
         or request.phase not in ("foreground", "continuous")
         or (request.reconcile and request.phase != "continuous")
-        or (request.phase == "foreground")
-        != (request.previous_generation is None)
+        or (request.checkpoint_inventory and not checkpointed)
+        or (
+            request.phase == "continuous"
+            and request.previous_generation is None
+        )
+        or (
+            request.phase == "foreground"
+            and request.previous_generation is not None
+            and not checkpointed
+        )
         or request.scope != scope
         or request.scope != watcher.scope
         or request.watcher_id != watcher.watcher_id
@@ -356,13 +364,18 @@ def _load_anechoic(
     batch_grant,
 ):
     """Exception-based internal implementation of one admitted watcher batch."""
-    if not _admitted(watcher.scope, watcher, request) or not _writer_admitted(
+    from ._file_capture import FileCapture
+
+    checkpointed = (
+        isinstance(capture, FileCapture) and capture.checkpoint is not None
+    )
+    if not _admitted(
+        watcher.scope, watcher, request, checkpointed=checkpointed
+    ) or not _writer_admitted(
         writer, statement_grant, batch_grant, request.scope
     ):
         raise LoadError("invalid_input")
     if capture is None:
-        from ._file_capture import FileCapture
-
         capture = FileCapture(watcher)
 
     started = _attempt_write(

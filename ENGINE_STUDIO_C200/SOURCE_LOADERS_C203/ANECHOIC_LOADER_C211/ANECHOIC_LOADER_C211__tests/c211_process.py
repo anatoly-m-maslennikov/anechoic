@@ -39,6 +39,9 @@ from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._capture import
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._file_capture import (
     FileCapture,
 )
+from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._resident_checkpoint import (
+    CheckpointReader,
+)
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._watcher import (
     ProjectWatcher,
 )
@@ -76,11 +79,12 @@ class _Credential(BaseModel):
     operations: tuple[str, ...]
 
 
-def _ddl(name):
-    matching = list(C211_ATOMS.glob(f"{name}-SWE-TABLE_DDL--*.md"))
+def _ddl(name, *, ready=False):
+    folder = C211_ATOMS.parent / "02_ready" if ready else C211_ATOMS
+    matching = list(folder.glob(f"{name}-SWE-TABLE_DDL--*.md"))
     assert len(matching) == 1, matching
     text = matching[0].read_text(encoding="utf-8")
-    assert "status: active" in text
+    assert ("status: ready" if ready else "status: active") in text
     sql = text.split("\n## Formal DDL\n", 1)[1].strip()
     assert sql.startswith("```sql\n") and sql.endswith("\n```")
     return sql[7:-4]
@@ -131,7 +135,7 @@ def _running_server(binary, root, sock, grants_file):
                     process.wait(timeout=5)
 
 
-def _install_schema(installer, schema):
+def _install_schema(installer, schema, *, raw=False):
     installer_writer = installer.open_write("installer-writer")
     installer.write_sql(
         installer_writer,
@@ -140,13 +144,14 @@ def _install_schema(installer, schema):
         "CREATE SCHEMA IF NOT EXISTS anechoic_loader",
         context=schema,
     )
-    for number, name in enumerate(("AN-S-5855", "AN-S-5853", "AN-S-5865")):
+    names = ("AN-S-5855", "AN-S-5853", "AN-S-5865")
+    for number, name in enumerate((*names, "AN-S-5935") if raw else names):
         try:
             installer.write_sql(
                 installer_writer,
                 f"table-{number}",
                 f"table-tx-{number}",
-                _ddl(name),
+                _ddl(name, ready=raw and name != "AN-S-5855"),
                 context=schema,
             )
         except DatabaseCallError as exc:
@@ -207,7 +212,12 @@ def _grant(ctx, mode=None, *, token, path=None, opening=None, internal=False):
 
 
 def check(
-    binary, *, model_cases=None, registration_cases=None, project="c211-test"
+    binary,
+    *,
+    model_cases=None,
+    registration_cases=None,
+    project="c211-test",
+    raw=False,
 ):
     with tempfile.TemporaryDirectory(
         prefix="c211-", dir=os.environ.get("C211_TEST_ROOT")
@@ -298,7 +308,7 @@ def check(
             read_adapter = adapter(open_ro)
             writer = write_adapter.open_write("writer")
             reader = read_adapter.open_read("reader")
-            _install_schema(adapter(schema_open), schema)
+            _install_schema(adapter(schema_open), schema, raw=raw)
             sequence = 0
 
             def rows(sql, parameters=()):
@@ -324,6 +334,15 @@ def check(
                     sock,
                     partial(adapter, open_rw),
                     server_instance,
+                    **(
+                        {
+                            "checkpoint_reader": CheckpointReader(
+                                read_adapter, reader, read, "AN-", True
+                            )
+                        }
+                        if raw
+                        else {}
+                    ),
                 )
                 return
 

@@ -38,6 +38,7 @@ class Registration:
     admission: WatcherAdmission
     roots: tuple[bytes, ...] = field(repr=False)
     declaration: bytes | None = field(repr=False)
+    checkpointed: bool = False
 
     def covers(self, path: bytes) -> bool:
         return path == self.declaration or any(
@@ -178,7 +179,9 @@ class ProjectWatcher:
         ] = SimpleQueue()
         self._closed = False
 
-    def register(self, admission: WatcherAdmission) -> Registration:
+    def register(
+        self, admission: WatcherAdmission, *, checkpointed: bool = False
+    ) -> Registration:
         """Activate the registration only after all watches are scheduled.
 
         A scheduling failure propagates without undoing confirmed watches or
@@ -191,7 +194,7 @@ class ProjectWatcher:
                 "Project scope already has a registration or a failed watch operation"
             )
 
-        registration = Registration(admission, roots, exact)
+        registration = Registration(admission, roots, exact, checkpointed)
         handles: list[object] = []
         self._handles[admission.scope] = handles
         for root in dict.fromkeys(roots):
@@ -255,7 +258,24 @@ class ProjectWatcher:
         event: RawFileEvent,
     ) -> tuple[tuple[Registration, Change], ...]:
         source, destination = event.src_path, event.dest_path
-        if event.is_directory or event.event_type not in (
+        if event.is_directory:
+            if (
+                watch.registration.checkpointed
+                and event.event_type in ("created", "deleted", "moved")
+                and any(
+                    _absolute(path) and watch.covers(path)
+                    for path in (source, destination)
+                )
+            ):
+                # A folder event is a hint to reconcile, not an asserted file capture.
+                return (
+                    (
+                        watch.registration,
+                        Change("changed", os.fsdecode(watch.directory)),
+                    ),
+                )
+            return ()
+        if event.event_type not in (
             "created",
             "modified",
             "deleted",

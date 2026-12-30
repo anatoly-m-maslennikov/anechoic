@@ -93,10 +93,15 @@ class LoadRequest:
     covered_since: str | None = None
     covered_through: str | None = None
     reconcile: bool = False
+    checkpoint_inventory: bool = False
 
     @property
     def full_inventory(self) -> bool:
-        return self.phase == "foreground" or self.reconcile
+        return (
+            self.phase == "foreground"
+            or self.reconcile
+            or self.checkpoint_inventory
+        )
 
 
 @dataclass(frozen=True, config=_RECORD_CONFIG)

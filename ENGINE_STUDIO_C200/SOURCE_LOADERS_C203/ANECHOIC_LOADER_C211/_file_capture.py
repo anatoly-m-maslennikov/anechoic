@@ -20,6 +20,7 @@ from ._checkpoint import (
     diff,
     inventory,
 )
+from ._checkpoint_sql import restore
 from ._types import Capture, CapturedChange, RetainedCarrier, StagedAtom
 
 
@@ -32,6 +33,7 @@ class CheckpointInput:
     next_generation: int
     prior: Snapshot | None
     trust_file_versions: bool = False
+    committed_rows: str | None = None
 
 
 def _absolute(path):
@@ -210,6 +212,20 @@ class FileCapture:
             root_identity=f"{root_version[0]}:{root_version[1]}",
         )
         prior = checkpoint.prior
+        if (
+            checkpoint.committed_rows is not None
+            and checkpoint.previous_generation is not None
+        ):
+            try:
+                rows = json.loads(checkpoint.committed_rows)
+                prior = restore(
+                    basis,
+                    checkpoint.previous_generation,
+                    ((*row[:-1], int(row[-1])) for row in rows),
+                )
+            except (IndexError, TypeError, ValueError) as error:
+                raise OSError("Invalid checkpoint read evidence") from error
+            checkpoint = replace(checkpoint, prior=prior)
         if prior is not None and (
             prior.generation != checkpoint.previous_generation
             or prior.basis.project != basis.project
@@ -236,7 +252,11 @@ class FileCapture:
         )
         delta = diff(prior, snapshot)
         if prior is None:
-            delta = replace(delta, predecessor=checkpoint.previous_generation)
+            delta = replace(
+                delta,
+                predecessor=checkpoint.previous_generation,
+                previous_rows=checkpoint.committed_rows,
+            )
         return Capture(
             tuple(changes),
             self.watcher.coverage,

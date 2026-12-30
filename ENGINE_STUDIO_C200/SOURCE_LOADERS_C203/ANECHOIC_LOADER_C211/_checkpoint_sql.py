@@ -11,6 +11,13 @@ READ_ROWS = (
 )
 
 
+ROWS_JSON = (
+    "(SELECT coalesce(to_json(list(list_value(path,parent_path,entry_kind,sha256,file_version,carrier_outcome,"
+    "checkpoint_basis,changed_generation::VARCHAR) ORDER BY path)), '[]'::JSON)::VARCHAR "
+    "FROM anechoic_loader.stg_watch_checkpoint)"
+)
+
+
 def restore(basis: Basis, generation: int, rows):
     """Restore only a complete, internally consistent checkpoint for this generation."""
     files = {}
@@ -135,6 +142,18 @@ def statements(request, delta: Delta, *, atomic: bool):
     else:
         generation = "(SELECT generation_no FROM anechoic_loader.stg_ops_load_attempts WHERE attempt_id=?)"
         generation_args = [request.attempt_id]
+    guard, guard_args = (
+        (
+            _ROOT_GUARD,
+            [
+                delta.previous_root_basis,
+                delta.previous_root_basis,
+                delta.predecessor,
+            ],
+        )
+        if delta.previous_rows is None
+        else (ROWS_JSON + " = ?", [delta.previous_rows])
+    )
     return [
         (
             "SELECT CASE WHEN "  # noqa: S608 - fixed generation expression and root guard
@@ -142,22 +161,24 @@ def statements(request, delta: Delta, *, atomic: bool):
             + " = ? AND (SELECT generation_no FROM anechoic_loader.stg_ops_load_attempts "
             "WHERE generation=? AND status='done' AND retained) IS NOT DISTINCT FROM ?::UBIGINT "
             "AND ("
-            + _ROOT_GUARD
+            + guard
             + ") THEN true ELSE error('Invalid checkpoint predecessor or generation') END;",
             [
                 *generation_args,
                 delta.generation,
                 request.previous_generation,
                 delta.predecessor,
-                delta.previous_root_basis,
-                delta.previous_root_basis,
-                delta.predecessor,
+                *guard_args,
             ],
         ),
         (
-            "DELETE FROM anechoic_loader.stg_watch_checkpoint WHERE path IN "
+            "DELETE FROM anechoic_loader.stg_watch_checkpoint;"
+            if delta.previous_rows is not None
+            else "DELETE FROM anechoic_loader.stg_watch_checkpoint WHERE path IN "
             "(SELECT json_extract_string(value, '$') FROM json_each(?::JSON));",
-            [json.dumps(delta.removed)],
+            []
+            if delta.previous_rows is not None
+            else [json.dumps(delta.removed)],
         ),
         (
             "INSERT INTO anechoic_loader.stg_watch_checkpoint "

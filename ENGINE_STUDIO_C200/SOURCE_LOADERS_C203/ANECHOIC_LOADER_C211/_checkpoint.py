@@ -213,6 +213,7 @@ class Delta:
     generation: int
     removed: tuple[str, ...]
     upsert: tuple[tuple[str, Entry], ...]
+    previous_rows: str | None = None
 
 
 def diff(prior: Snapshot | None, current: Snapshot) -> Delta:
