@@ -8,7 +8,7 @@ context:
   template: behavior_trait
   viewpoint: SWE
 state:
-  status: draft
+  status: ready
   version: 1
   updated_at: '2026-12-29T23:30:32Z'
 ---
@@ -35,15 +35,18 @@ inductive Affected where
 
 inductive Observation where
   | captured (path : String)
+  | removed (affected : Affected)
   | rejected (affected : Affected) (code : String)
 
 inductive Effect where
   | stage (path : String)
+  | retire (affected : Affected)
   | retireAndIssue (affected : Affected) (code : String)
   deriving DecidableEq
 
 def classify : Observation → Effect
   | .captured path => .stage path
+  | .removed affected => .retire affected
   | .rejected affected code => .retireAndIssue affected code
 
 def isolatesPathFailures (observed : List Observation) (committed : List Effect)
@@ -59,6 +62,13 @@ theorem rejectedPreservesOtherWork (before after : List Observation)
 example : isolatesPathFailures
     [.rejected (.subtree "/p/lost") "CARRIER_READ_FAILED", .captured "/p/AN-good.md"]
     [.retireAndIssue (.subtree "/p/lost") "CARRIER_READ_FAILED", .stage "/p/AN-good.md"]
+    true true := by
+  intro _
+  exact ⟨rfl, rfl⟩
+
+example : isolatesPathFailures
+    [.removed (.file "/p/removed"), .rejected (.file "/p/raced") "CARRIER_VANISHED"]
+    [.retire (.file "/p/removed"), .retireAndIssue (.file "/p/raced") "CARRIER_VANISHED"]
     true true := by
   intro _
   exact ⟨rfl, rfl⟩

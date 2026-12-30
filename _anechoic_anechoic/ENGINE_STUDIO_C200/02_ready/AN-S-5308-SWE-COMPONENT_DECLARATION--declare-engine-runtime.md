@@ -14,9 +14,9 @@ relations:
   - AN-S-5308@13
   - AN-S-5308@14
 state:
-  status: draft
+  status: ready
   version: 15
-  updated_at: '2026-12-29T23:15:53+00:00'
+  updated_at: '2026-12-30T15:57:50+00:00'
 ---
 ## Summary
 
@@ -44,9 +44,9 @@ process health check and C211 launch confirmation; neither is a Project state.
 The admitted lookup chooses one branch at `<Project root>/.anechoic_runtime/project.duckdb`:
 open existing, or create then open if confirmed absent. Errors never select
 the other branch. The fresh branch uses the existing component-owned schema
-and shipped Canonical Model/Template installation, with the existing checked
-C217 projection; the retained branch verifies the existing schema, shipped
-Canonical basis and projection without repair or a fresh install. Setup does
+and shipped Canonical Model/Template installation. The retained branch
+verifies the existing schema and shipped Canonical basis without repair or
+a fresh install. Both branches require separate C217 settlement. Setup does
 not transfer writer authority. Authored Project Config is neither edited nor
 applied; dynamic Model work and startup reprojection are deferred. Keep the
 100 ms formal-input hash cadence separate from startup; it is not a startup
@@ -58,10 +58,20 @@ C201 reads and uses the Project Declaration directly; it does not add its
 path to the watcher scope. C211 registers and settles STG only. Its receipt
 is not a regular projection or readiness signal.
 
-Supply the admitted Project identity and root directly to C217. Do not make
-the watcher or loader trigger C217 or wait for MRT. Stop only the exact
-Project queue, hash work, and matched C211 registration via EP39. Keep
-unknown settlement distinct from a confirmed stop or commit. C221 reads
+C201 accepts a confirmed foreground STG receipt only if the Project, Runtime,
+instance, DB, writer, registration, attempt, predecessor, generation and native
+commit match the issued work and authoritative retained STG state. Give C217
+the exact admitted identity, root, DB and foreground STG generation directly.
+C217 publishes INT/MRT on its own writer. C201 marks the Project Ready only
+after matching C217's identity, DB, generation and confirmed publication
+commit. A refused, unknown or mismatched receipt never marks Ready.
+
+Switch the private contracts for C201, C211 and C217 together; do not read
+the old combined receipt as either new receipt. C217 discovers later
+retained generations from durable STG state; any notification is only a
+wakeup. C211 does not call, wait for or attest projection. Retain the
+matched C211 registration for EP39; stop only the exact Project's queue,
+hash work and registration. Keep unknown outcomes distinct. C221 reads
 the selected DB for `query_run`; C218 lifecycle file effects are separate.
 
 For an MCP-serving launch, require the explicit `mcp_project_folders` table
@@ -100,6 +110,7 @@ or change the C206/C201 private tool routing or settlement.
 
 ```lean
 import StudioComponentIdentity
+import C211ProjectionHandoff
 
 open Anechoic.Programmatic
 
@@ -158,6 +169,9 @@ structure c201_intake_registration where
 
 def c201_c217_project_basis (admitted : c201_intake_registration) : RuntimeScope × String :=
   (admitted.binding, admitted.project_folder)
+
+def c201_verify_staging := Anechoic.Programmatic.C211ProjectionHandoff.verifyStage
+def c201_may_mark_ready := Anechoic.Programmatic.C211ProjectionHandoff.mayMarkReady
 
 abbrev c201_start_input := Unit
 

@@ -1,0 +1,117 @@
+import Lean
+
+namespace Anechoic.Programmatic.C211PathCheckpoint
+
+/-- Capture resolves paths without following symlinks out of the admitted root.
+    These are canonical path components in that admitted namespace, not strings
+    to compare using a character prefix. An empty relative path is the root. -/
+abbrev Path := List String
+
+def validComponent (name : String) : Bool :=
+  !name.isEmpty && name != "." && name != ".." && !name.contains '/' && !name.contains '\x00'
+
+def containsPath : Path → Path → Bool
+  | [], _ => true
+  | _ :: _, [] => false
+  | p :: ps, c :: cs => p == c && containsPath ps cs
+
+def permitsRegistration (root : Path) (existing : List Path) : Bool :=
+  !root.isEmpty && root.all validComponent &&
+    existing.all fun other => !containsPath root other && !containsPath other root
+
+structure Basis where
+  project : String
+  rootIdentity : String
+  atomPrefix : String
+  captureFormat : Nat
+  deriving DecidableEq, Repr
+
+/-- Reuse relies on an adapter-issued version with stable file identity and
+    reliable change evidence for this filesystem. A timestamp alone is not
+    sufficient. Missing or uncertain evidence requires capture. -/
+structure FileVersion where
+  fileIdentity : String
+  changeToken : String
+  trusted : Bool
+  deriving DecidableEq, Repr
+
+def canReuse (committed current : Basis) (old new : FileVersion) : Bool :=
+  committed == current && old.trusted && new.trusted && !old.fileIdentity.isEmpty &&
+    !old.changeToken.isEmpty && old.fileIdentity == new.fileIdentity && old.changeToken == new.changeToken
+
+inductive CaptureOutcome where
+  | staged | rejected
+  deriving DecidableEq, Repr
+
+inductive Entry where
+  | file (sha256 : String) (version : FileVersion) (outcome : CaptureOutcome)
+  | folder (sha256 : String)
+  deriving DecidableEq, Repr
+
+inductive CheckpointChange where
+  | upsert (path : Path) (entry : Entry)
+  | remove (path : Path) (descendants : Bool)
+  deriving DecidableEq, Repr
+
+/-- EP23 requires a matching basis and exact predecessor. Update the retained
+    root, version/hash rows, Stage 1 inputs and issues in one STG transaction.
+    An absent root digest means the root and all reusable entries are retired. -/
+structure CheckpointDelta where
+  basis : Basis
+  predecessor : Option Nat
+  resultRootDigest : Option String
+  changes : List CheckpointChange
+  deriving DecidableEq, Repr
+
+def matchesCheckpoint (basis : Basis) (checkpoint : Option Nat) (delta : CheckpointDelta) : Bool :=
+  delta.basis == basis && delta.predecessor == checkpoint
+
+inductive Kind where
+  | captured
+  | removed (descendants : Bool)
+  | unavailable (descendants : Bool) (code : String)
+  deriving DecidableEq, Repr
+
+structure Observation where
+  ordinal : Nat
+  path : Path
+  kind : Kind
+  deriving DecidableEq, Repr
+
+def covers (observation : Observation) (path : Path) : Bool :=
+  let descendants := match observation.kind with
+    | .removed includeDescendants | .unavailable includeDescendants _ => includeDescendants
+    | .captured => false
+  if descendants then containsPath observation.path path else observation.path == path
+
+/-- Resolve a staged or previously staged file once. An ordered, later
+    verified child capture wins over an earlier subtree retirement. A later
+    unavailable subtree retires the earlier child. An ordinal collision is
+    invalid input before dispatch. A superseded capture never enters this plan. -/
+def finalObservation (ordered : List Observation) (path : Path) : Option Observation :=
+  ordered.foldl (fun selected observed => if covers observed path then some observed else selected) none
+
+def orderedBatch (observed : List Observation) : Bool :=
+  (observed.map Observation.ordinal).Pairwise (· < ·) &&
+    observed.all (fun observation => observation.path.all validComponent)
+
+private def child : Observation := ⟨3, ["a", "AN-S-1.md"], .captured⟩
+private def lost : Observation := ⟨2, ["a"], .unavailable true "CARRIER_READ_FAILED"⟩
+private def afterChild : Observation := { lost with ordinal := 4 }
+private def basis : Basis := ⟨"project", "root-id", "AN-", 2⟩
+private def version : FileVersion := ⟨"file-id", "token", true⟩
+
+#guard permitsRegistration ["p", "ab"] [["p", "a"]]
+#guard !permitsRegistration ["p", "a", "child"] [["p", "a"]]
+#guard !permitsRegistration ["p", ".."] []
+#guard orderedBatch [lost, child] && !orderedBatch [child, lost]
+#guard finalObservation [lost, child] child.path == some child
+#guard finalObservation [child, afterChild] child.path == some afterChild
+#guard (finalObservation [lost] ["ab", "AN-S-2.md"]).isNone
+#guard canReuse basis basis version version
+#guard !canReuse basis basis version { version with trusted := false }
+#guard !canReuse basis { basis with rootIdentity := "replacement" } version version
+#guard matchesCheckpoint basis (some 4) ⟨basis, some 4, none, []⟩
+#guard !matchesCheckpoint basis (some 4) ⟨basis, some 3, none, []⟩
+
+end Anechoic.Programmatic.C211PathCheckpoint

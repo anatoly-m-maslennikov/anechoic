@@ -11,7 +11,7 @@ relations:
   IS_REPLACEMENT_FOR:
   - AN-S-5853@1
 state:
-  status: draft
+  status: ready
   version: 2
   updated_at: '2026-12-29T18:57:24+00:00'
 ---
