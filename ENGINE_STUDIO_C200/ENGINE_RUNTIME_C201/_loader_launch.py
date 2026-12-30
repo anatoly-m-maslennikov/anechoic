@@ -77,7 +77,7 @@ def project_launch_row(
     *,
     projection: _ProjectionGrant | None = None,
     checkpoint: OwnerGrants | None = None,
-    trust_file_versions: bool = False,
+    probe_local_versions: bool = False,
 ) -> dict[str, object]:
     """Serialize already-issued startup inputs, not a Project or grant selector."""
     if (selection.root, selection.control, selection.declaration) != (
@@ -126,7 +126,7 @@ def project_launch_row(
             "prefix": selection.prefix,
             "opening": asdict(checkpoint.opening),
             "statement": asdict(read),
-            "trust_file_versions": trust_file_versions,
+            "probe_local_versions": probe_local_versions,
         }
     if projection is not None:
         scope = admission.scope

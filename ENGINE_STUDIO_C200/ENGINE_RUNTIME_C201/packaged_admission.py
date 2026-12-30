@@ -217,7 +217,12 @@ def _prepare_raw_launch(owner, checkpoint, invocation, *, fresh):
         install_layout=fresh,
     )
     return PreparedRawLaunch(
-        project_launch_row(selection, owner.admission, checkpoint=checkpoint),
+        project_launch_row(
+            selection,
+            owner.admission,
+            checkpoint=checkpoint,
+            probe_local_versions=True,
+        ),
         lane,
         previous,
     )

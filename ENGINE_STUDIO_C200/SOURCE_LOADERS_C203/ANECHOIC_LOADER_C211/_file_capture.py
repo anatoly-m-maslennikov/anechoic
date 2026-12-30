@@ -6,6 +6,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210._checkpoint_evidence import (
+    local_version_evidence,
+)
 from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210.file_adapter__shared import (
     CEILINGS,
     LimitReached,
@@ -44,7 +47,7 @@ class CheckpointInput:
     previous_generation: int | None
     next_generation: int
     prior: Snapshot | None
-    trust_file_versions: bool = False
+    trust_file_versions: bool | None = False
     committed_rows: str | None = None
 
 
@@ -91,6 +94,8 @@ class FileCapture:
         self.checkpoint = checkpoint
         self.is_current: Callable[[], bool] = lambda: True
         self._vanished: frozenset[str] = frozenset()
+        self.body_reads = 0
+        self.reused_bodies = 0
 
     def _reader(self):
         roots = [_absolute(root) for root in self.watcher.coverage]
@@ -213,6 +218,7 @@ class FileCapture:
 
         def read(path):
             canonical = _absolute(path)
+            self.body_reads += 1
             raw = reader.read(canonical)
             if raw is None:
                 raise OSError(
@@ -323,14 +329,35 @@ class FileCapture:
             raise OSError(
                 "Checkpoint is not bound to the retained STG predecessor"
             )
+        policy = checkpoint.trust_file_versions
+        evidence = (
+            local_version_evidence(Path(root), root_version[0])
+            if policy is None
+            else None
+        )
         entries, changes = {}, []
         for change in request.changes:
             if change.path in self._vanished:
                 changes.append(_vanished_change(change))
                 continue
             entry, carrier = _capture_checkpoint_file(
-                checkpoint, basis, request, change, versions, read
+                checkpoint,
+                basis,
+                request,
+                change,
+                versions,
+                read,
+                trusted=policy is True
+                or (
+                    evidence is not None
+                    and evidence.trusts(versions[change.path])
+                ),
+                boot_session=evidence.boot_session
+                if evidence is not None
+                else "",
             )
+            if isinstance(carrier, RetainedCarrier):
+                self.reused_bodies += 1
             if entry is not None:
                 entries[str(Path(change.path).relative_to(root))] = entry
             changes.append(CapturedChange(change, carrier))
@@ -370,15 +397,23 @@ def _vanished_change(change):
 
 
 def _capture_checkpoint_file(
-    checkpoint, basis, request, change, versions, read
+    checkpoint,
+    basis,
+    request,
+    change,
+    versions,
+    read,
+    *,
+    trusted,
+    boot_session,
 ):
     path = change.path
     metadata = versions[path]
     key = str(Path(path).relative_to(basis.control_root))
     version = FileVersion(
         f"{metadata[0]}:{metadata[1]}",
-        json.dumps(metadata[2:]),
-        checkpoint.trust_file_versions,
+        json.dumps([boot_session, *metadata[2:]]),
+        trusted,
     )
     if checkpoint.prior is not None:
         cached = checkpoint.prior.reuse(

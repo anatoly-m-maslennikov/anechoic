@@ -39,7 +39,7 @@ class _CheckpointGrant(_Record):
     opening: dict[str, str]
     statement: dict[str, str]
     prefix: str
-    trust_file_versions: bool = False
+    probe_local_versions: bool = False
 
 
 class _Project(_Record):
@@ -138,7 +138,7 @@ def _checkpoint_port(row, opening, adapter, credential):
         ),
         read_statement,
         checkpoint.prefix,
-        checkpoint.trust_file_versions,
+        None if checkpoint.probe_local_versions else False,
     )
 
 

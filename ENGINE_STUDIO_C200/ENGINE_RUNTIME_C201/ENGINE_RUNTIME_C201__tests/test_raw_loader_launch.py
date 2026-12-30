@@ -93,7 +93,7 @@ def test_c201_launch_correlates_raw_start_and_rejects_stale_predecessor():
             selection,
             admission,
             checkpoint=checkpoint,
-            trust_file_versions=True,
+            probe_local_versions=True,
         )
         assert row["project_declaration"] is None and "projection" not in row
         with pytest.raises(ValueError, match="Checkpoint read grant differs"):

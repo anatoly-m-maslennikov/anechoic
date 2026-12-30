@@ -30,7 +30,7 @@ class CheckpointReader:
     connection: Connection
     grant: AdmissionContext
     prefix: str
-    trust_file_versions: bool = False
+    trust_file_versions: bool | None = False
 
     def verify(self, project):
         binding = (

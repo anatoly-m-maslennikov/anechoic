@@ -459,6 +459,14 @@ class ProjectRegistrations:
         if reply.result is not None:
             work.generation = request.generation
             work.frozen = False
+            capture_counts = (
+                {}
+                if capture is None
+                else {
+                    "body_reads": capture.body_reads,
+                    "reused_bodies": capture.reused_bodies,
+                }
+            )
             batch_event(
                 request,
                 "batch_committed",
@@ -467,6 +475,7 @@ class ProjectRegistrations:
                 commit=reply.result.database_commit.commit_id,
                 issue_count=len(reply.result.format_issues),
                 reconcile=request.reconcile,
+                **capture_counts,
             )
         elif reply.error is not None:
             work.reconcile_pending = _recoverable_abort(reply, request) or (

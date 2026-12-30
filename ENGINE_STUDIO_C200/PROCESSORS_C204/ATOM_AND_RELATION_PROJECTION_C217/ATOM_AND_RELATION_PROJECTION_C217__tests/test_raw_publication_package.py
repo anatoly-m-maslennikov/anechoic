@@ -360,7 +360,7 @@ def test_native_raw_publication_uses_durable_cursor_across_owners(image):
 @pytest.mark.skipif(
     not os.environ.get("C211_TEST_C202"), reason="requires native C202"
 )
-def test_packaged_raw_project_cold_then_retained_start(image):
+def test_packaged_raw_project_cold_then_retained_start(image, capfd):
     from dataclasses import replace
     from tempfile import TemporaryDirectory
     from time import monotonic, sleep
@@ -377,6 +377,9 @@ def test_packaged_raw_project_cold_then_retained_start(image):
     )
     from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.project_discovery import (
         ProjectSelection,
+    )
+    from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210._checkpoint_evidence import (
+        local_version_evidence,
     )
     from ENGINE_STUDIO_C200.LIBRARIES.schema_setup.declarations import (
         owner_catalog,
@@ -450,6 +453,7 @@ def test_packaged_raw_project_cold_then_retained_start(image):
 
         put("Cold")
         old_basis = None
+        warm_can_reuse = False
         for name in ("cold", "warm"):
             state = root / name
             state.mkdir(mode=0o700)
@@ -468,7 +472,27 @@ def test_packaged_raw_project_cold_then_retained_start(image):
                     ValueError, match="no Ready raw publication"
                 ):
                     _ = resident.committed_model_image
+                capfd.readouterr()
                 resident.start()
+                captured = capfd.readouterr()
+                logs = [
+                    json.loads(line)
+                    for line in captured.err.splitlines()
+                    if line.startswith(
+                        '{"component": "C211", "event": "batch_committed"'
+                    )
+                ]
+                (foreground,) = [
+                    event
+                    for event in logs
+                    if event["attempt"] == resident.staging.attempt
+                ]
+                assert foreground["body_reads"] == (
+                    0 if name == "warm" and warm_can_reuse else 1
+                )
+                assert foreground["reused_bodies"] == (
+                    1 if name == "warm" and warm_can_reuse else 0
+                )
                 receipt = resident.readiness
                 assert receipt is not None
                 assert receipt.request.target >= (1 if name == "cold" else 3)
@@ -492,6 +516,19 @@ def test_packaged_raw_project_cold_then_retained_start(image):
                         resident.advance_publication()
                         sleep(0.05)
                     assert summary(journal) == [["Continuous"]]
+                    ((version,),) = journal.read(
+                        uuid4().hex,
+                        "SELECT file_version FROM anechoic_loader.stg_watch_checkpoint WHERE entry_kind='file'",
+                    )["data"]["rows"]
+                    warm_can_reuse = json.loads(version)[2]
+                    if (
+                        os.uname().sysname == "Darwin"
+                        and local_version_evidence(
+                            control, control.stat().st_dev
+                        )
+                        is not None
+                    ):
+                        assert warm_can_reuse
                 else:
                     assert (
                         receipt.request.publication_basis == old_basis

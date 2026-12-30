@@ -232,6 +232,22 @@ def test_raw_snapshot_reuses_only_the_retained_versions(tmp_path, monkeypatch):
         tuple(Change("changed", path) for path in warm.initial_paths()),
         reconcile=True,
     )
+    with monkeypatch.context() as no_evidence:
+        no_evidence.setattr(
+            "ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._file_capture.local_version_evidence",
+            lambda *_: None,
+        )
+        fallback = FileCapture(
+            watcher,
+            raw_markdown=True,
+            checkpoint=CheckpointInput(basis, 1, 2, prior, None),
+        )
+        assert all(
+            not isinstance(change.carrier, RetainedCarrier)
+            for change in fallback(request).changes
+        )
+        assert set(reads) == {keep, edit}
+    reads.clear()
     reconciled = warm(request)
     assert reads == [edit]
     assert any(
