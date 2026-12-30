@@ -5,7 +5,7 @@ container:
   component: C201
 tier: 1
 context:
-  template: DECISION
+  template: decision
   viewpoint: SPEC
 state:
   status: draft
@@ -17,14 +17,12 @@ state:
 
 Run Engine Runtime
 
-## Claim
-
-### Prose Claim
+## Decision
 
 Start Engine Runtime without Project or database arguments. Start shared
 services and admit enabled Projects through their Manifests.
 
-### Formal Claim
+## Details
 
 #### Startup
 
