@@ -5,6 +5,7 @@ from dataclasses import asdict
 from ._loader_endpoints import (
     AtomicStartExpectation,
     LoaderEndpoints,
+    RawStartExpectation,
     RemovalEvidence,
     StartExpectation,
     project_binding,
@@ -156,7 +157,13 @@ def dispatch(
             call = record["context"]
             fields = ("project", "attempt_id", "foreground_generation")
             projection = None
-            if isinstance(call, dict) and "projection" in call:
+            raw = isinstance(call, dict) and "previous_generation" in call
+            previous = None
+            if raw:
+                call = _record(call, *fields, "previous_generation")
+                if call["previous_generation"] is not None:
+                    previous = _text(call["previous_generation"])
+            elif isinstance(call, dict) and "projection" in call:
                 call = _record(call, *fields, "projection")
                 identity = _record(call["projection"], "model", "artifact")
                 projection = {
@@ -169,11 +176,13 @@ def dispatch(
                 _text(call["attempt_id"]),
                 _text(call["foreground_generation"]),
             )
-            expected = (
-                StartExpectation(*args)
-                if projection is None
-                else AtomicStartExpectation(*args, projection)
-            )
+            expected: StartExpectation
+            if raw:
+                expected = RawStartExpectation(*args, previous)
+            elif projection is None:
+                expected = StartExpectation(*args)
+            else:
+                expected = AtomicStartExpectation(*args, projection)
             return _start_reply(endpoints, folder, expected)
         if method == "stop_loaders":
             call = _record(

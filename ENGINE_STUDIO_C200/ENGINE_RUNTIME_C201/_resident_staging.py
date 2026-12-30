@@ -64,19 +64,30 @@ class ResidentStaging:
         generation: str,
         *,
         projection: dict[str, str] | None = None,
+        raw: _loader_replies.RawStart | None = None,
     ) -> _loader_replies.LoaderStart:
         if self.attempt is not None:
             raise RuntimeError("Project loader registration is single-use")
+        if raw is not None and projection is not None:
+            raise ValueError(
+                "Raw staging cannot use the combined projection grant"
+            )
         self.attempt = attempt
-        options = {} if projection is None else {"projection": projection}
-        self.started = _loader_replies.start_loaders(
+        args = (
             self.child.address,
             self.binding,
             attempt,
             generation,
             self.writer_id,
-            **options,
         )
+        if raw is not None:
+            self.started = _loader_replies.start_loaders(*args, raw=raw)
+        elif projection is not None:
+            self.started = _loader_replies.start_loaders(
+                *args, projection=projection
+            )
+        else:
+            self.started = _loader_replies.start_loaders(*args)
         return self.started
 
     def stop(self, invocation: str) -> _loader_replies.LoaderStop | None:

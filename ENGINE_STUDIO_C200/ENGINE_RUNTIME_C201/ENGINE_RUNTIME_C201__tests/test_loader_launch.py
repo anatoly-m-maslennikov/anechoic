@@ -69,6 +69,42 @@ def test_refuses_wrong_process_identity(startup, field):
         verify_startup_receipt(roster, {**receipt, field: "wrong"})
 
 
+def test_raw_project_requires_its_own_correlated_read_receipt(startup):
+    roster, receipt = startup
+    opening = roster["projects"][1]["opening"]
+    roster["projects"][1]["checkpoint"] = {"opening": opening}
+    reader = {
+        **opening,
+        "mode": "RO",
+        "invocation_id": "launch/checkpoint/1",
+        "connection_id": "reader-b",
+    }
+    with pytest.raises(LoaderStartupError, match="Malformed"):
+        verify_startup_receipt(roster, receipt)
+    assert verify_startup_receipt(
+        roster, {**receipt, "checkpoint_readers": [reader]}
+    ) == ("writer-a", "writer-b")
+    for field in ("mode", "project", "storage_id", "invocation_id"):
+        with pytest.raises(LoaderStartupError, match="admitted grant"):
+            verify_startup_receipt(
+                roster,
+                {
+                    **receipt,
+                    "checkpoint_readers": [{**reader, field: "wrong"}],
+                },
+            )
+    with pytest.raises(LoaderStartupError, match="same issued writer"):
+        verify_startup_receipt(
+            roster,
+            {
+                **receipt,
+                "checkpoint_readers": [
+                    {**reader, "connection_id": "writer-b"}
+                ],
+            },
+        )
+
+
 def test_refuses_missing_or_uncorrelated_project_writer(startup):
     roster, receipt = startup
     with pytest.raises(LoaderStartupError, match="roster"):

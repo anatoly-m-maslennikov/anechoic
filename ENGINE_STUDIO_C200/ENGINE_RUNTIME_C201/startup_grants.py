@@ -51,6 +51,7 @@ class _FreshProjectBinding:
     database: Path
     scope: Scope
     lifecycle: bool = False
+    raw_staging: bool = False
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ class _ProjectGrants:
     projection_read: OwnerGrants
     lifecycle: tuple[OwnerGrants, OwnerGrants, OwnerGrants] | None
     query: OwnerGrants | None
+    checkpoint_read: OwnerGrants | None = None
 
     @property
     def storage_id(self) -> str:
@@ -136,6 +138,7 @@ def _plan_shared_startup_grants(
                 issuer.plan(
                     lifecycle=binding.lifecycle,
                     resident_staging=resident_staging,
+                    raw_staging=binding.raw_staging,
                 )
             )
     return config, tuple(grants)
@@ -292,7 +295,11 @@ class _Issuer:
             resident,
         )
 
-    def plan(self, *, lifecycle, resident_staging=False) -> _ProjectGrants:
+    def plan(
+        self, *, lifecycle, resident_staging=False, raw_staging=False
+    ) -> _ProjectGrants:
+        if raw_staging and not resident_staging:
+            raise ValueError("Raw staging requires resident admission")
         if self._expected_file_identity is not None:
             raise ValueError("Cannot provision an existing Project database")
         create = self.context("C201", "provision_database")
@@ -333,4 +340,7 @@ class _Issuer:
             projection_read,
             tools,
             query,
+            self.owner("C211", "RO", (("read_sql", False),))
+            if raw_staging
+            else None,
         )

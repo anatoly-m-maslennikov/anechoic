@@ -20,6 +20,7 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
 from ._atomic_launch import AtomicProjectionGrant
 from ._registration import AdmittedProject
 from ._resident import ResidentLoader
+from ._resident_checkpoint import CheckpointReader
 from ._types import Scope, WatcherAdmission
 
 
@@ -34,6 +35,13 @@ class _CredentialGrant(_Record):
     operations: list[str]
 
 
+class _CheckpointGrant(_Record):
+    opening: dict[str, str]
+    statement: dict[str, str]
+    prefix: str
+    trust_file_versions: bool = False
+
+
 class _Project(_Record):
     folder: str
     manifest: str
@@ -44,6 +52,7 @@ class _Project(_Record):
     batch: dict[str, str]
     credential: _CredentialGrant
     projection: dict[str, object] | None = None
+    checkpoint: _CheckpointGrant | None = None
 
 
 class _Launch(_Record):
@@ -85,6 +94,61 @@ def _read_launch() -> _Launch:
         return _Launch.model_validate(record)
     except ValueError as error:
         raise ValueError("Malformed C211 launch record") from error
+
+
+def _checkpoint_port(row, opening, adapter, credential):
+    checkpoint = row.checkpoint
+    if checkpoint is None:
+        return None
+    read_open = AdmissionContext(**checkpoint.opening)
+    read_statement = AdmissionContext(**checkpoint.statement)
+    fields = (
+        "project",
+        "runtime",
+        "instance_id",
+        "database",
+        "storage_id",
+        "target",
+        "original_component",
+    )
+    if (
+        row.project_declaration is not None
+        or row.projection is not None
+        or row.roots != [row.folder]
+        or not checkpoint.prefix
+        or any(char in checkpoint.prefix for char in "/\\\0")
+        or read_open.operation != "open_read"
+        or read_statement.operation != "read_sql"
+        or read_open.authority_ref == read_statement.authority_ref
+        or any(
+            getattr(ctx, key) != getattr(opening, key)
+            for ctx in (read_open, read_statement)
+            for key in fields
+        )
+    ):
+        raise ValueError(
+            "C211 checkpoint reader differs from the admitted staging writer"
+        )
+    return (
+        C209Adapter(
+            credential.socket_path,
+            read_open,
+            credential=credential,
+            server_instance=adapter._server_instance,
+        ),
+        read_statement,
+        checkpoint.prefix,
+        checkpoint.trust_file_versions,
+    )
+
+
+def _open_checkpoint(reader, invocation):
+    if reader is None:
+        return None
+    adapter, statement, prefix, trust = reader
+    return CheckpointReader(
+        adapter, adapter.open_read(invocation), statement, prefix, trust
+    )
 
 
 def _admit(launch: _Launch) -> tuple[AdmittedProject, ...]:
@@ -136,7 +200,15 @@ def _admit(launch: _Launch) -> tuple[AdmittedProject, ...]:
                 "Atomic projection is missing the admitted Project Declaration"
             )
         projects.append(
-            (row, admission, adapter, statement, batch, projection)
+            (
+                row,
+                admission,
+                adapter,
+                statement,
+                batch,
+                projection,
+                _checkpoint_port(row, opening, adapter, credential),
+            )
         )
 
     return tuple(
@@ -151,6 +223,9 @@ def _admit(launch: _Launch) -> tuple[AdmittedProject, ...]:
             batch,
             projection,
             startup_id=launch.launch_id,
+            checkpoint_reader=_open_checkpoint(
+                checkpoint, f"{launch.launch_id}/checkpoint/{index}"
+            ),
         )
         for index, (
             row,
@@ -159,6 +234,7 @@ def _admit(launch: _Launch) -> tuple[AdmittedProject, ...]:
             statement,
             batch,
             projection,
+            checkpoint,
         ) in enumerate(projects)
     )
 
@@ -194,12 +270,22 @@ def main() -> int:
                 "server_instance": launch.server_instance,
                 "writers": [project.writer.receipt() for project in admitted],
             }
+            readers = [
+                p.checkpoint_reader.connection.receipt()
+                for p in admitted
+                if p.checkpoint_reader is not None
+            ]
+            if readers:
+                ready["checkpoint_readers"] = readers
             encoded = (json.dumps(ready, allow_nan=False) + "\n").encode(
                 "utf-8"
             )
             if not stopping:
-                with os.fdopen(1, "wb") as stream:
+                with os.fdopen(1, "wb", closefd=False) as stream:
                     stream.write(encoded)
+                # Close the receipt pipe without letting a later accepted socket
+                # reuse fd 1 while diagnostics still address sys.stdout.
+                os.dup2(2, 1)
                 confirmed = True
 
         signal.signal(signal.SIGTERM, shutdown)

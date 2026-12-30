@@ -20,6 +20,7 @@ from .project_discovery import ProjectSelection
 if TYPE_CHECKING:
     from ._live_admission import BoundProjectAdmission
     from .packaged_admission import _ResidentRetainedAdmission
+    from .startup_grants import OwnerGrants
 
 _LOADER_MODULE = (
     "ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._loader_start"
@@ -75,6 +76,8 @@ def project_launch_row(
     admission: BoundProjectAdmission | _ResidentRetainedAdmission,
     *,
     projection: _ProjectionGrant | None = None,
+    checkpoint: OwnerGrants | None = None,
+    trust_file_versions: bool = False,
 ) -> dict[str, object]:
     """Serialize already-issued startup inputs, not a Project or grant selector."""
     if (selection.root, selection.control, selection.declaration) != (
@@ -102,6 +105,29 @@ def project_launch_row(
             ],
         },
     }
+    if checkpoint is not None:
+        (read,) = checkpoint.statements
+        if (
+            projection is not None
+            or checkpoint.opening.operation != "open_read"
+            or read.operation != "read_sql"
+            or any(
+                getattr(port, key) != getattr(admission.writer, key)
+                for port in (checkpoint.opening, read)
+                for key in (*_WRITER_SCOPE, "target")
+            )
+            or checkpoint.opening.authority_ref == read.authority_ref
+        ):
+            raise ValueError(
+                "Checkpoint read grant differs from the admitted C211 Project"
+            )
+        row["project_declaration"] = None
+        row["checkpoint"] = {
+            "prefix": selection.prefix,
+            "opening": asdict(checkpoint.opening),
+            "statement": asdict(read),
+            "trust_file_versions": trust_file_versions,
+        }
     if projection is not None:
         scope = admission.scope
         if (
@@ -128,7 +154,7 @@ def project_launch_row(
     return row
 
 
-def _writer_id(writer, opening, invocation) -> str:
+def _writer_id(writer, opening, invocation, *, mode="RW") -> str:
     if not isinstance(writer, dict):
         raise LoaderStartupError("Malformed C211 writer startup receipt")
     identity = writer.get("connection_id")
@@ -139,7 +165,7 @@ def _writer_id(writer, opening, invocation) -> str:
         or writer
         != {
             **expected,
-            "mode": "RW",
+            "mode": mode,
             "invocation_id": invocation,
             "connection_id": identity,
         }
@@ -152,12 +178,16 @@ def _writer_id(writer, opening, invocation) -> str:
 
 
 def verify_startup_receipt(roster, receipt) -> tuple[str, ...]:
-    if not isinstance(receipt, dict) or set(receipt) != {
-        "launch_id",
-        "watcher_id",
-        "server_instance",
-        "writers",
-    }:
+    projects = roster["projects"]
+    raw_projects = [
+        (index, row["checkpoint"])
+        for index, row in enumerate(projects)
+        if row.get("checkpoint") is not None
+    ]
+    fields = {"launch_id", "watcher_id", "server_instance", "writers"}
+    if raw_projects:
+        fields.add("checkpoint_readers")
+    if not isinstance(receipt, dict) or set(receipt) != fields:
         raise LoaderStartupError("Malformed C211 startup receipt")
     if any(
         receipt[key] != roster[key]
@@ -167,7 +197,6 @@ def verify_startup_receipt(roster, receipt) -> tuple[str, ...]:
             "C211 startup receipt differs from the admitted launch"
         )
     writers = receipt["writers"]
-    projects = roster["projects"]
     if not isinstance(writers, list) or len(writers) != len(projects):
         raise LoaderStartupError(
             "C211 writer startup roster does not match admission"
@@ -180,7 +209,23 @@ def verify_startup_receipt(roster, receipt) -> tuple[str, ...]:
             zip(writers, projects, strict=True)
         )
     )
-    if len(ids) != len(set(ids)):
+    readers = receipt.get("checkpoint_readers", [])
+    if not isinstance(readers, list) or len(readers) != len(raw_projects):
+        raise LoaderStartupError(
+            "C211 checkpoint reader roster does not match admission"
+        )
+    read_ids = tuple(
+        _writer_id(
+            reader,
+            checkpoint["opening"],
+            f"{roster['launch_id']}/checkpoint/{index}",
+            mode="RO",
+        )
+        for reader, (index, checkpoint) in zip(
+            readers, raw_projects, strict=True
+        )
+    )
+    if len(ids + read_ids) != len(set(ids + read_ids)):
         raise LoaderStartupError(
             "C211 returned the same issued writer for multiple Projects"
         )

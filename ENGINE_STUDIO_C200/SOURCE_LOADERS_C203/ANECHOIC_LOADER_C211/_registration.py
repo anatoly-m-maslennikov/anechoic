@@ -290,7 +290,13 @@ class ProjectRegistrations:
             return None if work is None else work.registration
 
     def start(
-        self, project: AdmittedProject, attempt_id: str, generation: str
+        self,
+        project: AdmittedProject,
+        attempt_id: str,
+        generation: str,
+        *,
+        pin_predecessor: bool = False,
+        expected_previous: str | None = None,
     ) -> ForegroundStart:
         """Register the watch before proposing the initial batch.
 
@@ -328,6 +334,14 @@ class ProjectRegistrations:
                     if reader is None
                     else reader.read(project, attempt_id)
                 )
+                if pin_predecessor and previous != expected_previous:
+                    work.settled = True
+                    return ForegroundStart(
+                        registration,
+                        PipelineReply(
+                            error=LoadError("stale_checkpoint_predecessor")
+                        ),
+                    )
                 paths = capture.initial_paths()
             except (
                 OSError,

@@ -28,6 +28,11 @@ class AtomicStartExpectation(StartExpectation):
 
 
 @dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
+class RawStartExpectation(StartExpectation):
+    previous_generation: str | None
+
+
+@dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
 class RemovalEvidence:
     project: ProjectBinding
     registered_by: str
@@ -75,9 +80,20 @@ class LoaderEndpoints:
             raise ValueError(
                 "Loader start does not match the admitted C217 program"
             )
-        return self._registrations.start(
-            project, expected.attempt_id, expected.foreground_generation
-        )
+        if isinstance(expected, RawStartExpectation) != (
+            project.checkpoint_reader is not None
+        ):
+            raise ValueError(
+                "Loader start mode does not match the admitted C211 checkpoint grant"
+            )
+        args = (project, expected.attempt_id, expected.foreground_generation)
+        if isinstance(expected, RawStartExpectation):
+            return self._registrations.start(
+                *args,
+                pin_predecessor=True,
+                expected_previous=expected.previous_generation,
+            )
+        return self._registrations.start(*args)
 
     def confirmed_registration(self, folder: str, expected: StartExpectation):
         project = self._project(folder, expected.project)

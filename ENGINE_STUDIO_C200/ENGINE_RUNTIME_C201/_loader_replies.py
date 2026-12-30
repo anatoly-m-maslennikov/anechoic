@@ -108,7 +108,7 @@ def _matches_effects(binding, observed):
     return True
 
 
-def _matches_batch(batch, binding, generation):
+def _matches_batch(batch, binding, generation, previous=None):
     if not isinstance(batch, dict):
         return False
     roots = binding["anechoic_roots"]
@@ -118,7 +118,7 @@ def _matches_batch(batch, binding, generation):
         "scope": binding["scope"],
         "watcher_id": binding["watcher_id"],
         "generation": generation,
-        "previous_generation": None,
+        "previous_generation": previous,
         "phase": "foreground",
         "covered_paths": coverage,
         "observed_effects": batch.get("observed_effects"),
@@ -153,7 +153,9 @@ def _matches_committed(committed):
     )
 
 
-def _stage(reply, binding, attempt, generation, writer, projection):
+def _stage(
+    reply, binding, attempt, generation, writer, projection, *, previous=None
+):
     if not isinstance(reply, dict) or set(reply) != {
         "result",
         "warnings",
@@ -174,7 +176,7 @@ def _stage(reply, binding, attempt, generation, writer, projection):
         result["committed"]
     ):
         return None
-    if not _matches_batch(result["batch"], binding, generation):
+    if not _matches_batch(result["batch"], binding, generation, previous):
         return None
     if not isinstance(effects, list) or len(effects) != 2:
         return None
@@ -212,6 +214,13 @@ def _failed_effects(
     return ()
 
 
+@dataclass(
+    frozen=True, slots=True, config=ConfigDict(strict=True, extra="forbid")
+)
+class RawStart:
+    previous_generation: str | None
+
+
 def start_loaders(
     address: Path,
     binding: dict,
@@ -220,10 +229,11 @@ def start_loaders(
     writer: str,
     *,
     projection: dict[str, str] | None = None,
+    raw: RawStart | None = None,
 ) -> LoaderStart:
     """Synchronous exchange for the isolated resident staging diagnostic."""
     return _start_loaders(
-        address, binding, attempt, generation, writer, projection
+        address, binding, attempt, generation, writer, projection, raw=raw
     )
 
 
@@ -236,11 +246,21 @@ def _start_loaders(
     projection,
     *,
     cancellation=None,
+    raw: RawStart | None = None,
 ):
+    if raw is not None and (
+        projection is not None
+        or binding.get("project_declaration") is not None
+    ):
+        raise ValueError(
+            "Raw C211 start cannot include projection or declaration coverage"
+        )
     expected = {"project": binding, "attempt_id": attempt}
     call = {**expected, "foreground_generation": generation}
     if projection is not None:
         call["projection"] = projection
+    if raw is not None:
+        call["previous_generation"] = raw.previous_generation
     request = {
         "method": "start_loaders",
         "folder": binding["anechoic_folder"],
@@ -265,10 +285,12 @@ def _start_loaders(
             None,
             {"code": "start_outcome_unknown", "message": str(error)},
         )
-    return _start_reply(reply, expected, generation, writer, projection)
+    return _start_reply(
+        reply, expected, generation, writer, projection, raw=raw
+    )
 
 
-def _start_reply(reply, expected, generation, writer, projection):
+def _start_reply(reply, expected, generation, writer, projection, *, raw=None):
     """Correlate EP38; a wire refusal confirms neither registration nor effects."""
     binding, attempt = expected["project"], expected["attempt_id"]
     if set(reply) == {"error"}:
@@ -301,7 +323,15 @@ def _start_reply(reply, expected, generation, writer, projection):
                 staging, attempt, writer, atomic=projection is not None
             ),
         )
-    result = _stage(staging, binding, attempt, generation, writer, projection)
+    result = _stage(
+        staging,
+        binding,
+        attempt,
+        generation,
+        writer,
+        projection,
+        previous=None if raw is None else raw.previous_generation,
+    )
     if result is None:
         return LoaderStart(
             registration, None, {"code": "start_outcome_unknown"}
