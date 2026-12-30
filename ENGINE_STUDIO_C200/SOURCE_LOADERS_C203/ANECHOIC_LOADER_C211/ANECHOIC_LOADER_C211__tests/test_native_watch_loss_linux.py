@@ -1,12 +1,20 @@
 """Linux kernel overflow → C211 reconciliation → durable native STG."""
 
+import json
 import os
 import sys
 import unittest
+from contextlib import redirect_stdout
+from dataclasses import replace
+from io import StringIO
 from pathlib import Path
 from threading import Event
+from time import sleep
 from unittest.mock import patch
 
+from ENGINE_STUDIO_C200.LIBRARIES.FILE_ADAPTER_C210._checkpoint_evidence import (
+    local_version_evidence,
+)
 from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._registration import (
     AdmittedProject,
     ProjectRegistrations,
@@ -60,6 +68,17 @@ class NativeLinuxWatchLoss(unittest.TestCase):
             control.mkdir()
             carrier = control / "AN-S-1.md"
             carrier.write_text("---\nid: test\n---\nbefore\n")
+            stable = control / "AN-S-2.md"
+            stable.write_text("---\nid: stable\n---\nstable\n")
+            local = local_version_evidence(control, control.stat().st_dev)
+            if os.environ.get("C211_TEST_REQUIRE_LOCAL_EVIDENCE") == "1":
+                self.assertIsNotNone(
+                    local, "Expected actual Linux local-filesystem evidence"
+                )
+            if local is not None:
+                # The stable peer must predate the one-second Linux trust window
+                # on the *initial* inventory as well as the later recovery.
+                sleep(1.1)
             churn = (control / "a.tmp", control / "b.tmp")
             for path in churn:
                 path.touch()
@@ -72,7 +91,9 @@ class NativeLinuxWatchLoss(unittest.TestCase):
                 writer,
                 statement,
                 batch,
-                checkpoint_reader=checkpoint_reader,
+                checkpoint_reader=replace(
+                    checkpoint_reader, trust_file_versions=None
+                ),
             )
             watcher = ProjectWatcher("linux")
             entered, release, overflow = Event(), Event(), Event()
@@ -115,7 +136,21 @@ class NativeLinuxWatchLoss(unittest.TestCase):
                         overflow.wait(35),
                         "Native descriptor did not expose overflow",
                     )
-                    (settled,) = owner.drain()
+                    output = StringIO()
+                    with redirect_stdout(output):
+                        (settled,) = owner.drain()
+                    (diagnostic,) = (
+                        record
+                        for line in output.getvalue().splitlines()
+                        if (record := json.loads(line)).get("event")
+                        == "batch_committed"
+                    )
+                    self.assertEqual(
+                        diagnostic["body_reads"], 1 if local else 2
+                    )
+                    self.assertEqual(
+                        diagnostic["reused_bodies"], 1 if local else 0
+                    )
                     self.assertIsInstance(settled.outcome, PipelineReply)
                     assert isinstance(settled.outcome, PipelineReply)
                     commit = settled.outcome.result
@@ -125,9 +160,13 @@ class NativeLinuxWatchLoss(unittest.TestCase):
                     self.assertEqual(owner.drain(), ())
                     self.assertEqual(
                         rows(
-                            "SELECT content,valid_from,valid_until FROM anechoic_loader.stg_atoms ORDER BY valid_from"
+                            "SELECT content,valid_from,valid_until FROM anechoic_loader.stg_atoms ORDER BY filename,valid_from"
                         ),
-                        [["before\n", 1, 2], ["after\n", 2, None]],
+                        [
+                            ["before\n", 1, 2],
+                            ["after\n", 2, None],
+                            ["stable\n", 1, None],
+                        ],
                     )
                     self.assertEqual(
                         rows(
