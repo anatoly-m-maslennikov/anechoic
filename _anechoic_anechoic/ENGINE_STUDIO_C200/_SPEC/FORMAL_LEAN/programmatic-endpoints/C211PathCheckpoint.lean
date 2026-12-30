@@ -67,7 +67,7 @@ def matchesCheckpoint (basis : Basis) (checkpoint : Option Nat) (delta : Checkpo
   delta.basis == basis && delta.predecessor == checkpoint
 
 inductive Kind where
-  | captured
+  | captured | directory
   | removed (descendants : Bool)
   | unavailable (descendants : Bool) (code : String)
   deriving DecidableEq, Repr
@@ -81,7 +81,7 @@ structure Observation where
 def covers (observation : Observation) (path : Path) : Bool :=
   let descendants := match observation.kind with
     | .removed includeDescendants | .unavailable includeDescendants _ => includeDescendants
-    | .captured => false
+    | .captured | .directory => false
   if descendants then containsPath observation.path path else observation.path == path
 
 /-- Resolve a staged or previously staged file once. An ordered, later
@@ -94,6 +94,53 @@ def finalObservation (ordered : List Observation) (path : Path) : Option Observa
 def orderedBatch (observed : List Observation) : Bool :=
   (observed.map Observation.ordinal).Pairwise (· < ·) &&
     observed.all (fun observation => observation.path.all validComponent)
+
+/-- One path-keyed snapshot per admitted control tree. Folder digests are
+    recomputed from direct children, deepest first, never copied from a
+    proposed checkpoint delta. -/
+abbrev Snapshot := List (Path × Entry)
+
+structure ChildDigest where
+  name : String
+  kind : String
+  digest : String
+
+def applyChange (rows : Snapshot) : CheckpointChange → Snapshot
+  | .upsert path entry => (path, entry) :: rows.filter (·.1 != path)
+  | .remove path descendants => rows.filter fun row =>
+    if descendants then !containsPath path row.1 else row.1 != path
+
+private def folderPaths (rows : Snapshot) : List Path :=
+  let parents := rows.flatMap fun (path, _) => (List.range path.length).map (path.take ·)
+  let known := rows.filterMap fun (path, entry) => match entry with
+    | .folder _ => some path
+    | .file .. => none
+  (parents ++ known).eraseDups.mergeSort (fun a b => a.length >= b.length)
+
+private def childDigest (parent : Path) : Path × Entry → Option ChildDigest
+  | (path, entry) => do
+    if path.length != parent.length + 1 || !containsPath parent path then none else
+      let name ← path.getLast?
+      match entry with
+      | .folder hash => some ⟨name, "folder", hash⟩
+      | .file hash _ _ => some ⟨name, "file", hash⟩
+
+def rebuildFolders (hashFolder : List ChildDigest → String) (rows : Snapshot) : Snapshot :=
+  (folderPaths rows).foldl (fun current path =>
+    let children := (current.filterMap (childDigest path)).mergeSort
+      (fun a b => compare a.name b.name != .gt)
+    applyChange current (.upsert path (.folder (hashFolder children)))) rows
+
+def deriveDelta (hashFolder : List ChildDigest → String) (basis : Basis) (predecessor : Option Nat)
+    (prior : Snapshot) (changes : List CheckpointChange) : CheckpointDelta :=
+  let final := rebuildFolders hashFolder (changes.foldl applyChange prior)
+  let folderUpdates := final.filterMap fun (path, entry) => match entry with
+    | .folder _ => some (.upsert path entry)
+    | .file .. => none
+  let rootDigest := (final.find? fun row => row.1.isEmpty).bind fun (_, entry) => match entry with
+    | .folder hash => some hash
+    | .file .. => none
+  ⟨basis, predecessor, rootDigest, changes ++ folderUpdates⟩
 
 private def child : Observation := ⟨3, ["a", "AN-S-1.md"], .captured⟩
 private def lost : Observation := ⟨2, ["a"], .unavailable true "CARRIER_READ_FAILED"⟩
@@ -113,5 +160,11 @@ private def version : FileVersion := ⟨"file-id", "token", true⟩
 #guard !canReuse basis { basis with rootIdentity := "replacement" } version version
 #guard matchesCheckpoint basis (some 4) ⟨basis, some 4, none, []⟩
 #guard !matchesCheckpoint basis (some 4) ⟨basis, some 3, none, []⟩
+#guard (deriveDelta (fun children => toString children.length) basis (some 4)
+  [([], .folder "old"), (["a"], .folder "old-a")]
+  [.remove [] true]).resultRootDigest.isNone
+#guard (deriveDelta (fun children => toString children.length) basis (some 4)
+  [([], .folder "old"), (["a"], .folder "old-a")]
+  [.remove ["a"] true, .upsert ["a", "AN-S-1.md"] (.file "bytes" version .staged)]).resultRootDigest == some "1"
 
 end Anechoic.Programmatic.C211PathCheckpoint

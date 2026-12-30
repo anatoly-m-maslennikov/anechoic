@@ -201,8 +201,9 @@ def start_loaders : RuntimeEndpoint.Contract access where
 
 ## Formal Solution
 
-Reject overlapping Project roots before registering. The owner verifies its
-issued STG receipt against authoritative retained state before draining.
+Reject overlapping Project roots before registering. Read the authenticated
+issuance prepared before dispatch, not an issuance echoed by the loader.
+Verify its receipt against authoritative retained state before draining.
 Reject the old combined-wire layout before dispatch.
 
 ```lean
@@ -211,18 +212,21 @@ open Anechoic.Programmatic.C211ProjectionHandoff (StageRequest StageReceipt Nati
 
 @[endpoint]
 def start_loaders
-    (registerAndSettle : C211WatchRegistration.Request →
-      IO (RuntimeEndpoint.Reply (StageRequest × C211WatchRegistration.Reply)))
+    (readIssued : C211WatchRegistration.Request → IO (Option StageRequest))
+    (registerAndSettle : StageRequest → C211WatchRegistration.Request →
+      IO (RuntimeEndpoint.Reply C211WatchRegistration.Reply))
     (readRetained : StageRequest → IO (Option StageReceipt))
     (readNative : StageRequest → IO (NativeOutcome StageRequest StageReceipt))
     (request : C211WatchRegistration.Request) : IO (RuntimeEndpoint.Reply C211WatchRegistration.Reply) := do
   if request.version != wireVersion then
     return .error (.invalid_input "Unsupported staging wire version")
-  match ← registerAndSettle request with
-  | .error err => pure (.error err)
-  | .ok (issued, reply) =>
+  match ← readIssued request with
+  | none => pure (.error (.invalid_input "Missing trusted staging issuance"))
+  | some issued =>
     if issued.version != request.version || issued.scope != request.scope || issued.attempt != request.attemptId then
-      pure (.ok ⟨none, .unknown⟩)
+      pure (.error (.invalid_input "Mismatched trusted staging issuance"))
     else
-      pure (.ok (settle issued (← readRetained issued) (← readNative issued) reply))
+      match ← registerAndSettle issued request with
+      | .error err => pure (.error err)
+      | .ok reply => pure (.ok (settle issued (← readRetained issued) (← readNative issued) reply))
 ```

@@ -28,8 +28,9 @@ Project Declaration and bind its digest through C201 admission; do not stage
 it as a special watcher path. Pass the admitted root and Declaration basis
 directly to C217. Leave authored Project Config unchanged and unapplied.
 
-Request EP38 once under the private split wire layout. C211 returns staging
-only; verify the issuance, exact registration, database binding, retained
+Record the exact trusted STG issuance before dispatching EP38 once under the
+private split wire layout. C211 returns staging only, never the expected
+issuance used for verification. Verify the registration, database binding, retained
 marker and authoritative native settlement before accepting that generation.
 A known or unknown failure stops this invocation. Retain any independently
 matched watcher registration for EP39.
@@ -74,21 +75,19 @@ def start_project (binding : Api.IpcBinding) : RuntimeEndpoint.Contract access :
   Anechoic.Programmatic.CanonicalStart.contract binding
 
 structure ForegroundEvidence where
-  issued : StageRequest
   retained : Option StageReceipt
   native : NativeOutcome StageRequest StageReceipt
   reported : Settlement StageReceipt
 
 structure PublishedEvidence where
-  issued : PublicationRequest
   retained : Option PublicationMarker
   native : Option PublicationReceipt
 
-def matchesStartup (basis : DeclarationBasis) (foreground : ForegroundEvidence)
-    (publication : PublishedEvidence) : Bool :=
-  publication.issued.basis == basis &&
-    mayMarkReady foreground.issued foreground.retained foreground.native foreground.reported
-      publication.issued publication.retained publication.native
+def matchesStartup (basis : DeclarationBasis) (issued : StageRequest) (foreground : ForegroundEvidence)
+    (publishIssued : PublicationRequest) (publication : PublishedEvidence) : Bool :=
+  publishIssued.basis == basis &&
+    mayMarkReady issued foreground.retained foreground.native foreground.reported
+      publishIssued publication.retained publication.native
 ```
 
 ## Formal Solution
@@ -99,25 +98,36 @@ open Anechoic.Programmatic.C211ProjectionHandoff
 @[endpoint]
 def start_project
     (prepare : Request → IO (RuntimeEndpoint.Reply DeclarationBasis))
-    (stageOnce : DeclarationBasis → IO (RuntimeEndpoint.Reply ForegroundEvidence))
-    (publishThrough : DeclarationBasis → Nat → IO (RuntimeEndpoint.Reply PublishedEvidence))
+    (issueStage : DeclarationBasis → IO (RuntimeEndpoint.Reply StageRequest))
+    (stageOnce : StageRequest → IO (RuntimeEndpoint.Reply ForegroundEvidence))
+    (preparePublication : DeclarationBasis → Nat → IO (RuntimeEndpoint.Reply PublicationRequest))
+    (publishOnce : PublicationRequest → IO (RuntimeEndpoint.Reply PublishedEvidence))
     (notReady : String → RuntimeEndpoint.Reply Unit)
     (request : Request) : IO (RuntimeEndpoint.Reply Unit) := do
   match ← prepare request with
   | .error reason => pure (.error reason)
   | .ok basis =>
-    match ← stageOnce basis with
+    match ← issueStage basis with
     | .error reason => pure (.error reason)
-    | .ok staged =>
-      match startupCeiling staged.issued staged.retained staged.native staged.reported with
-      | none => pure (notReady "Unconfirmed foreground staging")
-      | some generation =>
-        if staged.issued.scope != basis.scope then
-          pure (notReady "Mismatched foreground staging scope")
-        else
-          match ← publishThrough basis generation with
-          | .error reason => pure (.error reason)
-          | .ok published =>
-            pure (if matchesStartup basis staged published then .ok ()
-                  else notReady "Unconfirmed foreground publication")
+    | .ok issued =>
+      if issued.scope != basis.scope || issued.version != wireVersion then
+        pure (notReady "Mismatched foreground staging issuance")
+      else
+        match ← stageOnce issued with
+        | .error reason => pure (.error reason)
+        | .ok staged =>
+          match startupCeiling issued staged.retained staged.native staged.reported with
+          | none => pure (notReady "Unconfirmed foreground staging")
+          | some generation =>
+            match ← preparePublication basis generation with
+            | .error reason => pure (.error reason)
+            | .ok publishIssued =>
+              if publishIssued.basis != basis || publishIssued.target != generation then
+                pure (notReady "Mismatched foreground publication issuance")
+              else
+                match ← publishOnce publishIssued with
+                | .error reason => pure (.error reason)
+                | .ok published =>
+                  pure (if matchesStartup basis issued staged publishIssued published then .ok ()
+                        else notReady "Unconfirmed foreground publication")
 ```

@@ -191,9 +191,31 @@ theorem plan_has_one_effect_per_observation
     (plan yamlToJson attempt captured).length = captured.length := by
   simp [plan]
 
+open Anechoic.Programmatic.C211PathCheckpoint
+  (Path Kind Observation FileVersion CheckpointChange CaptureOutcome Entry Snapshot ChildDigest)
+
+inductive CaptureData where
+  | file (bytes : ByteArray) (version : FileVersion)
+  | directory
+  | removed (descendants : Bool)
+  | unavailable (descendants : Bool) (reason : Diagnostic)
+  | vanished
+
 structure Capture where
-  order : Anechoic.Programmatic.C211PathCheckpoint.Observation
-  input : CapturedPath
+  ordinal : Nat
+  path : Path
+  data : CaptureData
+
+def Capture.kind (capture : Capture) : Kind :=
+  match capture.data with
+  | .file .. => .captured
+  | .directory => .directory
+  | .removed descendants => .removed descendants
+  | .unavailable descendants reason => .unavailable descendants reason.code
+  | .vanished => .unavailable false "CARRIER_VANISHED"
+
+def Capture.observation (capture : Capture) : Observation :=
+  ⟨capture.ordinal, capture.path, capture.kind⟩
 
 structure Batch where
   claimed : StageRequest
@@ -201,14 +223,50 @@ structure Batch where
 
 abbrev StageReceipt := Anechoic.Programmatic.C211ProjectionHandoff.StageReceipt
 
+private def isSubtreeBarrier : Kind → Bool
+  | .removed true | .unavailable true _ => true
+  | _ => false
+
 def resolve (captures : List Capture) : List Capture :=
-  let observations := captures.map Capture.order
+  let observations := captures.map Capture.observation
   captures.filter fun capture =>
-    Anechoic.Programmatic.C211PathCheckpoint.finalObservation observations capture.order.path == some capture.order
+    if isSubtreeBarrier capture.kind then
+      let barriers := observations.filter fun obs => obs.path == capture.path && isSubtreeBarrier obs.kind
+      barriers.getLast? == some capture.observation
+    else
+      Anechoic.Programmatic.C211PathCheckpoint.finalObservation observations capture.path ==
+        some capture.observation
 
 def preflight (issued : StageRequest) (generation : Option Nat) (batch : Batch) : Bool :=
   issued.version == wireVersion && batch.claimed == issued && issued.predecessor == generation &&
-    Anechoic.Programmatic.C211PathCheckpoint.orderedBatch (batch.captured.map Capture.order)
+    Anechoic.Programmatic.C211PathCheckpoint.orderedBatch (batch.captured.map Capture.observation) &&
+    batch.captured.all (fun c => !c.path.isEmpty || match c.data with
+      | .directory | .removed true | .unavailable true _ => true
+      | _ => false)
+
+structure PlannedCapture where
+  effect : Option StagingEffect
+  checkpoint : CheckpointChange
+
+def prepareCapture (render : Path → String) (fileHash : ByteArray → String)
+    (yamlToJson : String → Except Diagnostic Lean.Json) (attempt : String)
+    (capture : Capture) : PlannedCapture :=
+  let filepath := render capture.path
+  let filename := capture.path.getLast?.getD "."
+  let affected := fun subtree => if subtree then AffectedPath.subtree filepath else .file filepath
+  match capture.data with
+  | .directory => ⟨none, .upsert capture.path (.folder "")⟩
+  | .file bytes version =>
+    let effect := classify yamlToJson attempt (.carrier filename filepath bytes)
+    let outcome := match effect with | .stage .. => CaptureOutcome.staged | _ => .rejected
+    ⟨some effect, .upsert capture.path (.file (fileHash bytes) version outcome)⟩
+  | .removed subtree =>
+    ⟨some (.retire (affected subtree)), .remove capture.path subtree⟩
+  | .unavailable subtree diagnostic =>
+    ⟨some (classify yamlToJson attempt (.unavailable (affected subtree) filename filepath diagnostic)),
+      .remove capture.path subtree⟩
+  | .vanished =>
+    ⟨some (classify yamlToJson attempt (.vanished filename filepath)), .remove capture.path false⟩
 
 private def testYaml (_ : String) : Except Diagnostic Lean.Json :=
   .ok (Lean.Json.mkObj [])
@@ -251,43 +309,40 @@ def load_anechoic : FormalSpec.Api.ApcContract access where
 
 ## Formal Solution
 
-The capture port constructs each typed observation with its bytes or typed
-fault from one normalized path. It cannot submit a second path list or an
-independent checkpoint delta. Resolve once, then derive the STG effects and
-checkpoint from the same capture and checked predecessor. The STG writer
-rechecks the predecessor inside the transaction. Apply subtree closures
-before inserting verified surviving child replacements; retain issue
-evidence without closing a replacement inserted in the same generation.
+Each capture carries its normalized path once. Derive ordering, storage
+effects and checkpoint changes from that capture; reject malformed event
+order before dispatch. The trusted renderer joins relative components to the
+admitted root, not to a path in the batch. Recompute ancestor digests from the
+resulting checkpoint rows. The writer closes affected old intervals first,
+then inserts surviving replacements and commits the checkpoint with a
+predecessor check in the same STG transaction.
 
 ```lean
 open C211CarrierFormat
 open Anechoic.Programmatic.C211ProjectionHandoff (StageRequest NativeOutcome verifyStage)
+open Anechoic.Programmatic.C211PathCheckpoint (Basis Path Snapshot ChildDigest CheckpointDelta deriveDelta)
 
 @[endpoint]
 def load_anechoic
     (yamlToJson : String → Except Diagnostic Lean.Json)
-    (issued : StageRequest) (basis : Anechoic.Programmatic.C211PathCheckpoint.Basis) (generation : Option Nat)
-    (deriveCheckpoint : List Capture → List StagingEffect → Anechoic.Programmatic.C211PathCheckpoint.CheckpointDelta)
-    (commitStaging : StageRequest → List StagingEffect →
-      Anechoic.Programmatic.C211PathCheckpoint.CheckpointDelta → PipelineReply StageReceipt)
+    (issued : StageRequest) (basis : Basis) (generation : Option Nat)
+    (readCheckpoint : Snapshot) (render : Path → String)
+    (fileHash : ByteArray → String) (folderHash : List ChildDigest → String)
+    (commitStaging : StageRequest → List StagingEffect → CheckpointDelta → PipelineReply StageReceipt)
     (readRetained : StageRequest → Option StageReceipt)
     (readNative : StageRequest → NativeOutcome StageRequest StageReceipt)
     (batch : Batch) : PipelineReply StageReceipt :=
   if !preflight issued generation batch then
     .failure (.invalid_input "Invalid STG issuance or capture order")
   else
-    let resolved := resolve batch.captured
-    let effects := plan yamlToJson issued.attempt (resolved.map Capture.input)
-    let delta := deriveCheckpoint resolved effects
-    if !Anechoic.Programmatic.C211PathCheckpoint.matchesCheckpoint basis generation delta then
-      .failure (.invalid_input "Invalid derived checkpoint")
-    else
-      let response := commitStaging issued effects delta
-      let reply := match response.result with
-        | .ok receipt => .confirmed receipt
-        | .error _ => if response.is_unknown then .unknown else .knownNoCommit
-      match verifyStage issued (readRetained issued) (readNative issued) reply with
-      | .confirmed _ | .knownNoCommit => response
-      | .unknown => .failure (.internal_error
-          (.database (.database (.commit_outcome_unknown issued.transaction))) issued.attempt)
+    let planned := (resolve batch.captured).map (prepareCapture render fileHash yamlToJson issued.attempt)
+    let delta := deriveDelta folderHash basis generation readCheckpoint (planned.map PlannedCapture.checkpoint)
+    let response := commitStaging issued (planned.filterMap PlannedCapture.effect) delta
+    let reply := match response.result with
+      | .ok receipt => .confirmed receipt
+      | .error _ => if response.is_unknown then .unknown else .knownNoCommit
+    match verifyStage issued (readRetained issued) (readNative issued) reply with
+    | .confirmed _ | .knownNoCommit => response
+    | .unknown => .failure (.internal_error
+        (.database (.database (.commit_outcome_unknown issued.transaction))) issued.attempt)
 ```

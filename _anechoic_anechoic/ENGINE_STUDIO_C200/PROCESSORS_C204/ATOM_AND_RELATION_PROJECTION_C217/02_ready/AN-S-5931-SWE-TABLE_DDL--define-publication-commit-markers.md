@@ -24,12 +24,13 @@ Define publication commit markers
 
 C217 persists an issued intent before dispatch. Admit only one unresolved
 intent per Project/database/basis, checking this in the intent transaction.
-The INT/MRT transaction verifies the predecessor cursor and changes the
-same intent to committed alongside its publication and findings. The cursor
-is the highest committed generation. An issued row found after restart
-blocks dispatch; compare it with authoritative C209 settlement, and preserve
-it as unresolved if no correlated result exists. Mark aborted only with
-confirmed non-dispatch or correlated native abort. Do not replay an intent.
+Only the just-confirmed, serialized issued-to-dispatching compare-and-set
+authorizes native dispatch. The INT/MRT transaction verifies the predecessor
+and transitions dispatching to committed with publication and findings. The
+cursor is the highest committed generation. An existing dispatching row
+blocks redispatch after restart; retain it until authoritative C209
+settlement. Mark aborted only with proven non-dispatch or correlated native
+abort. Reading an existing row does not mint dispatch authorization.
 An approved new invocation may proceed after confirmed abort.
 The publication basis binds the canonical root, admitted Declaration digest,
 Model digest and projection layout. A Runtime restart does not change this
@@ -66,7 +67,7 @@ CREATE TABLE atom_processor.ops_publication_commits (
     writer_binding VARCHAR NOT NULL CHECK (length(trim(writer_binding)) > 0),
     invocation_id VARCHAR NOT NULL CHECK (length(trim(invocation_id)) > 0),
     transaction_id VARCHAR NOT NULL CHECK (length(trim(transaction_id)) > 0),
-    settlement VARCHAR NOT NULL CHECK (settlement IN ('issued', 'committed', 'aborted')),
+    settlement VARCHAR NOT NULL CHECK (settlement IN ('issued', 'dispatching', 'committed', 'aborted')),
     PRIMARY KEY (database_id, invocation_id),
     UNIQUE (database_id, transaction_id)
 );

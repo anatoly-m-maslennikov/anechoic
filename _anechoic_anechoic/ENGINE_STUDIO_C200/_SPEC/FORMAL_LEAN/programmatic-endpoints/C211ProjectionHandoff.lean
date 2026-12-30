@@ -85,12 +85,29 @@ structure PublicationReceipt where
   nativeCommit : String
   deriving DecidableEq, Repr
 
-/-- The owner obtains `minted` only from the just-confirmed intent insertion,
-    never from reading an existing intent after restart. Consuming this
-    authority and beginning dispatch is serialized per publication basis. -/
-def permitsDispatch (issued : PublicationRequest) (unresolved : List PublicationRequest)
-    (minted : Option PublicationRequest) : Bool :=
-  unresolved == [issued] && minted == some issued
+inductive IntentState where
+  | issued | dispatching | committed | aborted
+  deriving DecidableEq, Repr
+
+structure Intent where
+  request : PublicationRequest
+  state : IntentState
+  deriving DecidableEq, Repr
+
+/-- The owner executes this compare-and-set in the durable intent table.
+    Dispatch is authorized only by a correlated confirmation of this new
+    `issued → dispatching` commit, not by reading a `dispatching` row. -/
+def claimDispatch (request : PublicationRequest) (unresolved : List Intent) : Option Intent :=
+  if unresolved == [⟨request, .issued⟩] then some ⟨request, .dispatching⟩ else none
+
+/-- Before dispatch require the checked compare-and-set receipt from C209.
+    The owner consumes that receipt once in the serial operation that sent it;
+    reopening or reading the same durable row never produces this evidence. -/
+def dispatchAfterClaim (request : PublicationRequest) (before : List Intent)
+    (confirmedTransition : Option (Intent × Intent)) : Bool :=
+  match claimDispatch request before, confirmedTransition with
+  | some claimed, some (old, new) => before == [old] && new == claimed
+  | _, _ => false
 
 inductive Phase where
   | startup
@@ -181,9 +198,13 @@ private def marker : PublicationMarker := markerFor publish
 #guard verifyStage stage none (.aborted stage) .knownNoCommit == .knownNoCommit
 #guard verifyStage stage none (.aborted { stage with transaction := "other" }) .knownNoCommit == .unknown
 #guard startupCeiling stage (some stg) (.committed stg) (.confirmed stg) == some 4
-#guard permitsDispatch publish [publish] (some publish)
-#guard !permitsDispatch publish [publish] none
-#guard !permitsDispatch publish [publish, { publish with invocation := "other" }] (some publish)
+private def unclaimed : Intent := ⟨publish, .issued⟩
+private def claimed : Intent := ⟨publish, .dispatching⟩
+#guard claimDispatch publish [unclaimed] == some claimed
+#guard dispatchAfterClaim publish [unclaimed] (some (unclaimed, claimed))
+#guard !dispatchAfterClaim publish [claimed] (some (unclaimed, claimed))
+#guard !dispatchAfterClaim publish [unclaimed] none
+#guard (claimDispatch publish [unclaimed, ⟨{ publish with invocation := "other" }, .issued⟩]).isNone
 #guard (match admitTarget .startup basis (some 3) [5, 4, 3] (some 4) publish with
   | .ok 4 => true | _ => false)
 #guard (match admitTarget .startup basis (some 2) [5, 4, 3] (some 4) { publish with expectedCursor := some 2 } with
@@ -198,5 +219,7 @@ private def marker : PublicationMarker := markerFor publish
 #guard mayMarkReady stage (some stg) (.committed stg) (.confirmed stg) publish (some marker) (some receipt)
 #guard !mayMarkReady stage (some stg) (.committed stg) (.confirmed stg) publish none (some receipt)
 #guard !mayMarkReady stage (some stg) .unresolved (.confirmed stg) publish (some marker) (some receipt)
+#guard (let other : StageReceipt := ⟨{ stage with attempt := "same-scope-other-attempt" }, "other-commit"⟩
+  !mayMarkReady stage (some other) (.committed other) (.confirmed other) publish (some marker) (some receipt))
 
 end Anechoic.Programmatic.C211ProjectionHandoff

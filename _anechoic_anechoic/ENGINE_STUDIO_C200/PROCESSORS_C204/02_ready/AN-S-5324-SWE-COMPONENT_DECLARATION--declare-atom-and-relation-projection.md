@@ -48,9 +48,12 @@ On empty projection start from the pinned foreground snapshot. With a
 retained cursor publish each pending generation through the foreground target
 in order before confirming startup. Never discard retained intervals needed
 by a pending publication. Read the issued generation with half-open interval
-predicates in the same checked transaction. Record intent before dispatch;
-an unresolved intent survives restart and blocks any new dispatch for that
-basis until authoritative C209 settlement. Consume later durable generations
+predicates in the same checked transaction. Persist intent as issued, then
+commit an issued-to-dispatching compare-and-set before native publication.
+Consume that correlated transition confirmation exactly once in the same
+serialized owner operation. Readback of an existing dispatching marker
+after restart gives no authority to send; require authoritative C209
+settlement before another dispatch for the basis. Consume later durable generations
 in order, without relying on events. Model mismatch refuses publication rather than silently rebuilding.
 Full rebuild is an explicitly authorized private Runtime operation. Preserve
 Component role, Layer and order; add no public tool or filesystem reads.
@@ -104,6 +107,8 @@ open Anechoic.Programmatic.Endpoint
 def componentAPI := activeComponentInventory .atomProjection
 
 def c217_admit_publication := Anechoic.Programmatic.C211ProjectionHandoff.admitTarget
+def c217_claim_dispatch := Anechoic.Programmatic.C211ProjectionHandoff.claimDispatch
+def c217_dispatch_after_claim := Anechoic.Programmatic.C211ProjectionHandoff.dispatchAfterClaim
 def c217_visible_at := Anechoic.Programmatic.C211ProjectionHandoff.visibleAt
 def c217_publication_marker := Anechoic.Programmatic.C211ProjectionHandoff.markerFor
 def c217_recover_publication := Anechoic.Programmatic.C211ProjectionHandoff.recoverPublication
