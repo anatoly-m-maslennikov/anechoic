@@ -2,8 +2,10 @@
 
 import os
 import posixpath
+import stat
+from collections import deque
 from dataclasses import field
-from queue import Empty, SimpleQueue
+from threading import Lock
 
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
@@ -56,6 +58,8 @@ class Registration:
 class ObservedBatch:
     registration: Registration
     changes: tuple[Change, ...]
+    loss: str | None = None
+    fence: int | None = None
 
 
 @dataclass(frozen=True, slots=True, config=_RECORD_CONFIG)
@@ -63,6 +67,8 @@ class _Watch:
     registration: Registration
     directory: bytes
     exact: bytes | None = None
+    root_guard: bool = False
+    recursive_token: object | None = field(default=None, repr=False)
 
     def covers(self, path: bytes) -> bool:
         return (
@@ -167,16 +173,23 @@ class ProjectWatcher:
     registration view at intake. Neither the callback nor drain grants coverage.
     """
 
-    def __init__(self, watcher_id: str) -> None:
+    def __init__(self, watcher_id: str, *, queue_limit: int = 4096) -> None:
         if not watcher_id.strip():
             raise ValueError("Missing watcher identity")
         self._watcher_id = watcher_id
         self._observer = FileObserver()
         self._active: tuple[Registration, ...] = ()
         self._handles: dict[Scope, list[object]] = {}
-        self._events: SimpleQueue[
+        self._intake = Lock()
+        self._queue_limit = queue_limit
+        self._events: deque[
             tuple[_Watch, tuple[Registration, ...], RawFileEvent]
-        ] = SimpleQueue()
+        ] = deque()
+        self._queued: dict[Registration, int] = {}
+        self._losses: dict[Registration, str] = {}
+        self._epoch: dict[Registration, int] = {}
+        self._recursive: dict[Registration, object] = {}
+        self._recursive_tokens: dict[Registration, object] = {}
         self._closed = False
 
     def register(
@@ -197,35 +210,127 @@ class ProjectWatcher:
         registration = Registration(admission, roots, exact, checkpointed)
         handles: list[object] = []
         self._handles[admission.scope] = handles
-        for root in dict.fromkeys(roots):
-            handles.append(self._schedule(_Watch(registration, root)))
+        if checkpointed:
+            (root,) = roots
+            handles.append(
+                self._schedule(
+                    _Watch(
+                        registration,
+                        posixpath.dirname(root),
+                        root,
+                        root_guard=True,
+                    )
+                )
+            )
+            self.rearm(registration)
+        else:
+            for root in dict.fromkeys(roots):
+                handles.append(self._schedule(_Watch(registration, root)))
         if exact is not None:
             handles.append(
                 self._schedule(
                     _Watch(registration, posixpath.dirname(exact), exact)
                 )
             )
-        self._active = (*self._active, registration)
+        with self._intake:
+            self._active = (*self._active, registration)
+            self._epoch[registration] = 0
         return registration
 
     def _schedule(self, watch: _Watch) -> object:
         def enqueue(event: RawFileEvent) -> None:
-            active = self._active
-            if watch.registration in active:
-                self._events.put((watch, active, event))
+            registration = watch.registration
+            with self._intake:
+                active = self._active
+                if registration not in active or (
+                    watch.recursive_token is not None
+                    and self._recursive_tokens.get(registration)
+                    is not watch.recursive_token
+                ):
+                    return
+                if (
+                    watch.root_guard
+                    and watch.exact in (event.src_path, event.dest_path)
+                    and event.event_type in ("created", "deleted", "moved")
+                ):
+                    self._invalidate(registration, "root_changed")
+                elif registration.checkpointed and event.event_type in (
+                    "overflow",
+                    "restart",
+                ):
+                    self._invalidate(registration, event.event_type)
+                elif not watch.root_guard and registration not in self._losses:
+                    count = self._queued.get(registration, 0)
+                    if (
+                        registration.checkpointed
+                        and count >= self._queue_limit
+                    ):
+                        self._invalidate(registration, "queue_overflow")
+                        self._invalidate_move_peer(registration, active, event)
+                    else:
+                        self._events.append((watch, active, event))
+                        self._queued[registration] = count + 1
+                elif registration in self._losses and not watch.root_guard:
+                    self._invalidate_move_peer(registration, active, event)
 
         return self._observer.schedule(
             watch.directory, enqueue, recursive=watch.exact is None
         )
+
+    def _invalidate(self, registration, reason):
+        if self._losses.get(registration) != "root_changed":
+            self._losses[registration] = reason
+        self._epoch[registration] += 1
+
+    def _invalidate_move_peer(self, source, active, event):
+        if event.event_type == "moved":
+            for path in (event.src_path, event.dest_path):
+                if (
+                    _absolute(path)
+                    and (peer := _unique_owner(active, path)) is not None
+                    and peer is not source
+                    and peer.checkpointed
+                ):
+                    self._invalidate(peer, "peer_move_lost")
+
+    def fence(self, registration: Registration) -> int:
+        with self._intake:
+            return self._epoch[registration]
+
+    def rearm(self, registration: Registration) -> None:
+        """Replace the recursive handle while leaving the exact-root sentinel active."""
+        (root,) = registration.roots
+        handles = self._handles[registration.admission.scope]
+        token = object()
+        with self._intake:
+            self._recursive_tokens[registration] = token
+        if (prior := self._recursive.pop(registration, None)) is not None:
+            self._observer.unschedule(prior)
+            handles.remove(prior)
+        try:
+            if not stat.S_ISDIR(os.lstat(root).st_mode):
+                return
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        handle = self._schedule(
+            _Watch(registration, root, recursive_token=token)
+        )
+        handles.append(handle)
+        self._recursive[registration] = handle
 
     def remove(self, registration: Registration) -> None:
         """Fence queued and racing callbacks before detaching any watch."""
         self._require_open()
         if registration not in self._active:
             raise KeyError("Not an active registration of this watcher")
-        self._active = tuple(
-            item for item in self._active if item is not registration
-        )
+        with self._intake:
+            self._active = tuple(
+                item for item in self._active if item is not registration
+            )
+            self._losses.pop(registration, None)
+            self._epoch.pop(registration, None)
+            self._recursive_tokens.pop(registration, None)
+        self._recursive.pop(registration, None)
         scope = registration.admission.scope
         handles = self._handles[scope]
         while handles:
@@ -236,19 +341,28 @@ class ProjectWatcher:
     def drain(self, *, coalesce: bool = True) -> tuple[ObservedBatch, ...]:
         self._require_open()
         changes: dict[Registration, list[Change]] = {}
-        while True:
-            try:
-                watch, intake, event = self._events.get_nowait()
-            except Empty:
-                break
+        with self._intake:
+            pending, self._events = self._events, deque()
+            losses, self._losses = self._losses, {}
+            self._queued.clear()
+            fences = self._epoch.copy()
+        for watch, intake, event in pending:
             if watch.registration in self._active:
                 for registration, change in self._route(watch, intake, event):
                     changes.setdefault(registration, []).append(change)
         return tuple(
+            ObservedBatch(registration, (), loss, fences[registration])
+            for registration, loss in losses.items()
+        ) + tuple(
             ObservedBatch(
-                registration, _retained(batch) if coalesce else tuple(batch)
+                registration,
+                _retained(batch) if coalesce else tuple(batch),
+                fence=fences[registration]
+                if registration.checkpointed
+                else None,
             )
             for registration, batch in changes.items()
+            if registration not in losses
         )
 
     def _route(
@@ -326,4 +440,9 @@ class ProjectWatcher:
             self._active = ()
             self._observer.close()
             self._handles.clear()
-            self._events = SimpleQueue()
+            self._events.clear()
+            self._recursive.clear()
+            self._recursive_tokens.clear()
+            self._losses.clear()
+            self._queued.clear()
+            self._epoch.clear()

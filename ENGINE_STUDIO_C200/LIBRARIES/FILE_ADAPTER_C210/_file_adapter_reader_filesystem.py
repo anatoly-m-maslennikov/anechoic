@@ -63,6 +63,7 @@ class _ReaderFilesystem:
         versions: dict[str, tuple[int, ...]] | None = None,
         directories: dict[str, tuple[int, ...]] | None = None,
         prune: Callable[[Path], bool] | None = None,
+        regular_only: bool = False,
     ) -> list[Path]:
         root = self.allowed(root)
         pending = [root]
@@ -91,6 +92,8 @@ class _ReaderFilesystem:
                         self._inventory_directory(path, pending)
                         if directories is not None and info is not None:
                             directories[str(path)] = self.version(info)
+                    elif regular_only and not stat.S_ISREG(mode):
+                        continue
                     elif (
                         stat.S_ISLNK(mode)
                         or path.suffix.lower() == ".md"

@@ -2,6 +2,7 @@
 
 import json
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -21,7 +22,18 @@ from ._checkpoint import (
     inventory,
 )
 from ._checkpoint_sql import restore
-from ._types import Capture, CapturedChange, RetainedCarrier, StagedAtom
+from ._types import (
+    Capture,
+    CapturedChange,
+    Change,
+    IngestionIssue,
+    RetainedCarrier,
+    StagedAtom,
+)
+
+
+class CaptureSuperseded(OSError):
+    """The observed inventory or watcher fence moved before dispatch."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +89,8 @@ class FileCapture:
         self.watcher = watcher
         self.raw_markdown = raw_markdown
         self.checkpoint = checkpoint
+        self.is_current: Callable[[], bool] = lambda: True
+        self._vanished: frozenset[str] = frozenset()
 
     def _reader(self):
         roots = [_absolute(root) for root in self.watcher.coverage]
@@ -90,10 +104,21 @@ class FileCapture:
         directories = {} if self.checkpoint is not None else None
         paths = set()
         for root in self.watcher.roots:
+            if self.checkpoint is not None:
+                try:
+                    if not stat.S_ISDIR(
+                        reader.allowed(_absolute(root)).lstat().st_mode
+                    ):
+                        continue
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
             paths.update(
                 str(path)
                 for path in reader.inventory(
-                    _absolute(root), versions=versions, directories=directories
+                    _absolute(root),
+                    versions=versions,
+                    directories=directories,
+                    regular_only=self.checkpoint is not None,
                 )
             )
         if (exact := self.watcher.project_declaration) is not None:
@@ -129,6 +154,30 @@ class FileCapture:
             ) from error
         return tuple(sorted(paths))
 
+    def propose(self, changes):
+        """Build an inventory proposal without losing vanished-file observations."""
+        paths = set(self.initial_paths())
+        checkpoint = self.checkpoint
+        assert checkpoint is not None
+        missing = set()
+        for event in changes:
+            if event.kind == "removed":
+                continue
+            path = event.to_path if event.kind == "renamed" else event.path
+            if path is None or path in paths:
+                continue
+            candidate = _absolute(path)
+            if (
+                candidate.is_relative_to(checkpoint.basis.control_root)
+                and candidate.name.startswith(checkpoint.basis.prefix)
+                and candidate.suffix == ".md"
+            ):
+                missing.add(path)
+        self._vanished = frozenset(missing)
+        return tuple(
+            Change("changed", path) for path in sorted(paths | missing)
+        )
+
     def __call__(self, request):
         try:
             return self._capture(request)
@@ -143,13 +192,21 @@ class FileCapture:
             or request.watcher_id != self.watcher.watcher_id
         ):
             raise OSError("Capture request is not for the bound watcher")
+        self.require_current()
         reader = self._reader()
         initial_inventory = (
             self._inventory(reader) if request.full_inventory else None
         )
         if initial_inventory is not None:
             paths, observed_versions, _ = initial_inventory
-            if paths != _expected_paths(request.changes):
+            if (
+                paths & self._vanished
+                or paths != _expected_paths(request.changes) - self._vanished
+            ):
+                if self.checkpoint is not None:
+                    raise CaptureSuperseded(
+                        "ANECHOIC inventory differs from the proposed batch"
+                    )
                 return Capture(())
         else:
             observed_versions = None
@@ -186,15 +243,24 @@ class FileCapture:
             initial_inventory is not None
             and self._inventory(reader) != initial_inventory
         ):
-            raise OSError("ANECHOIC source inventory changed during capture")
+            raise CaptureSuperseded(
+                "ANECHOIC source inventory changed during capture"
+            )
+        self.require_current()
         return captured
+
+    def require_current(self):
+        if not self.is_current():
+            raise CaptureSuperseded(
+                "Watcher invalidated the inventory before dispatch"
+            )
 
     def _checkpoint_capture(self, request, read, observed):
         checkpoint = self.checkpoint
         assert checkpoint is not None
         _, versions, directories = observed
         assert directories is not None
-        if len(request.changes) != len(versions) or any(
+        if len(request.changes) != len(versions) + len(self._vanished) or any(
             change.kind not in ("created", "changed")
             for change in request.changes
         ):
@@ -204,8 +270,31 @@ class FileCapture:
         root = checkpoint.basis.control_root
         root_version = directories.get(root)
         if not root_version:
-            raise OSError(
-                "Checkpoint control root unavailable during inventory"
+            if (
+                request.phase != "continuous"
+                or versions
+                or checkpoint.committed_rows is None
+            ):
+                raise OSError(
+                    "Checkpoint control root unavailable during inventory"
+                )
+            snapshot = inventory(
+                checkpoint.basis,
+                checkpoint.next_generation,
+                files={},
+                folders=set(),
+                root_readable=False,
+            )
+            delta = replace(
+                diff(None, snapshot),
+                predecessor=checkpoint.previous_generation,
+                previous_rows=checkpoint.committed_rows,
+            )
+            return Capture(
+                tuple(_vanished_change(change) for change in request.changes),
+                self.watcher.coverage,
+                checkpoint=delta,
+                raw_markdown=True,
             )
         basis = replace(
             checkpoint.basis,
@@ -236,6 +325,9 @@ class FileCapture:
             )
         entries, changes = {}, []
         for change in request.changes:
+            if change.path in self._vanished:
+                changes.append(_vanished_change(change))
+                continue
             entry, carrier = _capture_checkpoint_file(
                 checkpoint, basis, request, change, versions, read
             )
@@ -263,6 +355,18 @@ class FileCapture:
             checkpoint=delta,
             raw_markdown=True,
         )
+
+
+def _vanished_change(change):
+    return CapturedChange(
+        change,
+        IngestionIssue(
+            Path(change.path).name,
+            change.path,
+            "CARRIER_VANISHED",
+            "Observed file vanished before capture",
+        ),
+    )
 
 
 def _capture_checkpoint_file(

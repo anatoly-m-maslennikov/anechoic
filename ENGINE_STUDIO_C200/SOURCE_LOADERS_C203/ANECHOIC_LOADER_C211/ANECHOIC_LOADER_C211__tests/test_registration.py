@@ -17,7 +17,12 @@ import pytest
 from c211_process import check
 from pydantic import BaseModel
 from test_project_watcher import _ControlledObserver, _IdleEmitter
-from watchdog.events import DirCreatedEvent, FileModifiedEvent
+from watchdog.events import (
+    DirCreatedEvent,
+    DirDeletedEvent,
+    FileDeletedEvent,
+    FileModifiedEvent,
+)
 
 from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
     AdmissionContext,
@@ -184,7 +189,9 @@ class RegistrationTests(unittest.TestCase):
             control.rename(root / "old-control")
             control.mkdir()
             new_body = body.replace("Raw body", "Replacement root")
-            carrier.write_bytes(("---\r\nid: test\r\n---\r\n" + new_body).encode())
+            carrier.write_bytes(
+                ("---\r\nid: test\r\n---\r\n" + new_body).encode()
+            )
             replacement = _registration.ProjectRegistrations(
                 self.watcher
             ).start(project, "replace", "g4")
@@ -203,6 +210,155 @@ class RegistrationTests(unittest.TestCase):
             registration_cases=case,
             raw=True,
             project="resident-raw",
+        )
+
+    def test_raw_watcher_coalesces_loss_and_recovers_replaced_root(self):
+        def case(
+            root,
+            scope,
+            rows,
+            adapter,
+            writer,
+            statement,
+            batch,
+            _sock,
+            _via,
+            server,
+            *,
+            checkpoint_reader,
+        ):
+            control = root / "control"
+            control.mkdir()
+            carrier = control / "AN-S-2.md"
+            project = _registration.AdmittedProject(
+                str(control),
+                "manifest",
+                WatcherAdmission(scope, "shared-watcher", (str(control),)),
+                server,
+                adapter,
+                writer,
+                statement,
+                batch,
+                checkpoint_reader=checkpoint_reader,
+            )
+
+            def write(summary):
+                carrier.write_text(
+                    f"---\nid: test\n---\n## Summary\n{summary}\n"
+                )
+
+            def hint():
+                self.backend.deliver(
+                    control, True, FileModifiedEvent(str(carrier))
+                )
+
+            def commit(outcome):
+                assert isinstance(outcome, _registration.PipelineReply), (
+                    outcome
+                )
+                assert outcome.result is not None, outcome.error
+                return outcome.result.request
+
+            write("before")
+            with patch.object(self.watcher, "_queue_limit", 1):
+                owner = _registration.ProjectRegistrations(self.watcher)
+                started = owner.start(project, "cold-loss", "g1")
+                commit(started.staging)
+                write("overflow")
+                for _ in range(3):
+                    hint()
+                (reconciled,) = owner.drain()
+                request = commit(reconciled.outcome)
+                assert (
+                    request.previous_generation == "g1" and request.reconcile
+                )
+                assert owner.drain() == ()
+                assert rows(
+                    "SELECT changed_generation FROM anechoic_loader.stg_watch_checkpoint WHERE path='.'"
+                ) == [[2]]
+
+                write("superseded")
+                hint()
+                read = file_adapter__shared.ReadContext.read
+
+                def invalidate(reader, path):
+                    data = read(reader, path)
+                    hint()
+                    hint()
+                    return data
+
+                with patch.object(
+                    file_adapter__shared.ReadContext, "read", invalidate
+                ):
+                    (refused,) = owner.drain()
+                assert isinstance(
+                    refused.outcome, _registration.PipelineReply
+                ), refused.outcome
+                assert (
+                    refused.outcome.error is not None
+                    and refused.outcome.error.code == "capture_superseded"
+                )
+                assert refused.outcome.confirmed_effects == ()
+                assert rows(
+                    "SELECT count(*) FROM anechoic_loader.stg_ops_load_attempts"
+                ) == [[2]]
+                (fresh,) = owner.drain()
+                assert (
+                    commit(fresh.outcome).previous_generation
+                    == request.generation
+                )
+                assert owner.drain() == ()
+
+                control.rename(root / "detached")
+                self.backend.deliver(
+                    root, False, DirDeletedEvent(str(control))
+                )
+                (lost,) = owner.drain()
+                commit(lost.outcome)
+                assert rows(
+                    "SELECT count(*) FROM anechoic_loader.stg_watch_checkpoint"
+                ) == [[0]]
+                assert rows(
+                    "SELECT count(*) FROM anechoic_loader.stg_atoms WHERE valid_until IS NULL"
+                ) == [[0]]
+
+                control.mkdir()
+                write("reappeared")
+                self.backend.deliver(
+                    root, False, DirCreatedEvent(str(control))
+                )
+                (restored,) = owner.drain()
+                assert commit(restored.outcome).reconcile
+                assert rows(
+                    "SELECT path,changed_generation FROM anechoic_loader.stg_watch_checkpoint ORDER BY path"
+                ) == [[".", 5], ["AN-S-2.md", 5]]
+                assert rows(
+                    "SELECT content FROM anechoic_loader.stg_atoms WHERE valid_until IS NULL"
+                ) == [["## Summary\nreappeared\n"]]
+                hint()
+                carrier.unlink()
+                (vanished,) = owner.drain()
+                commit(vanished.outcome)
+                assert rows(
+                    "SELECT code FROM anechoic_loader.stg_ops_ingestion_issues_atoms"
+                ) == [["CARRIER_VANISHED"]]
+                write("created again")
+                hint()
+                (again,) = owner.drain()
+                commit(again.outcome)
+                carrier.unlink()
+                self.backend.deliver(
+                    control, True, FileDeletedEvent(str(carrier))
+                )
+                (removed,) = owner.drain()
+                commit(removed.outcome)
+                assert rows(
+                    "SELECT code FROM anechoic_loader.stg_ops_ingestion_issues_atoms"
+                ) == [["CARRIER_VANISHED"]]
+                owner.remove(started.registration, "stop-loss")
+
+        check(
+            self.binary, registration_cases=case, raw=True, project="raw-loss"
         )
 
     def test_loader_socket_stages_and_removes_through_declared_calls(self):

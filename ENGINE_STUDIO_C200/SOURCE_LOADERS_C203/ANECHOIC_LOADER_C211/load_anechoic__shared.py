@@ -202,12 +202,14 @@ def _commit(transaction_id, operation):
 
 
 def _capture_exact(watcher, request, capture):
-    if capture is None:
-        from ._file_capture import FileCapture
+    from ._file_capture import CaptureSuperseded, FileCapture
 
+    if capture is None:
         capture = FileCapture(watcher)
     try:
         captured = capture(request)
+    except CaptureSuperseded as err:
+        raise LoadError("capture_superseded", cause=err) from err
     except OSError as err:
         raise LoadError("read_source", cause=err) from err
     if not _capture_matches(request, captured):
@@ -378,11 +380,20 @@ def _load_anechoic(
     if capture is None:
         capture = FileCapture(watcher)
 
+    initial = (
+        _capture_exact(watcher, request, capture) if checkpointed else None
+    )
     started = _attempt_write(
         adapter, writer, statement_grant, request, "start", START_ATTEMPT
     )
     try:
-        captured = _capture_exact(watcher, request, capture)
+        captured = (
+            initial
+            if initial is not None
+            else _capture_exact(watcher, request, capture)
+        )
+        if checkpointed and not capture.is_current():
+            raise LoadError("capture_superseded")
         transaction = f"{request.attempt_id}/stage"
         try:
             statements = stage_transaction(

@@ -329,11 +329,27 @@ class ProjectRegistrations:
             work = self._work[scope] = _Work(registration)
 
             try:
+                if reader is not None:
+                    emit(
+                        "watcher_registered",
+                        project=scope.project,
+                        registration=attempt_id,
+                        attempt=attempt_id,
+                        phase="foreground",
+                        path=project.folder,
+                    )
+                fence = (
+                    self._watcher.fence(watch) if reader is not None else None
+                )
                 previous, capture = (
                     (None, FileCapture(watch.admission))
                     if reader is None
                     else reader.read(project, attempt_id)
                 )
+                if fence is not None:
+                    capture.is_current = lambda: (
+                        self._watcher.fence(watch) == fence
+                    )
                 if pin_predecessor and previous != expected_previous:
                     work.settled = True
                     return ForegroundStart(
@@ -453,7 +469,12 @@ class ProjectRegistrations:
                 reconcile=request.reconcile,
             )
         elif reply.error is not None:
-            work.reconcile_pending = _recoverable_abort(reply, request)
+            work.reconcile_pending = _recoverable_abort(reply, request) or (
+                request.phase == "continuous"
+                and not request.reconcile
+                and not reply.is_unknown
+                and reply.error.code == "capture_superseded"
+            )
             batch_event(
                 request,
                 "batch_failed",
@@ -478,9 +499,11 @@ class ProjectRegistrations:
         """Process changes, then reconcile previously confirmed aborts once."""
         with self._serial_staging():
             outcomes: list[ContinuousStage] = []
-            pending = tuple(
-                work for work in self._work.values() if work.reconcile_pending
-            )
+            pending = {
+                work.registration.watch: work
+                for work in self._work.values()
+                if work.reconcile_pending
+            }
             for batch in self._watcher.drain():
                 if self._stopping():
                     break
@@ -488,23 +511,70 @@ class ProjectRegistrations:
                 if (
                     work is None
                     or batch.registration is not work.registration.watch
-                    or not self._can_stage(work)
                 ):
                     continue
-                outcome = self._continuous(work, batch.changes)
+                if batch.loss is not None and (
+                    self._can_stage(work) or batch.registration in pending
+                ):
+                    pending.pop(batch.registration, None)
+                    emit(
+                        "watcher_event_loss",
+                        error=True,
+                        project=batch.registration.admission.scope.project,
+                        registration=work.registration.attempt_id,
+                        attempt=work.registration.attempt_id,
+                        phase="continuous",
+                        path=work.registration.project.folder,
+                        reason=batch.loss,
+                    )
+                    outcome = self._reconcile(
+                        work, fence=batch.fence, rearm=True
+                    )
+                elif self._can_stage(work):
+                    outcome = self._continuous(
+                        work, batch.changes, fence=batch.fence
+                    )
+                else:
+                    continue
                 outcomes.append(ContinuousStage(work.registration, outcome))
-            for work in pending:
+            for work in pending.values():
                 if self._stopping():
                     break
                 outcome = self._reconcile(work)
                 outcomes.append(ContinuousStage(work.registration, outcome))
             return tuple(outcomes)
 
-    def _reconcile(self, work: _Work) -> PipelineReply | Exception:
+    def _reconcile(
+        self, work: _Work, *, fence=None, rearm=False
+    ) -> PipelineReply | Exception:
         work.reconcile_pending = False
         registration = work.registration
         if registration.project.checkpoint_reader is not None:
-            return self._continuous(work, (), reconcile=True)
+            scope = registration.project.admission.scope
+            emit(
+                "reconcile_started",
+                project=scope.project,
+                registration=registration.attempt_id,
+                phase="continuous",
+                path=registration.project.folder,
+            )
+            outcome = self._continuous(
+                work, (), reconcile=True, fence=fence, rearm=rearm
+            )
+            committed = (
+                isinstance(outcome, PipelineReply)
+                and outcome.result is not None
+            )
+            emit(
+                "reconcile_finished",
+                error=not committed,
+                project=scope.project,
+                registration=registration.attempt_id,
+                phase="continuous",
+                path=registration.project.folder,
+                disposition="draining" if committed else "paused",
+            )
+            return outcome
         try:
             paths = FileCapture(registration.watch.admission).initial_paths()
         except OSError as error:
@@ -529,6 +599,8 @@ class ProjectRegistrations:
         changes: tuple[Change, ...],
         *,
         reconcile: bool = False,
+        fence: int | None = None,
+        rearm: bool = False,
     ) -> PipelineReply | Exception:
         work.frozen = True
         work.settled = False
@@ -542,6 +614,10 @@ class ProjectRegistrations:
             project = work.registration.project
             capture = None
             if project.checkpoint_reader is not None:
+                watch = work.registration.watch
+                if rearm:
+                    self._watcher.rearm(watch)
+                epoch = self._watcher.fence(watch) if fence is None else fence
                 latest, capture = project.checkpoint_reader.read(
                     project, attempt
                 )
@@ -549,9 +625,10 @@ class ProjectRegistrations:
                     raise OSError(
                         "C211 staging predecessor differs from committed watcher state"
                     )
-                changes = tuple(
-                    Change("changed", path) for path in capture.initial_paths()
+                capture.is_current = lambda: (
+                    self._watcher.fence(watch) == epoch
                 )
+                changes = capture.propose(changes)
             request = LoadRequest(
                 attempt,
                 admission.scope,
