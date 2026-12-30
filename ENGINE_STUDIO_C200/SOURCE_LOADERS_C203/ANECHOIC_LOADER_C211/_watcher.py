@@ -68,7 +68,7 @@ class _Watch:
     directory: bytes
     exact: bytes | None = None
     root_guard: bool = False
-    recursive_token: object | None = field(default=None, repr=False)
+    token: object | None = field(default=None, repr=False)
 
     def covers(self, path: bytes) -> bool:
         return (
@@ -188,8 +188,8 @@ class ProjectWatcher:
         self._queued: dict[Registration, int] = {}
         self._losses: dict[Registration, str] = {}
         self._epoch: dict[Registration, int] = {}
-        self._recursive: dict[Registration, object] = {}
-        self._recursive_tokens: dict[Registration, object] = {}
+        self._native_handles: dict[tuple[Registration, bool], object] = {}
+        self._tokens: dict[tuple[Registration, bool], object] = {}
         self._closed = False
 
     def register(
@@ -211,17 +211,6 @@ class ProjectWatcher:
         handles: list[object] = []
         self._handles[admission.scope] = handles
         if checkpointed:
-            (root,) = roots
-            handles.append(
-                self._schedule(
-                    _Watch(
-                        registration,
-                        posixpath.dirname(root),
-                        root,
-                        root_guard=True,
-                    )
-                )
-            )
             self.rearm(registration)
         else:
             for root in dict.fromkeys(roots):
@@ -243,9 +232,9 @@ class ProjectWatcher:
             with self._intake:
                 active = self._active
                 if registration not in active or (
-                    watch.recursive_token is not None
-                    and self._recursive_tokens.get(registration)
-                    is not watch.recursive_token
+                    watch.token is not None
+                    and self._tokens.get((registration, watch.root_guard))
+                    is not watch.token
                 ):
                     return
                 if (
@@ -274,7 +263,10 @@ class ProjectWatcher:
                     self._invalidate_move_peer(registration, active, event)
 
         return self._observer.schedule(
-            watch.directory, enqueue, recursive=watch.exact is None
+            watch.directory,
+            enqueue,
+            recursive=watch.exact is None,
+            loss_aware=watch.registration.checkpointed,
         )
 
     def _invalidate(self, registration, reason):
@@ -297,26 +289,39 @@ class ProjectWatcher:
         with self._intake:
             return self._epoch[registration]
 
-    def rearm(self, registration: Registration) -> None:
-        """Replace the recursive handle while leaving the exact-root sentinel active."""
-        (root,) = registration.roots
+    def _replace_raw_watch(self, registration, root, *, parent):
+        key = registration, parent
         handles = self._handles[registration.admission.scope]
         token = object()
         with self._intake:
-            self._recursive_tokens[registration] = token
-        if (prior := self._recursive.pop(registration, None)) is not None:
+            self._tokens[key] = token
+        if (prior := self._native_handles.pop(key, None)) is not None:
             self._observer.unschedule(prior)
             handles.remove(prior)
-        try:
-            if not stat.S_ISDIR(os.lstat(root).st_mode):
+        if parent:
+            watch = _Watch(
+                registration,
+                posixpath.dirname(root),
+                root,
+                root_guard=True,
+                token=token,
+            )
+        else:
+            try:
+                if not stat.S_ISDIR(os.lstat(root).st_mode):
+                    return
+            except (FileNotFoundError, NotADirectoryError):
                 return
-        except (FileNotFoundError, NotADirectoryError):
-            return
-        handle = self._schedule(
-            _Watch(registration, root, recursive_token=token)
-        )
+            watch = _Watch(registration, root, token=token)
+        handle = self._schedule(watch)
         handles.append(handle)
-        self._recursive[registration] = handle
+        self._native_handles[key] = handle
+
+    def rearm(self, registration: Registration) -> None:
+        """Re-arm both sources after loss; inventory starts only after reattachment."""
+        (root,) = registration.roots
+        self._replace_raw_watch(registration, root, parent=True)
+        self._replace_raw_watch(registration, root, parent=False)
 
     def remove(self, registration: Registration) -> None:
         """Fence queued and racing callbacks before detaching any watch."""
@@ -329,8 +334,10 @@ class ProjectWatcher:
             )
             self._losses.pop(registration, None)
             self._epoch.pop(registration, None)
-            self._recursive_tokens.pop(registration, None)
-        self._recursive.pop(registration, None)
+            for parent in (False, True):
+                self._tokens.pop((registration, parent), None)
+        for parent in (False, True):
+            self._native_handles.pop((registration, parent), None)
         scope = registration.admission.scope
         handles = self._handles[scope]
         while handles:
@@ -441,8 +448,8 @@ class ProjectWatcher:
             self._observer.close()
             self._handles.clear()
             self._events.clear()
-            self._recursive.clear()
-            self._recursive_tokens.clear()
+            self._native_handles.clear()
+            self._tokens.clear()
             self._losses.clear()
             self._queued.clear()
             self._epoch.clear()

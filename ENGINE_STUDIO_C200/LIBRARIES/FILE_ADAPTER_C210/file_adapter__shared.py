@@ -4,6 +4,7 @@ import errno
 import hashlib
 import os
 import stat
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import field
@@ -34,6 +35,7 @@ from ._file_adapter_temporary_boundary import (
     TemporaryBoundaryError,
     validate_directory_components,
 )
+from ._linux_watch import LinuxWatch
 
 __all__ = [
     "CEILINGS",
@@ -106,6 +108,7 @@ class FileObserver:
         self._registrations: dict[
             object, tuple[ObservedWatch, _RawEventHandler]
         ] = {}
+        self._linux: dict[object, LinuxWatch] = {}
         self._closed = False
         try:
             self._observer.start()
@@ -121,6 +124,7 @@ class FileObserver:
         emit: Callable[[RawFileEvent], None],
         *,
         recursive: bool,
+        loss_aware: bool = False,
     ) -> object:
         """Watch a directory as supplied and return an opaque registration handle.
 
@@ -129,6 +133,16 @@ class FileObserver:
         """
         if self._closed:
             raise RuntimeError("File observer is closed")
+        if loss_aware and sys.platform == "linux":
+            registration = object()
+            self._linux[registration] = LinuxWatch(
+                os.fsencode(directory),
+                lambda kind, src, dst, is_dir: emit(
+                    RawFileEvent(kind, src, dst, is_dir, False)
+                ),
+                recursive=recursive,
+            )
+            return registration
         path = os.fsdecode(directory)
         handler = _RawEventHandler(emit)
         try:
@@ -149,6 +163,9 @@ class FileObserver:
 
         For equal watches, detach only this handler from the shared emitter.
         """
+        if (linux := self._linux.pop(registration, None)) is not None:
+            linux.close()
+            return
         watch, handler = self._registrations[registration]
         if any(
             other_watch == watch and other_handle is not registration
@@ -164,6 +181,9 @@ class FileObserver:
         if self._closed:
             return
         self._closed = True
+        for linux in self._linux.values():
+            linux.close()
+        self._linux.clear()
         self._registrations.clear()
         self._observer.stop()
         self._observer.join()
