@@ -10,7 +10,15 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from studio_atoms import STUDIO, atoms, frontmatter, revision, status
+from studio_atoms import (
+    ATOM_ID,
+    STUDIO,
+    atoms,
+    frontmatter,
+    ready_candidate,
+    revision,
+    status,
+)
 
 PINS = {
     "AN-S-5308@15": "0ee88229aa1c9df7ae61742745e245115cfb2c0cf9d9bd6068c894b78542c029",
@@ -26,6 +34,23 @@ PINS = {
     "AN-S-5936@1": "64b784a7991d67ea5effd5a1d9407f20111b97b7cef4c7a3f6b3ed12a6e6fbe8",
     "AN-S-5938@1": "99dd3868f7d0e45c29bda0688a1d829e47043f0489aacff409d6c87892bb0133",
 }
+# Exact current predecessors, or None for a first revision. This is a local
+# review roster, not a change to the shared delivery selector.
+PREDECESSORS = {
+    "AN-S-5308@15": "AN-S-5308@14",
+    "AN-S-5318@9": "AN-S-5318@8",
+    "AN-S-5324@7": "AN-S-5324@6",
+    "AN-S-5330@7": "AN-S-5330@6",
+    "AN-S-5352@7": "AN-S-5352@6",
+    "AN-S-5853@2": "AN-S-5853@1",
+    "AN-S-5865@2": "AN-S-5865@1",
+    "AN-S-5929@4": "AN-S-5929@3",
+    "AN-S-5931@2": "AN-S-5931@1",
+    "AN-S-5935@1": None,
+    "AN-S-5936@1": None,
+    "AN-S-5938@1": None,
+}
+_RENAMED = "AN-S-5931@2"
 LOCAL = {
     "C211RawCarrierContract": "036c3a252ee558b5874c9eeaae855d29c555696baa69c3a89dc3eedbe18802f3",
     "C211RawWatcherContract": "111f29f482c0fa83f44ca192d8a8715c6755b6b3d0dc5aea997ef2e15e930c21",
@@ -51,7 +76,40 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _check_predecessor(ref, ready, candidates):
+    expected = PREDECESSORS[ref]
+    claims = ready_candidate(ready)[3]
+    if expected is None:
+        if candidates or claims:
+            raise ValueError(
+                f"{ref}: first Ready revision must have no Active predecessor"
+            )
+        return
+    if len(candidates) != 1:
+        raise ValueError(f"{ref}: expected one Active predecessor {expected}")
+    (previous,) = candidates
+    if (
+        previous.is_symlink()
+        or status(previous) != "active"
+        or revision(previous, frontmatter(previous)) != expected
+        or claims.count(expected) != 1
+        or previous.parent.parent != ready.parent.parent
+        or (previous.name != ready.name and ref != _RENAMED)
+    ):
+        raise ValueError(
+            f"{ref}: no exact current Active predecessor {expected}"
+        )
+
+
 def selected(root=STUDIO):
+    if PINS.keys() != PREDECESSORS.keys():
+        raise ValueError(
+            "Watcher Ready byte pins and predecessor roster differ"
+        )
+    active = {}
+    for path in atoms(root):
+        if match := ATOM_ID.match(path.name):
+            active.setdefault(match[1], []).append(path)
     result = {}
     for ref, expected in PINS.items():
         atom_id = ref.split("@")[0]
@@ -68,6 +126,7 @@ def selected(root=STUDIO):
             raise ValueError(
                 f"{ref}: Ready carrier no longer matches the reviewed bytes"
             )
+        _check_predecessor(ref, path, active.get(atom_id, []))
         result[ref] = path
     return result
 
@@ -345,6 +404,8 @@ def main():
         runner._check_packaged(runner.lean)
         if args.diagnose_component_candidate:
             _diagnose_components(runner, paths)
+            if selected() != paths:
+                raise ValueError("Ready sources changed during qualification")
             return
         for name in LOCAL:
             runner.build(name)

@@ -48,12 +48,18 @@ From the isolated worktree, run:
 python3 -B _anechoic_anechoic/ENGINE_STUDIO_C200/_SPEC/FORMAL_LEAN/policy-library/watcher_ready_review.py VERIFIED_HOST_PACKAGE
 ```
 
-This focused test pins all 12 coordinated Ready carriers and the local
-checkpoint, handoff, and schema-admission modules. It elaborates the EP11,
+This focused test pins all 12 coordinated Ready carriers, their nine current
+Active predecessors (including the renamed C217 journal), and the local
+checkpoint, handoff, and schema-admission modules. It also checks that the
+three first revisions have no Active predecessor. It elaborates the EP11,
 EP23, and EP38 packages and checks their Access/Contract section shapes with
 `FormalSpec.check_section_definitions`. It also elaborates the four table
 identities and the two path-failure rules. Native C201/C211/C217 suites check
-the SQL and installed behavior separately.
+the SQL and installed behavior separately. To run the selection controls without Lean:
+
+```sh
+python3 -B -m unittest discover -s _anechoic_anechoic/ENGINE_STUDIO_C200/_SPEC/FORMAL_LEAN/policy-library -p test_watcher_ready_selection.py
+```
 
 Add `--diagnose-component-candidate` to try the three pinned Ready Component
 carriers against a temporary C200 registry. The proposal refreshes the stale
