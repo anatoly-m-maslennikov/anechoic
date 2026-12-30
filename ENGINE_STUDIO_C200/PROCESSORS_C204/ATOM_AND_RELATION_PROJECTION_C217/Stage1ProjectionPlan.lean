@@ -1,6 +1,7 @@
 import Stage1PublicationSql
 import ProjectionStage1Sql
 import ProjectionMaintenanceSql
+import ProjectionBodySql
 
 namespace Anechoic.C217.Stage1ProjectionPlan
 open Lean Anechoic.Model Anechoic.AtomPublication Anechoic.LocalDatabase
@@ -35,9 +36,10 @@ private def resultSlot (basis : Basis) : SqlStatement :=
     "AND (SELECT count(*) FROM temp.main.c211_attempt_generation)=1",
     [basis.generation,basis.model,basis.artifact,basis.attempt]⟩
 
-private def ticketOutcomes (carriers : SqlStatement) : SqlStatement :=
+private def ticketOutcomes (carriers : SqlStatement) (rawMarkdown : Bool := false) : SqlStatement :=
   ⟨"SELECT path,filename,NULL::VARCHAR AS id,NULL::UBIGINT AS version,NULL::VARCHAR AS status,family,NULL::VARCHAR AS role, " ++
-    "NULL::VARCHAR AS owner_id,NULL::VARCHAR AS template_id,header,content, " ++
+    "NULL::VARCHAR AS owner_id,NULL::VARCHAR AS template_id,header," ++
+    (if rawMarkdown then "NULL::JSON AS content, " else "content, ") ++
     "CASE WHEN family='TKT' THEN 'Atom family: Ticket is outside this Project projection' " ++
     "WHEN family IS NULL THEN 'atom_family: Missing current Atom family' ELSE error('Unsupported staged Atom family') END AS message " ++
     "FROM (SELECT *,json_extract_string(header,'$.atom_family') AS family FROM (" ++ carriers.sql ++ ") captured) tagged " ++
@@ -49,11 +51,26 @@ def refreshRoster (retained : SqlStatement) (projectPath : Json) : SqlStatement 
 
 /-- Shared validation lowering. For startup refresh `carriers` is the full live
     snapshot, not the ordinary transaction's affected paths. -/
-def refreshVerdicts (carriers roster : SqlStatement) (additions : List AtomTemplate) : SqlStatement :=
+def refreshVerdicts (carriers roster : SqlStatement) (additions : List AtomTemplate)
+    (rawMarkdown : Bool := false) : SqlStatement :=
   let selected : SqlStatement := ⟨"SELECT * FROM (" ++ carriers.sql ++ ") s WHERE json_extract_string(header,'$.atom_family') IN ('SPEC','PROJECT_CONFIG')", carriers.parameters⟩
-  let admitted := stagedVerdicts selected roster additions
-  let other := ticketOutcomes carriers
+  let admitted := stagedVerdicts selected roster additions rawMarkdown
+  let other := ticketOutcomes carriers rawMarkdown
   ⟨"SELECT * FROM (" ++ admitted.sql ++ ") s UNION ALL SELECT * FROM (" ++ other.sql ++ ") o", admitted.parameters ++ other.parameters⟩
+
+/-- The raw layout does not require a staged Project Declaration. The caller
+    binds one validated roster row from C201's independently admitted basis. -/
+def refreshRawRoster (retained admittedRoot : SqlStatement) : SqlStatement :=
+  let candidates := "SELECT path,header,content FROM (" ++ retained.sql ++ ") staged " ++
+    "WHERE json_extract_string(header,'$.context.template')='component_declaration' AND json_extract_string(header,'$.state.status')='active'"
+  let mapped := Anechoic.Model.ProjectionBodySql.mapRawSections
+    ⟨"SELECT path,content AS body FROM raw_component_candidates", []⟩
+  let components := componentRosterRows ⟨"SELECT c.path,c.header,CASE WHEN m.repeated OR m.unterminated " ++
+    "THEN error('Ambiguous retained Component sections') ELSE m.content END AS content FROM raw_component_candidates c " ++
+    "JOIN mapped_component_sections m USING(path)", []⟩
+  ⟨"WITH raw_component_candidates AS MATERIALIZED (" ++ candidates ++ "), mapped_component_sections AS MATERIALIZED (" ++
+    mapped.sql ++ ") SELECT * FROM (" ++ admittedRoot.sql ++ ") root UNION ALL SELECT * FROM (" ++ components.sql ++ ") c",
+    retained.parameters ++ admittedRoot.parameters⟩
 
 /-- Compose the Stage 1 program against the C211 transaction-local generation.
     C217 checks/install its layout before this program is admitted. Every

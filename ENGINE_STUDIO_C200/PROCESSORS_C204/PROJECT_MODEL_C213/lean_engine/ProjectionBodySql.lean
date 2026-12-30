@@ -22,7 +22,7 @@ def reconstructBody (selected : SqlStatement) : SqlStatement :=
     "SELECT path,CASE WHEN reconstruction_issue IS NULL THEN coalesce(body,'') END AS body,reconstruction_issue FROM checked",
     selected.parameters⟩
 
-/-- Scan the reconstructed carrier body, keyed by unique path. H2 headings
+/-- Scan a Markdown body, keyed by unique path. H2 headings
     inside a fence are code. A fence closes only on the same marker, at least
     the opening width, with empty info. Keep line positions so later section
     checks can count occurrences and inspect prose or exact fenced payload. -/
@@ -95,12 +95,42 @@ def firstContentIssue (selected : SqlStatement) : SqlStatement :=
     "SELECT s.path,i.issue FROM selected s LEFT JOIN LATERAL (SELECT issue FROM issues i WHERE i.path=s.path ORDER BY phase,ord LIMIT 1) i ON true",
     selected.parameters⟩
 
-/-- Run Template and content issue routing over the staged section map.
+/-- Build the derived projection section map, not the retained body. Pick the
+    earliest value for each name so duplicate keys cannot break SQL. Validate
+    the untouched Markdown independently before this map can publish. -/
+def mapRawSections (bodies : SqlStatement) : SqlStatement :=
+  let scanned := scanBody ⟨"SELECT path,body FROM raw_bodies", []⟩
+  ⟨"WITH raw_bodies AS MATERIALIZED (" ++ bodies.sql ++ "), scanned AS MATERIALIZED (" ++ scanned.sql ++
+    "), occurrences AS (SELECT path,section_heading,section_line, " ++
+    trimAscii "coalesce(string_agg(line_text,chr(10) ORDER BY line_no) FILTER (WHERE kind<>'heading'),'')" ++
+    " AS text FROM scanned WHERE section_line<>0 GROUP BY path,section_heading,section_line), " ++
+    "preferred AS (SELECT path,section_heading,first(text ORDER BY section_line) AS text,count(*)>1 AS repeated FROM occurrences " ++
+    "GROUP BY path,section_heading), grouped AS (SELECT path,json_group_object(section_heading,text) AS content, " ++
+    "bool_or(repeated) AS repeated FROM preferred GROUP BY path), " ++
+    "ending AS (SELECT path,arg_max(fence_open,line_no) AS unterminated FROM scanned GROUP BY path) " ++
+    "SELECT b.path,coalesce(g.content,'{}'::JSON) AS content,coalesce(g.repeated,false) AS repeated, " ++
+    "coalesce(e.unterminated,false) AS unterminated FROM raw_bodies b LEFT JOIN grouped g USING(path) LEFT JOIN ending e USING(path)",
+    bodies.parameters⟩
+
+private def draftAndLayout : String :=
+  "(json_extract_string(s.header,'$.state.status') IS NOT DISTINCT FROM 'draft') AS is_draft, " ++
+  "s.sections,s.section_alternatives,s.formal,s.endpoint,s.fence_tag,s.fence_name"
+
+/-- Validate the exact staged Markdown directly. The model, not C211 or the
+    derived section map, determines heading and fence violations. -/
+def firstRawStagedContentIssue (selection : SqlStatement) : SqlStatement :=
+  let content := firstContentIssue ⟨"SELECT s.path,s.content AS body," ++ draftAndLayout ++
+    " FROM staged_selection s WHERE s.template_issue IS NULL", []⟩
+  ⟨"WITH staged_selection AS MATERIALIZED (" ++ selection.sql ++ "), evaluated AS MATERIALIZED (" ++
+    content.sql ++ ") SELECT s.path,coalesce(s.template_issue,e.issue) AS issue " ++
+    "FROM staged_selection s LEFT JOIN evaluated e USING(path)", selection.parameters⟩
+
+/-- Run Template and content issue routing over the legacy staged section map.
     Full Header/instance checks precede this phase for admitted carriers. -/
 def firstStagedContentIssue (selection : SqlStatement) : SqlStatement :=
   let reconstructed := reconstructBody ⟨"SELECT path,content,sections FROM staged_selection WHERE template_issue IS NULL", []⟩
-  let content := firstContentIssue ⟨"SELECT r.path,r.body,(json_extract_string(s.header,'$.state.status') IS NOT DISTINCT FROM 'draft') AS is_draft, " ++
-    "s.sections,s.section_alternatives,s.formal,s.endpoint,s.fence_tag,s.fence_name FROM reconstructed r JOIN staged_selection s USING(path) " ++
+  let content := firstContentIssue ⟨"SELECT r.path,r.body," ++ draftAndLayout ++
+    " FROM reconstructed r JOIN staged_selection s USING(path) " ++
     "WHERE r.reconstruction_issue IS NULL", []⟩
   ⟨"WITH staged_selection AS MATERIALIZED (" ++ selection.sql ++ "), reconstructed AS MATERIALIZED (" ++ reconstructed.sql ++
     "), evaluated AS MATERIALIZED (" ++ content.sql ++ ") SELECT s.path,coalesce(s.template_issue,r.reconstruction_issue,e.issue) AS issue " ++
