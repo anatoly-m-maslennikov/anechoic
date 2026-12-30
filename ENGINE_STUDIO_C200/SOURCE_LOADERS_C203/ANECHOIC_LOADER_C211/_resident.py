@@ -1,6 +1,5 @@
 """Owner-side Stage 1 process lifecycle, behind the private C201 launch handoff."""
 
-import logging
 import os
 from collections.abc import Callable, Mapping
 from functools import partial
@@ -11,10 +10,7 @@ from ._loader_endpoints import LoaderEndpoints
 from ._loader_socket import LoaderSocketServer
 from ._loader_wire import dispatch
 from ._registration import AdmittedProject, ProjectRegistrations
-from ._types import PipelineReply
 from ._watcher import ProjectWatcher, _absolute, _watch_paths
-
-_LOG = logging.getLogger(__name__)
 
 
 class ResidentLoader:
@@ -80,15 +76,7 @@ class ResidentLoader:
                 while not self._shutdown.is_set():
                     server.handle_request()
                     if not self._shutdown.is_set():
-                        for stage in registrations.drain():
-                            outcome = stage.outcome
-                            if (
-                                not isinstance(outcome, PipelineReply)
-                                or outcome.error is not None
-                            ):
-                                _LOG.warning(
-                                    "C211 continuous staging did not confirm a commit"
-                                )
+                        registrations.drain()
         finally:
             watcher.close()
 

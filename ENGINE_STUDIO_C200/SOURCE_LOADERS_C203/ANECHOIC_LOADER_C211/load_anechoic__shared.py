@@ -15,6 +15,7 @@ from ._atomic_receipt import (
     issue_atomic_load,
     require_projection_basis,
 )
+from ._diagnostics import batch_event, issue_code
 from ._staging import (
     FAIL_ATTEMPT,
     START_ATTEMPT,
@@ -191,6 +192,16 @@ def _capture_exact(watcher, request, capture):
         raise LoadError("read_source", cause=err) from err
     if not _capture_matches(request, captured):
         raise LoadError("invalid_capture")
+    for change in captured.changes:
+        if isinstance(carrier := change.carrier, IngestionIssue):
+            batch_event(
+                request,
+                "path_issue",
+                error=True,
+                path=carrier.filepath,
+                code=issue_code(carrier.code),
+                disposition="observed",
+            )
     return captured
 
 

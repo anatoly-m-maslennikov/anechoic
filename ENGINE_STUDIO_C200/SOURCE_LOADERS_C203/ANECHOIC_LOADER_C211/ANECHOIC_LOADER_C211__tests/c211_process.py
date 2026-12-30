@@ -210,7 +210,7 @@ def check(
     binary, *, model_cases=None, registration_cases=None, project="c211-test"
 ):
     with tempfile.TemporaryDirectory(
-        prefix="c211-process-", dir="/tmp"
+        prefix="c211-", dir=os.environ.get("C211_TEST_ROOT")
     ) as directory:
         root = Path(directory).resolve()
         sock, database, grants_file = (
@@ -420,8 +420,7 @@ def _check_history(scope, rows, request, load):
         "ORDER BY filepath"
     ) == [["/sources/a.md"], ["/sources/b.md"]]
     stored_header = rows(
-        "SELECT header FROM anechoic_loader.stg_atoms "
-        "WHERE filepath = '/sources/a.md'"
+        "SELECT header FROM anechoic_loader.stg_atoms WHERE filepath = '/sources/a.md'"
     )[0][0]
     assert json.loads(stored_header)["optional"] is None
 

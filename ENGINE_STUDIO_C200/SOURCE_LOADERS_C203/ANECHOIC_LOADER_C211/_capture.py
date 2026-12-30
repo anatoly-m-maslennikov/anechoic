@@ -25,6 +25,30 @@ def _parse(raw, path):
     return StagedAtom(filename, path, header, content)
 
 
+def _capture_path(request, read_file, path):
+    try:
+        raw = read_file(path)
+    except (FileNotFoundError, NotADirectoryError):
+        if request.phase != "continuous":
+            raise
+        return IngestionIssue(
+            path.rsplit("/", 1)[-1],
+            path,
+            "CARRIER_VANISHED",
+            "Observed file vanished before capture",
+        )
+    except (PermissionError, IsADirectoryError):
+        if request.phase != "continuous":
+            raise
+        return IngestionIssue(
+            path.rsplit("/", 1)[-1],
+            path,
+            "CARRIER_READ_FAILED",
+            "Observed file could not be read",
+        )
+    return _parse(raw, path)
+
+
 def capture_carriers(request, read_file, *, enumerated_roots=None):
     """Read only admitted event paths; do not infer full enumeration from the request."""
     changes = []
@@ -33,6 +57,6 @@ def capture_carriers(request, read_file, *, enumerated_roots=None):
             carrier = Removed(change.path)
         else:
             path = change.to_path if change.kind == "renamed" else change.path
-            carrier = _parse(read_file(path), path)
+            carrier = _capture_path(request, read_file, path)
         changes.append(CapturedChange(change, carrier))
     return Capture(tuple(changes), enumerated_roots)

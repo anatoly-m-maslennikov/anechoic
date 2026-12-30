@@ -73,7 +73,7 @@ class RegistrationTests(unittest.TestCase):
         )
         self.watcher = ProjectWatcher("shared-watcher")
         self.addCleanup(self.watcher.close)
-        ids = iter(("one", "two", "three", "four"))
+        ids = iter(("one", "two", "three", "four", "five"))
         self.owner = _registration.ProjectRegistrations(
             self.watcher, _new_id=ids.__next__
         )
@@ -438,7 +438,7 @@ class RegistrationTests(unittest.TestCase):
         self.backend.deliver(path.parent, True, FileModifiedEvent(str(path)))
 
     def test_continuous_commits_follow_each_projects_cursor(self):
-        """A stale change settles as a capture failure without undoing prior edits."""
+        """A vanished event retires that carrier without freezing either project."""
 
         def first(
             root,
@@ -554,21 +554,32 @@ class RegistrationTests(unittest.TestCase):
                 )
                 edited_b.unlink()
                 self.edit(edited_a, "A second edit")
-                stopped_b, second_a = self.owner.drain()
-                self.assertIs(stopped_b.registration, first_b.registration)
+                vanished_b, second_a = self.owner.drain()
+                self.assertIs(vanished_b.registration, first_b.registration)
                 self.assertIs(second_a.registration, first_a.registration)
                 assert isinstance(
-                    stopped_b.outcome, _registration.PipelineReply
+                    vanished_b.outcome, _registration.PipelineReply
                 )
-                assert stopped_b.outcome.error is not None
-                self.assertEqual(stopped_b.outcome.error.code, "read_source")
-                self.assertFalse(stopped_b.outcome.is_unknown)
+                vanished = vanished_b.outcome.result
+                assert vanished is not None
+                self.assertEqual(vanished.format_issues, (str(edited_b),))
                 self.assertEqual(
-                    [
-                        e.transaction_id
-                        for e in stopped_b.outcome.confirmed_effects
-                    ],
-                    ["c211-attempt-three/start", "c211-attempt-three/failed"],
+                    vanished.database_commit.transaction_id,
+                    "c211-attempt-three/stage",
+                )
+                self.assertEqual(
+                    rows_b(
+                        "SELECT code FROM anechoic_loader.stg_ops_ingestion_issues_atoms "
+                        "WHERE attempt_id='c211-attempt-three'"
+                    ),
+                    [["CARRIER_VANISHED"]],
+                )
+                self.assertEqual(
+                    rows_b(
+                        "SELECT count(*) FROM anechoic_loader.stg_atoms "
+                        "WHERE filepath LIKE '%/extra/b.md' AND valid_until IS NULL"
+                    ),
+                    [[0]],
                 )
                 assert isinstance(
                     second_a.outcome, _registration.PipelineReply
@@ -578,8 +589,14 @@ class RegistrationTests(unittest.TestCase):
                     second_a.outcome.result.request.previous_generation,
                     "c211-generation-one",
                 )
-                self.edit(edited_b, "must not replay")
-                self.assertEqual(self.owner.drain(), ())
+                self.edit(edited_b, "fresh observation")
+                (resumed,) = self.owner.drain()
+                assert isinstance(resumed.outcome, _registration.PipelineReply)
+                assert resumed.outcome.result is not None
+                self.assertEqual(
+                    resumed.outcome.result.request.previous_generation,
+                    "c211-generation-three",
+                )
                 self.assertEqual(
                     rows_b(
                         "SELECT attempt_id, status, generation FROM anechoic_loader.stg_ops_load_attempts "
@@ -588,7 +605,12 @@ class RegistrationTests(unittest.TestCase):
                     [
                         ["b1", "done", "gb"],
                         ["c211-attempt-two", "done", "c211-generation-two"],
-                        ["c211-attempt-three", "failed", None],
+                        [
+                            "c211-attempt-three",
+                            "done",
+                            "c211-generation-three",
+                        ],
+                        ["c211-attempt-five", "done", "c211-generation-five"],
                     ],
                 )
                 self.owner.remove(first_b.registration, "stop-b")
@@ -748,8 +770,12 @@ class RegistrationTests(unittest.TestCase):
                     self.backend.deliver(
                         path.parent, True, FileModifiedEvent(str(path))
                     )
-                    path.unlink()
-                    (failed,) = self.owner.drain()
+                    with patch.object(
+                        file_adapter__shared.ReadContext,
+                        "read",
+                        side_effect=OSError("batch capture failed"),
+                    ):
+                        (failed,) = self.owner.drain()
                     self.assertIs(
                         self.owner.registered(scope), failed.registration
                     )

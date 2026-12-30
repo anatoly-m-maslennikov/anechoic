@@ -18,6 +18,7 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
 )
 
 from ._atomic_launch import AtomicProjectionGrant
+from ._diagnostics import batch_event, emit, issue_code
 from ._file_capture import FileCapture
 from ._types import (
     AtomicLoadReceipt,
@@ -319,6 +320,12 @@ class ProjectRegistrations:
         project = registration.project
         work.settled = False
         work.frozen = True
+        batch_event(
+            request,
+            "batch_begin",
+            registration=registration.attempt_id,
+            change_count=len(request.changes),
+        )
         basis = None
         program = project.projection
         if program is None:
@@ -360,6 +367,14 @@ class ProjectRegistrations:
         if not isinstance(reply, PipelineReply) or not _correlates(
             reply, request, project.writer, basis
         ):
+            batch_event(
+                request,
+                "batch_failed",
+                error=True,
+                registration=registration.attempt_id,
+                code="uncorrelated_reply",
+                disposition="unknown",
+            )
             raise StagingUncertain(
                 "Uncorrelated staging reply",
                 reply if isinstance(reply, PipelineReply) else None,
@@ -368,6 +383,23 @@ class ProjectRegistrations:
         if reply.result is not None:
             work.generation = request.generation
             work.frozen = False
+            batch_event(
+                request,
+                "batch_committed",
+                registration=registration.attempt_id,
+                generation=request.generation,
+                commit=reply.result.database_commit.commit_id,
+                issue_count=len(reply.result.format_issues),
+            )
+        elif reply.error is not None:
+            batch_event(
+                request,
+                "batch_failed",
+                error=True,
+                registration=registration.attempt_id,
+                code=issue_code(reply.error.code),
+                disposition="unknown" if reply.is_unknown else "refused",
+            )
         return reply
 
     @staticmethod
@@ -430,6 +462,16 @@ class ProjectRegistrations:
         except Exception as error:  # noqa: BLE001 - expose faults without dropping peers
             if not dispatching:
                 work.settled = True
+            if not isinstance(error, StagingUncertain):
+                emit(
+                    "watcher_paused",
+                    error=True,
+                    project=work.registration.project.admission.scope.project,
+                    registration=work.registration.attempt_id,
+                    phase="continuous",
+                    disposition="unknown" if dispatching else "not_dispatched",
+                    code="batch_dispatch_failed",
+                )
             return error
 
     def remove(
