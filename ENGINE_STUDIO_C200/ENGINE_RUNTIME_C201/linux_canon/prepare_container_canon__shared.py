@@ -333,7 +333,9 @@ def verify_staged_projection_artifacts(context, reported):
         RECEIPT,
     )
     from ENGINE_STUDIO_C200.PROCESSORS_C204.PROJECT_MODEL_C213.projection_artifacts.projection_layout__shared import (
+        RAW_PROGRAM_FILENAME,
         require_projection_program,
+        require_raw_publication_program,
     )
 
     package = context / "model-package"
@@ -358,6 +360,17 @@ def verify_staged_projection_artifacts(context, reported):
     require_projection_program(
         program.read_bytes(),
         program_digest,
+        layout_raw,
+        digest,
+        context / "model.json",
+        package,
+        lean_version,
+    )
+    raw_program = context / RAW_PROGRAM_FILENAME
+    raw_digest = require_inventory_entry(reported, context, raw_program)
+    require_raw_publication_program(
+        raw_program.read_bytes(),
+        raw_digest,
         layout_raw,
         digest,
         context / "model.json",

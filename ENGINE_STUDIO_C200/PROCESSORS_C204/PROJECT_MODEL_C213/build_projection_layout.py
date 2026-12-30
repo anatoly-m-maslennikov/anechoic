@@ -10,8 +10,10 @@ from tempfile import TemporaryDirectory
 from .lean_engine.model_build_receipt__shared import require_model_build
 from .lean_engine.project_model_package import ENTRY
 from .projection_artifacts.projection_layout__shared import (
+    RAW_PROGRAM_FILENAME,
     record_projection_layout,
     record_projection_program,
+    record_raw_publication_program,
 )
 
 C217 = Path(
@@ -39,6 +41,7 @@ _MODULES = (
             "NativePublicationRows",
             "Stage1PublicationSql",
             "Stage1ProjectionPlan",
+            "Stage1RawPublicationPlan",
         ),
     ),
 )
@@ -86,7 +89,7 @@ def build_projection_artifacts(
         launcher = work / "RunNativeProjection.lean"
         launcher.write_text(
             imports
-            + "import Stage1ProjectionPlan\n"
+            + "import Stage1ProjectionPlan\nimport Stage1RawPublicationPlan\n"
             + (source / "BuildNativeProjection.lean").read_text(
                 encoding="utf-8"
             )
@@ -95,7 +98,9 @@ def build_projection_artifacts(
   let (columns, _, templates) ← IO.ofExcept (projectionShape true {additions})
   let artifact ← IO.ofExcept (Anechoic.C217.Stage1ProjectionPlan.artifactPayload
     columns templates {additions} current_formal_hash_view)
-  IO.FS.writeFile output artifact.compress
+  let raw ← IO.ofExcept (Anechoic.C217.Stage1RawPublicationPlan.artifactPayload
+    columns (templates.flatMap (·.column_headings) |>.eraseDups) {additions})
+  IO.FS.writeFile output (Lean.Json.mkObj [("legacy", artifact), ("raw", raw)]).compress
 """,
             encoding="utf-8",
         )
@@ -107,7 +112,9 @@ def build_projection_artifacts(
         )
         try:
             emitted = json.loads(result.read_bytes())
-            layout, statements = emitted["layout"], emitted["statements"]
+            layout = emitted["legacy"]["layout"]
+            statements = emitted["legacy"]["statements"]
+            raw = emitted["raw"]
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise ValueError(
                 "Missing or invalid checked projection artifacts"
@@ -133,15 +140,22 @@ def build_projection_artifacts(
         raise ValueError(
             "Checked C213 Model build changed during projection layout generation"
         )
-    return artifact, record_projection_program(
-        artifact, model, package, version, statements=statements
+    return (
+        artifact,
+        record_projection_program(
+            artifact, model, package, version, statements=statements
+        ),
+        record_raw_publication_program(
+            artifact, model, package, version, payload=raw
+        ),
     )
 
 
-def write_projection_artifacts(root, layout, program):
+def write_projection_artifacts(root, layout, program, raw_program):
     for name, raw in (
         ("projection-layout.json", layout),
         ("projection-program.json", program),
+        (RAW_PROGRAM_FILENAME, raw_program),
     ):
         with (root / name).open("xb") as output:
             output.write(raw)

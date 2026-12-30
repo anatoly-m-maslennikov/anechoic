@@ -309,7 +309,7 @@ def _compile_candidate(
                 None,
                 [],
             )
-        layout, program = build_projection_artifacts(
+        layout, program, raw_program = build_projection_artifacts(
             _ROOT,
             prepared.lean,
             candidate.model,
@@ -340,7 +340,9 @@ def _compile_candidate(
                 "C213 replacement artifact does not match the checked Model"
             )
         writes = _replacement_writes(candidate.basis, raw)
-        write_projection_artifacts(candidate.model.parent, layout, program)
+        write_projection_artifacts(
+            candidate.model.parent, layout, program, raw_program
+        )
         if destination.exists() or destination.is_symlink():
             raise FileExistsError(destination)
         candidate.model.parent.rename(destination)

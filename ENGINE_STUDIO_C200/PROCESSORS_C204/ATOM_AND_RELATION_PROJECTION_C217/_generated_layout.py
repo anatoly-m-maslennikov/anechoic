@@ -15,9 +15,11 @@ from ..PROJECT_MODEL_C213.lean_engine.model_build_receipt__shared import (
     RECEIPT,
 )
 from ..PROJECT_MODEL_C213.projection_artifacts.projection_layout__shared import (
+    RAW_PROGRAM_FILENAME,
     CheckedProjectionProgram,
     require_projection_layout,
     require_projection_program,
+    require_raw_publication_program,
 )
 from ._catalog import layout_guard, reflect_layout, verify_layout
 
@@ -300,6 +302,29 @@ def _confirm_layout_write(
         raise DatabaseOutcomeUnknown(
             "C217 layout installation outcome not confirmed"
         )
+
+
+def admit_packaged_raw_publication(image):
+    """Read the independent C217 artifact without falling back to combined SQL."""
+    root = image.model.parent
+    inventory = (root / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    try:
+        version = json.loads((image.package / RECEIPT).read_bytes())[
+            "lean_version"
+        ]
+    except (ValueError, TypeError, KeyError) as error:
+        raise ValueError("Invalid packaged Model build receipt") from error
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("Missing packaged Lean version")
+    return require_raw_publication_program(
+        (root / RAW_PROGRAM_FILENAME).read_bytes(),
+        _inventory_digest(inventory, RAW_PROGRAM_FILENAME),
+        (root / "projection-layout.json").read_bytes(),
+        _inventory_digest(inventory, "projection-layout.json"),
+        image.model,
+        image.package,
+        version,
+    )
 
 
 def prepare_packaged_atomic_projection(

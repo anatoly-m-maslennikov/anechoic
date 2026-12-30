@@ -11,6 +11,8 @@ from ..lean_engine.model_build_receipt__shared import require_model_build
 
 SCHEMA = "c213-projection-layout/v1"
 PROGRAM_SCHEMA = "c213-stage1-projection-program/v1"
+RAW_PROGRAM_SCHEMA = "c217-raw-publication-program/v1"
+RAW_PROGRAM_FILENAME = "raw-publication-program.json"
 
 
 class _Slot(Enum):
@@ -262,4 +264,84 @@ def require_projection_program(
         basis["model_sha256"],
         expected_digest,
         _program(document["statements"]),
+    )
+
+
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra="forbid"))
+class CheckedRawPublicationProgram:
+    model_digest: str
+    artifact_digest: str
+    payload: bytes
+    payload_digest: str
+
+
+def _raw_envelope(layout_raw, layout_digest, model, package, lean_version):
+    require_projection_layout(
+        layout_raw,
+        layout_digest,
+        model,
+        package,
+        lean_version,
+        project_config=True,
+    )
+    return {
+        "schema": RAW_PROGRAM_SCHEMA,
+        "basis": _object(layout_raw, "C217 layout")["basis"],
+        "layout_sha256": layout_digest,
+    }
+
+
+def _raw_payload(payload):
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"version", "statements"}
+        or type(payload["version"]) is not int
+        or payload["version"] != 1
+        or not isinstance(payload["statements"], list)
+        or not payload["statements"]
+    ):
+        raise ValueError("Invalid checked C217 raw publication payload")
+    return _encode(payload)
+
+
+def record_raw_publication_program(
+    layout_raw, model, package, lean_version, *, payload
+):
+    envelope = _raw_envelope(
+        layout_raw, _digest(layout_raw), model, package, lean_version
+    )
+    _raw_payload(payload)
+    return _encode({**envelope, "payload": payload})
+
+
+def require_raw_publication_program(
+    raw,
+    expected_digest,
+    layout_raw,
+    layout_digest,
+    model,
+    package,
+    lean_version,
+):
+    """Admit raw SQL separately, with the same layout and Model as the package."""
+    if _digest(raw) != expected_digest:
+        raise ValueError(
+            "C217 raw program does not match its admitted artifact digest"
+        )
+    document = _object(raw, "C217 raw publication program")
+    envelope = _raw_envelope(
+        layout_raw, layout_digest, model, package, lean_version
+    )
+    if set(document) != {*envelope, "payload"} or any(
+        document[key] != value for key, value in envelope.items()
+    ):
+        raise ValueError(
+            "C217 raw program basis does not match the admitted layout and Model"
+        )
+    payload = _raw_payload(document["payload"])
+    return CheckedRawPublicationProgram(
+        envelope["basis"]["model_sha256"],
+        expected_digest,
+        payload,
+        _digest(payload),
     )
