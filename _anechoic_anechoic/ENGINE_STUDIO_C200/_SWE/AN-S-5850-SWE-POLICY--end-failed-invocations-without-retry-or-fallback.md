@@ -1,16 +1,15 @@
 ---
-Atom Family: SPEC
-Atom ID: AN-S-5850
-Context:
-  Template: policy
-  Specification:
-    Tier: 2
-    Viewpoint: SWE
-Relations:
-  IS_CONTAINED_BY: C200
-State:
-  Status: active
-  Version: 1
+atom_family: SPEC
+atom_id: AN-S-5850
+container:
+  component: C200
+tier: 2
+context:
+  template: policy
+  viewpoint: SWE
+state:
+  status: active
+  version: 1
 ---
 
 ## Summary

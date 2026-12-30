@@ -1,18 +1,18 @@
 ---
-Atom Family: SPEC
-Atom ID: AN-S-5927
-Context:
-  Template: policy
-  Specification:
-    Tier: 2
-    Viewpoint: SWE
-Relations:
-  IS_CONTAINED_BY: C200
+atom_family: SPEC
+atom_id: AN-S-5927
+container:
+  component: C200
+tier: 2
+context:
+  template: policy
+  viewpoint: SWE
+relations:
   IS_REPLACEMENT_FOR:
   - AN-S-5927@1
-State:
-  Status: active
-  Version: 2
+state:
+  status: active
+  version: 2
 ---
 
 ## Summary
