@@ -355,3 +355,199 @@ def test_native_raw_publication_uses_durable_cursor_across_owners(image):
         )
         with pytest.raises(DatabaseOutcomeUnknown, match="Unresolved C217"):
             later.advance()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("C211_TEST_C202"), reason="requires native C202"
+)
+def test_packaged_raw_project_cold_then_retained_start(image):
+    from dataclasses import replace
+    from tempfile import TemporaryDirectory
+    from time import monotonic, sleep
+    from uuid import uuid4
+
+    from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._atomic_resident import (
+        RawResidentProject,
+        atomic_resident_projects,
+    )
+    from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.packaged_admission import (
+        InstalledStartup,
+        PackagedProject,
+        _ResidentRetainedProject,
+    )
+    from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201.project_discovery import (
+        ProjectSelection,
+    )
+    from ENGINE_STUDIO_C200.LIBRARIES.schema_setup.declarations import (
+        owner_catalog,
+        raw_publication_catalog,
+    )
+    from ENGINE_STUDIO_C200.PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217._compiler import (
+        ImageBasis,
+    )
+
+    specs = (
+        Path(__file__).resolve().parents[4]
+        / "_anechoic_anechoic/ENGINE_STUDIO_C200"
+    )
+    host = Path(os.environ["C217_TEST_IMAGE"])
+    startup = InstalledStartup(
+        Path(os.environ["C211_TEST_C202"]),
+        ImageBasis(
+            image.model,
+            image.package,
+            host / "lean/bin/lean",
+            host / "formal-package",
+            host / "rule-package",
+        ),
+        raw_publication_catalog(specs, "C211", ready=True),
+        raw_publication_catalog(specs, "C217", ready=True),
+        owner_catalog(specs, "C213"),
+    )
+    with TemporaryDirectory(prefix="raw-project-", dir="/tmp") as scratch:
+        root = Path(scratch).resolve()
+        project = root / "project"
+        control = project / "_anechoic"
+        control.mkdir(parents=True)
+        declaration = (
+            project / "AN-S-1-SWE-PROJECT_DECLARATION--declare-fixture.md"
+        )
+        declaration.write_text("admitted fixture declaration")
+        selected = ProjectSelection(
+            project,
+            control,
+            declaration,
+            "fixture",
+            "AN-",
+            sha256(declaration.read_bytes()).hexdigest(),
+        )
+        header = {
+            "atom_family": "SPEC",
+            "atom_id": "AN-S-2",
+            "tier": 2,
+            "container": {"component": "C00"},
+            "context": {"template": "decision", "viewpoint": "SWE"},
+            "state": {"status": "active", "version": 1},
+        }
+        carrier = control / "AN-S-2.md"
+
+        def put(summary):
+            carrier.write_bytes(
+                (
+                    "---\r\n"
+                    + json.dumps(header)
+                    + "\r\n---\r\n## Summary\r\n"
+                    + summary
+                    + "\r\n## Decision\r\nKeep it\r\n## Details\r\nVerify it\r\n"
+                ).encode()
+            )
+
+        def summary(journal):
+            return journal.read(
+                uuid4().hex,
+                'SELECT "Content.Summary" FROM atom_processor.mrt_atoms',
+            )["data"]["rows"]
+
+        put("Cold")
+        old_basis = None
+        for name in ("cold", "warm"):
+            state = root / name
+            state.mkdir(mode=0o700)
+            owners, database = startup.prepare_projects(
+                (selected,), state, resident_staging=True
+            )
+            with (
+                database,
+                atomic_resident_projects(owners, state / "c211.sock") as (
+                    resident,
+                ),
+            ):
+                assert isinstance(resident, RawResidentProject)
+                assert resident.readiness is None
+                with pytest.raises(
+                    ValueError, match="no Ready raw publication"
+                ):
+                    _ = resident.committed_model_image
+                resident.start()
+                receipt = resident.readiness
+                assert receipt is not None
+                assert receipt.request.target >= (1 if name == "cold" else 3)
+                assert (
+                    receipt.request.stage_attempt == resident.staging.attempt
+                )
+                assert (
+                    resident.staging.started is not None
+                    and resident.staging.started.stage is not None
+                )
+                expected = "Cold" if name == "cold" else "Continuous"
+                journal = resident._raw.lane.writer.journal
+                assert summary(journal) == [[expected]]
+                if name == "cold":
+                    old_basis = receipt.request.publication_basis
+                    put("Continuous")
+                    deadline = monotonic() + 7
+                    while monotonic() < deadline and summary(journal) != [
+                        ["Continuous"]
+                    ]:
+                        resident.advance_publication()
+                        sleep(0.05)
+                    assert summary(journal) == [["Continuous"]]
+                else:
+                    assert (
+                        receipt.request.publication_basis == old_basis
+                        and receipt.request.predecessor is not None
+                    )
+
+        legacy = replace(
+            startup,
+            loader=owner_catalog(specs, "C211"),
+            projector=owner_catalog(specs, "C217"),
+        )
+        legacy_root = root / "legacy-project"
+        legacy_control = legacy_root / "_anechoic"
+        legacy_control.mkdir(parents=True)
+        legacy_declaration = legacy_root / declaration.name
+        shutil.copy2(declaration, legacy_declaration)
+        legacy_selection = replace(
+            selected,
+            root=legacy_root,
+            control=legacy_control,
+            declaration=legacy_declaration,
+        )
+        legacy_state = root / "legacy-state"
+        legacy_state.mkdir(mode=0o700)
+        (legacy_owner,), legacy_db = legacy.prepare_projects(
+            (legacy_selection,), legacy_state, resident_staging=True
+        )
+        assert isinstance(legacy_owner, PackagedProject)
+        with legacy_db:
+            legacy_owner.prepare_resident_loader()
+        refuse_state = root / "refuse-state"
+        refuse_state.mkdir(mode=0o700)
+        owners, retained_db = startup.prepare_projects(
+            (legacy_selection,), refuse_state, resident_staging=True
+        )
+        address = refuse_state / "c211.sock"
+        with retained_db:
+            with (
+                pytest.raises(
+                    ValueError, match="Retained C211 schema differs"
+                ),
+                atomic_resident_projects(owners, address),
+            ):
+                pytest.fail("Legacy retained schema started a raw loader")
+            assert not address.exists()
+            owner = owners[0]
+            assert isinstance(owner, _ResidentRetainedProject)
+            grant = owner._checkpoint_grants
+            assert grant is not None
+            reader = owner._adapter(grant.opening)
+            handle = reader.open_read("inspect-preserved-legacy")
+            (read,) = grant.statements
+            observed = reader.read_sql(
+                handle,
+                "inspect",
+                "SELECT typeof(first(content)) FROM anechoic_loader.stg_atoms",
+                context=read,
+            )
+            assert observed["data"]["rows"] == [["JSON"]]

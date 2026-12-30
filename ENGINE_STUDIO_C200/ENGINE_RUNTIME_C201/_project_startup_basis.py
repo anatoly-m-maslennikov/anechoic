@@ -16,6 +16,7 @@ from ..LIBRARIES.DB_ADAPTER_C209.db_adapter__shared import (
 )
 from ..LIBRARIES.schema_setup.schema_setup__shared import (
     OWNED_TABLES,
+    RAW_PUBLICATION_TABLES,
     OwnerSetupReceipt,
 )
 from ..PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relations__shared import (
@@ -85,8 +86,11 @@ class ProjectionStartup:
 class ProjectDatabaseSetup(ABC, Generic[Admission]):
     """Prepare the admitted database before any Loader call."""
 
-    def __init__(self, admission: Admission):
+    def __init__(self, admission: Admission, *, raw_publication: bool = False):
         admission.verify()
+        self._loader_tables = (
+            RAW_PUBLICATION_TABLES if raw_publication else OWNED_TABLES
+        )["C211"]
         self.admission = admission
         self._started = False
         self._stopped = False
@@ -130,8 +134,8 @@ class ProjectDatabaseSetup(ABC, Generic[Admission]):
             or settled.basis != self.admission.catalog_basis
             or settled.writer != writer
             or settled.writer.original_component != "C211"
-            or set(settled.tables) != OWNED_TABLES["C211"]
-            or len(settled.tables) != len(OWNED_TABLES["C211"])
+            or set(settled.tables) != self._loader_tables
+            or len(settled.tables) != len(self._loader_tables)
             or settled.transaction_id != f"{invocation}/schema"
             or not settled.commit_id
         ):

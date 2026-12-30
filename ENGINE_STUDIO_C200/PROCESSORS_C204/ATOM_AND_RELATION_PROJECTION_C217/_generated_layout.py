@@ -327,10 +327,7 @@ def _confirm_layout_write(
         )
 
 
-def admit_packaged_raw_publication(image):
-    """Read the independent C217 artifact without falling back to combined SQL."""
-    root = image.model.parent
-    inventory = (root / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+def _packaged_version(image):
     try:
         version = json.loads((image.package / RECEIPT).read_bytes())[
             "lean_version"
@@ -339,6 +336,13 @@ def admit_packaged_raw_publication(image):
         raise ValueError("Invalid packaged Model build receipt") from error
     if not isinstance(version, str) or not version.strip():
         raise ValueError("Missing packaged Lean version")
+    return version
+
+
+def admit_packaged_raw_publication(image):
+    """Read the independent C217 artifact without falling back to combined SQL."""
+    root = image.model.parent
+    inventory = (root / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
     return require_raw_publication_program(
         (root / RAW_PROGRAM_FILENAME).read_bytes(),
         _inventory_digest(inventory, RAW_PROGRAM_FILENAME),
@@ -346,7 +350,7 @@ def admit_packaged_raw_publication(image):
         _inventory_digest(inventory, "projection-layout.json"),
         image.model,
         image.package,
-        version,
+        _packaged_version(image),
     )
 
 
@@ -359,6 +363,7 @@ def admit_raw_publication_lane(
     project_root,
     declaration,
     declaration_sha256,
+    install_layout=False,
 ) -> Lane:
     """Admit the packaged raw program and pin the real installed Model and layout."""
     if catalog.owner != "C217":
@@ -377,6 +382,33 @@ def admit_raw_publication_lane(
     raw_layout = (image.model.parent / "projection-layout.json").read_bytes()
     if sha256(raw_layout).hexdigest() != checked.layout_digest:
         raise ValueError("C217 layout changed during raw admission")
+    if install_layout:
+        snapshot = journal.read(
+            invocation + "/cold-basis", MODEL_ROWS, [False, "", ""]
+        )
+        try:
+            ((model_rows, template_rows, _),) = snapshot["data"]["rows"]
+        except (TypeError, ValueError, KeyError) as error:
+            raise ValueError(
+                "Incomplete C217 cold Model basis snapshot"
+            ) from error
+        _, statements = cold_layout_plan(
+            raw_layout,
+            checked.layout_digest,
+            image.model,
+            image.package,
+            _packaged_version(image),
+            model_rows=model_rows,
+            template_rows=template_rows,
+            parsed_atoms_ddl=parsed_atoms.sql,
+        )
+        _confirm_layout_write(
+            journal.connection,
+            journal.adapter,
+            (writer.adapter, writer.connection, writer.batch),
+            invocation,
+            statements,
+        )
     guards = _installed_guards(
         raw_layout,
         image.model,

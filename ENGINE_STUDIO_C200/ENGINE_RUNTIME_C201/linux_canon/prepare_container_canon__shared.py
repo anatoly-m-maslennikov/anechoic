@@ -176,7 +176,13 @@ def is_active_schema_atom(path, studio):
 
 
 def schema_sources(studio):
-    for number in SCHEMA_ATOMS:
+    raw_publication = any(
+        is_active_schema_atom(path, studio)
+        and '"atom_processor.ops_publication_commits"'
+        in path.read_text(encoding="utf-8")
+        for path in studio.rglob("AN-S-5931-SWE-TABLE_DDL--*.md")
+    )
+    for number in (*SCHEMA_ATOMS, "5935") if raw_publication else SCHEMA_ATOMS:
         candidates = [
             path
             for path in studio.rglob(f"AN-S-{number}-SWE-TABLE_DDL--*.md")

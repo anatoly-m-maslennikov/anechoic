@@ -42,6 +42,9 @@ class AdmittedProject(Protocol):
 
 
 class ProjectRuntime(AdmittedProject, Protocol):
+    @property
+    def readiness(self) -> object | None: ...
+
     def start(self) -> object: ...
 
     def bind_lifecycle(self) -> object: ...
@@ -135,6 +138,8 @@ def supervise_enabled_projects(
                 project_ordinal=ordinal,
             ):
                 owner.start()
+                if owner.readiness is None:
+                    raise RuntimeError("startup_owner_evidence_missing")
                 tools[owner.admission.scope.instance_id] = (
                     owner.bind_lifecycle()
                 )

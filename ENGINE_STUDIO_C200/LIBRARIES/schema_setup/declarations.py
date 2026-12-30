@@ -10,6 +10,7 @@ from .schema_setup__shared import (
     CANON_TABLES,
     CANON_VIEWS,
     OWNED_TABLES,
+    RAW_PUBLICATION_TABLES,
     Declaration,
     OwnerCatalog,
     _targets_declared_object,
@@ -36,11 +37,11 @@ DEPENDENCY_FIRST = {"anechoic_loader.stg_ops_load_attempts"} | {
 IDENTITY = re.compile(r'SchemaIdentity := ⟨"(C\d+)", "([a-z_]+\.[a-z_]+)"⟩')
 
 
-def extract(path, component, required, *, view=False):
+def extract(path, component, required, *, view=False, status="active"):
     _, header, body = path.read_text(encoding="utf-8").split("---\n", 2)
     data = yaml.safe_load(header)
     if (
-        data["state"]["status"] != "active"
+        data["state"]["status"] != status
         or data.get("container", {}).get("component") != component
     ):
         return None
@@ -137,6 +138,48 @@ def reflect_views(root, catalog, views):
     )
     candidate.verify(candidate.basis)
     return candidate
+
+
+_RAW_REVISIONS = {
+    "C211": {
+        "anechoic_loader.stg_atoms": "AN-S-5853@2",
+        "anechoic_loader.stg_ops_ingestion_issues_atoms": "AN-S-5865@2",
+        "anechoic_loader.stg_watch_checkpoint": "AN-S-5935@1",
+    },
+    "C217": {"atom_processor.ops_publication_commits": "AN-S-5931@2"},
+}
+
+
+def raw_publication_catalog(root, owner, *, ready=False):
+    """Build the fixed raw roster; reviewed Ready pins are explicit local-test inputs."""
+    required = RAW_PUBLICATION_TABLES[owner]
+    pins = _RAW_REVISIONS[owner]
+    if ready:
+        rows = list(active_ddl(root, owner, required - pins.keys()))
+        rows.extend(
+            row
+            for path in root.rglob("02_ready/AN-S-*-SWE-TABLE_DDL--*.md")
+            if (row := extract(path, owner, pins.keys(), status="ready"))
+            is not None
+        )
+    else:
+        rows = list(active_ddl(root, owner, required))
+    if {
+        row.name: row.atom_revision for row in rows if row.name in pins
+    } != pins:
+        raise ValueError(
+            "Raw publication catalog does not match its exact DDL revisions"
+        )
+    rows.sort(key=lambda row: (row.name not in DEPENDENCY_FIRST, row.name))
+    result = reflected(OwnerCatalog(owner, tuple(rows), raw_publication=True))
+    result.verify(result.basis)
+    return result
+
+
+def has_active_raw_publication(root):
+    return bool(
+        active_ddl(root, "C217", {"atom_processor.ops_publication_commits"})
+    )
 
 
 def owner_catalog(

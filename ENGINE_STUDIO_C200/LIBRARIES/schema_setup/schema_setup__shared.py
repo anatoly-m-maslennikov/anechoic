@@ -33,6 +33,11 @@ OWNED_TABLES = {
     ),
     "C213": frozenset(("canon.mrt_model", "canon.mrt_resolved_templates")),
 }
+RAW_PUBLICATION_TABLES = {
+    "C211": OWNED_TABLES["C211"] | {"anechoic_loader.stg_watch_checkpoint"},
+    "C217": (OWNED_TABLES["C217"] - {_STARTUP_REPROJECTION})
+    | {"atom_processor.ops_publication_commits"},
+}
 CANON_OUTPUTS = {
     "C213": OWNED_TABLES["C213"],
     "C214": frozenset(
@@ -101,6 +106,10 @@ def _targets_declared_object(row: Declaration, *, view: bool = False) -> bool:
         if (row.owner, row.atom_revision) != ("C217", "AN-S-5931@1"):
             return False
         create = _CREATE_PLAIN_TABLE
+    elif not view and row.name == "atom_processor.ops_publication_commits":
+        if (row.owner, row.atom_revision) != ("C217", "AN-S-5931@2"):
+            return False
+        create = _CREATE_PLAIN_TABLE
     else:
         create = CREATE_VIEW if view else CREATE
     target = create.match(row.sql)
@@ -114,6 +123,7 @@ class OwnerCatalog:
     regular_canon: bool = False
     view_declarations: tuple[Declaration, ...] = ()
     include_views: bool = False
+    raw_publication: bool = False
 
     @property
     def views(self):
@@ -152,9 +162,16 @@ class OwnerCatalog:
     def verify(self, expected_basis):
         if self.basis != expected_basis:
             raise ValueError("Unpinned owner catalog")
-        required = (CANON_TABLES if self.regular_canon else OWNED_TABLES).get(
-            self.owner
-        )
+        if self.raw_publication:
+            if self.regular_canon or self.owner not in RAW_PUBLICATION_TABLES:
+                raise ValueError(
+                    "Unexpected raw publication owner catalog mode"
+                )
+            required = RAW_PUBLICATION_TABLES[self.owner]
+        else:
+            required = (
+                CANON_TABLES if self.regular_canon else OWNED_TABLES
+            ).get(self.owner)
         self._verify_rows(self.declarations, required)
         if self.include_views and (
             not self.regular_canon or self.owner not in CANON_VIEWS

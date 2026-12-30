@@ -9,7 +9,11 @@ from functools import partial
 from pathlib import Path
 from threading import Event
 
-from ..LIBRARIES.schema_setup.declarations import owner_catalog
+from ..LIBRARIES.schema_setup.declarations import (
+    has_active_raw_publication,
+    owner_catalog,
+    raw_publication_catalog,
+)
 from ..PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relations__shared import (
     ImageBasis,
 )
@@ -23,9 +27,13 @@ from .startup_diagnostics import LOGGER as startup_logger
 
 def installed(root: Path) -> InstalledStartup:
     atoms = root / "atoms"
-    catalogs = [
-        owner_catalog(atoms, owner) for owner in ("C211", "C217", "C213")
-    ]
+    selected_catalog = (
+        raw_publication_catalog
+        if has_active_raw_publication(atoms)
+        else owner_catalog
+    )
+    catalogs = [selected_catalog(atoms, owner) for owner in ("C211", "C217")]
+    catalogs.append(owner_catalog(atoms, "C213"))
     image = ImageBasis(
         root / "model.json",
         root / "model-package",
@@ -94,6 +102,8 @@ def run(settings, state, package, host):
                         "A Studio service exited; startup does not restart it"
                     )
                 owners[0].staging.require_alive()
+                for owner in owners:
+                    owner.advance_publication()
         finally:
             session.unlink()
 

@@ -26,10 +26,22 @@ from ENGINE_STUDIO_C200.LIBRARIES.DB_ADAPTER_C209.read_only.read_only__shared im
 from ..API_BACKEND_C206.IWE_CONSOLE_SERVICES_C221.query_run__shared import (
     QueryPort,
 )
+from ..LIBRARIES.FILE_ADAPTER_C210.file_adapter__shared import ReadContext
 from ..LIBRARIES.schema_setup.schema_setup__shared import (
     OwnerCatalog,
     OwnerSetup,
     prepare_owned_schema,
+)
+from ..PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217._generated_layout import (
+    admit_packaged_raw_publication,
+    admit_raw_publication_lane,
+)
+from ..PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217._raw_catchup import (
+    Lane,
+)
+from ..PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217._raw_publication import (
+    JournalReader,
+    Writer,
 )
 from ..PROCESSORS_C204.ATOM_AND_RELATION_PROJECTION_C217.publish_atoms_and_relations__shared import (
     ImageBasis,
@@ -151,6 +163,66 @@ def _prepare_atomic_launch(owner, catalog, invocation, *, fresh):
     )
 
 
+@dataclass(
+    frozen=True,
+    config=ConfigDict(
+        strict=True, extra="forbid", arbitrary_types_allowed=True
+    ),
+)
+class PreparedRawLaunch:
+    row: dict
+    lane: InstanceOf[Lane]
+    predecessor: str | None
+
+
+def _prepare_raw_launch(owner, checkpoint, invocation, *, fresh):
+    config, selection = owner._projection, owner._selection
+    declaration = selection.declaration
+    verify_project_declaration(selection.root, selection.control, declaration)
+    body = ReadContext(roots=[str(declaration)], limits={}).read(declaration)
+    if body is None or sha256(body).hexdigest() != selection.manifest_sha256:
+        raise ValueError(
+            "Admitted Project Declaration changed before raw publication"
+        )
+    read_adapter = owner._adapter(checkpoint.opening)
+    read_handle = read_adapter.open_read(invocation + "/checkpoint-preflight")
+    (read_grant,) = checkpoint.statements
+    result = read_adapter.read_sql(
+        read_handle,
+        invocation + "/checkpoint-predecessor",
+        "SELECT generation FROM anechoic_loader.stg_ops_load_attempts WHERE status='done' AND retained ORDER BY generation_no DESC LIMIT 1",
+        context=read_grant,
+    )["data"]["rows"]
+    previous = None
+    if result:
+        ((previous,),) = result
+        if fresh or not isinstance(previous, str) or not previous:
+            raise ValueError("Invalid raw staging predecessor")
+    ro, rw = (
+        owner._adapter(config.read_open),
+        owner._adapter(config.write_open),
+    )
+    reader = ro.open_read(invocation + "/open-ro")
+    writer = rw.open_write(invocation + "/open-rw")
+    lane = admit_raw_publication_lane(
+        config.image,
+        owner._projector,
+        Writer(
+            rw, writer, config.publish, JournalReader(ro, reader, config.read)
+        ),
+        invocation=invocation,
+        project_root=str(selection.root),
+        declaration=str(declaration),
+        declaration_sha256=selection.manifest_sha256,
+        install_layout=fresh,
+    )
+    return PreparedRawLaunch(
+        project_launch_row(selection, owner.admission, checkpoint=checkpoint),
+        lane,
+        previous,
+    )
+
+
 def _bind_project_ports(owner, resident, query):
     if resident.admission is not owner.admission:
         raise ValueError("Tool binding does not match the admitted Project")
@@ -175,14 +247,16 @@ class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
         projector,
         query,
         require_database,
+        checkpoint=None,
     ):
         projection.verify(admission)
-        super().__init__(admission)
+        super().__init__(admission, raw_publication=checkpoint is not None)
         self._projection = projection
         self._selection = selected
         self._projector = projector
         self._query_grants = query
         self._require_database = require_database
+        self._checkpoint_grants = checkpoint
 
     def _alive(self):
         self._require_database()
@@ -199,6 +273,10 @@ class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
     def prepare_resident_loader(self) -> tuple[dict[str, object], None]:
         """Settle fresh schema and Model before the external loader opens a writer."""
         with self._lifecycle:
+            if self._checkpoint_grants is not None:
+                raise ValueError(
+                    "Raw publication requires the separate C217 handoff"
+                )
             self._prepare_resident_database()
             return project_launch_row(self._selection, self.admission), None
 
@@ -222,6 +300,13 @@ class PackagedProject(ProjectDatabaseSetup[BoundProjectAdmission]):
         with self._lifecycle:
             self._prepare_resident_database()
             try:
+                if self._checkpoint_grants is not None:
+                    return _prepare_raw_launch(
+                        self,
+                        self._checkpoint_grants,
+                        f"cold-{self.admission.scope.instance_id}",
+                        fresh=True,
+                    )
                 return _prepare_atomic_launch(
                     self,
                     self._projector,
@@ -316,6 +401,7 @@ class _ResidentRetainedProject(_RetainedProject):
         query,
         adapter_for,
         alive,
+        checkpoint=None,
     ):
         super().__init__(admission, verify)
         projection.verify(admission)
@@ -326,11 +412,16 @@ class _ResidentRetainedProject(_RetainedProject):
         self._query_grants = query
         self._adapter = adapter_for
         self._alive = alive
+        self._checkpoint_grants = checkpoint
 
     def prepare_resident_loader(
         self,
     ) -> tuple[dict[str, object], PublishedLayout]:
         with self._lifecycle:
+            if self._checkpoint_grants is not None:
+                raise ValueError(
+                    "Raw publication requires the separate C217 handoff"
+                )
             layout = self._verify_once()
             if not isinstance(layout, PublishedLayout):
                 raise TypeError(
@@ -344,6 +435,13 @@ class _ResidentRetainedProject(_RetainedProject):
                 raise RuntimeError("Retained Project preflight is single-use")
             self._started = True
             self._verify_fixed()
+            if self._checkpoint_grants is not None:
+                return _prepare_raw_launch(
+                    self,
+                    self._checkpoint_grants,
+                    f"retained-{self.admission.scope.instance_id}",
+                    fresh=False,
+                )
             return _prepare_atomic_launch(
                 self,
                 self._projector,
@@ -440,6 +538,15 @@ class InstalledStartup:
         socket = run_dir / "db.sock"
         if socket.exists() or socket.is_symlink():
             raise ValueError("Expected an unused shared C202 socket path")
+        raw = self.loader.raw_publication
+        if raw != self.projector.raw_publication or (
+            raw and not resident_staging
+        ):
+            raise ValueError(
+                "Raw publication requires paired C211/C217 catalogs and resident admission"
+            )
+        if raw:
+            admit_packaged_raw_publication(self.image)
         intakes = _admit_database_intakes(selections, run_dir)
         verified = self.image.verify()
         bindings: list[_FreshProjectBinding | _RetainedProjectBinding] = []
@@ -458,6 +565,7 @@ class InstalledStartup:
                         intake.target,
                         scope,
                         lifecycle=self.structure is not None,
+                        raw_staging=raw,
                     )
                 )
         config, grants = _plan_shared_startup_grants(
@@ -577,6 +685,7 @@ class InstalledStartup:
             self.projector,
             issued.query,
             require_database,
+            checkpoint=issued.checkpoint_read,
         )
         return owner
 
@@ -690,4 +799,5 @@ class InstalledStartup:
             resident.query,
             adapters("execute_query_batch"),
             require_database,
+            checkpoint=issued.loader if self.loader.raw_publication else None,
         )
