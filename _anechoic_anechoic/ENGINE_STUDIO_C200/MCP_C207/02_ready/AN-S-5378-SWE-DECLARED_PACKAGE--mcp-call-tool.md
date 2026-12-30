@@ -73,17 +73,7 @@ def c207QueryDeliveryClaim : DraftQueryDeliveryOwnership.Claim .mcp where
 def mcp_call_tool (target : McpBackendTarget) (request : McpRequest) (exchange_id trace : String)
     (send : InvokeRequest → BackendObservation DraftSplitDelivery.Response) : DraftSplitDelivery.Response :=
   ReadyC207DeliveryRelay.relay target request exchange_id trace send
-```
 
-Ready relay import pin: `ReadyC207DeliveryRelay.lean`, SHA-256
-`8e64573c038137ea6428b5b8fb479809cfb2630ae97aa7a926340c16ce86e5a8`.
-Its reply type is the `DraftC206SplitDeliveryIntegration.lean` response pinned
-by the Ready Backend contract; the send port binds to its `mcp_invoke`,
-not `iwe_invoke` or the legacy invocation solution.
-
-## Formal Checks
-
-```lean
 example : ReadyC207DeliveryRelay.solutionType Contract.mcp_call_tool := mcp_call_tool
 example : (endpointBase% Contract.mcp_call_tool).output = DraftSplitDelivery.Response := rfl
 example : Contract.mcp_call_tool.method = "tools/call" := rfl
@@ -91,3 +81,9 @@ example : Contract.mcp_call_tool.calls =
     [{ target := ⟨"C206", backend_invoke_contract.input.endpoint⟩,
        request := InvokeRequest, reply := DraftSplitDelivery.Response }] := rfl
 ```
+
+Ready relay import pin: `ReadyC207DeliveryRelay.lean`, SHA-256
+`8e64573c038137ea6428b5b8fb479809cfb2630ae97aa7a926340c16ce86e5a8`.
+Its reply type is the `DraftC206SplitDeliveryIntegration.lean` response pinned
+by the Ready Backend contract; the send port binds to its `mcp_invoke`,
+not `iwe_invoke` or the legacy invocation solution.
