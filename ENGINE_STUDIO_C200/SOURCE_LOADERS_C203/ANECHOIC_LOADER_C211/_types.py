@@ -90,6 +90,11 @@ class LoadRequest:
     basis: str | None = None
     covered_since: str | None = None
     covered_through: str | None = None
+    reconcile: bool = False
+
+    @property
+    def full_inventory(self) -> bool:
+        return self.phase == "foreground" or self.reconcile
 
 
 @dataclass(frozen=True, config=_RECORD_CONFIG)

@@ -58,6 +58,7 @@ def _admitted(scope, watcher, request):
         or request.previous_generation == request.generation
         or request.basis is not None
         or request.phase not in ("foreground", "continuous")
+        or (request.reconcile and request.phase != "continuous")
         or (request.phase == "foreground")
         != (request.previous_generation is None)
         or request.scope != scope
@@ -66,7 +67,7 @@ def _admitted(scope, watcher, request):
     ):
         return False
     exact = watcher.project_declaration
-    if request.phase == "foreground":
+    if request.full_inventory:
         if request.covered_paths != watcher.coverage:
             return False
     elif not all(
@@ -96,7 +97,7 @@ def _capture_matches(request, captured):
             not isinstance(item, CapturedChange) for item in captured.changes
         )
         or (
-            request.phase == "foreground"
+            request.full_inventory
             and captured.enumerated_roots != request.covered_paths
         )
         or tuple(item.change for item in captured.changes) != request.changes

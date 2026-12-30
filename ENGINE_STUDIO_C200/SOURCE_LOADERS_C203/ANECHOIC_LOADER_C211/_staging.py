@@ -81,7 +81,9 @@ def stage_transaction(request, changes):
                 previous,
             ],
         ),
-        *_version_statements(captures, foreground, attempt=attempt),
+        *_version_statements(
+            captures, request.full_inventory, attempt=attempt
+        ),
         *issues,
     ]
 
@@ -89,7 +91,7 @@ def stage_transaction(request, changes):
 _GENERATION_PIN = "(SELECT number FROM temp.main.c211_attempt_generation)"
 
 
-def _version_statements(captures, foreground, *, attempt):
+def _version_statements(captures, full_inventory, *, attempt):
     if attempt is None:
         serial, pin_params = _GENERATION_PIN, []
     else:
@@ -118,7 +120,7 @@ def _version_statements(captures, foreground, *, attempt):
             "AND (captured.filename IS DISTINCT FROM old.filename OR captured.header IS DISTINCT FROM old.header "
             "OR captured.content IS DISTINCT FROM old.content)) OR "
             "(?::BOOLEAN AND NOT EXISTS (SELECT 1 FROM temp.main.c211_capture AS captured WHERE captured.filepath = old.filepath)));",
-            [*pin_params, foreground],
+            [*pin_params, full_inventory],
         ),
         (
             "INSERT INTO anechoic_loader.stg_atoms (filepath, valid_from, filename, header, content) "  # noqa: S608 - fixed generation expression; values bound
@@ -192,7 +194,7 @@ def atomic_stage_transaction(
             "ELSE error('Invalid staged generation or predecessor') END AS number;",
             [attempt, foreground, previous, foreground, previous],
         ),
-        *_version_statements(captures, foreground, attempt=None),
+        *_version_statements(captures, request.full_inventory, attempt=None),
         *issues,
         *checked_projection,
     ]

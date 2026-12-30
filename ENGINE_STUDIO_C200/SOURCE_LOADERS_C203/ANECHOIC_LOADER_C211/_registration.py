@@ -154,6 +154,7 @@ class _Work:
     generation: str | None = None
     settled: bool = False
     frozen: bool = False
+    reconcile_pending: bool = False
     removal_started: bool = False
 
 
@@ -226,11 +227,23 @@ def _correlates(
     )
 
 
+def _recoverable_abort(reply: PipelineReply, request: LoadRequest) -> bool:
+    return (
+        request.phase == "continuous"
+        and not request.reconcile
+        and reply.error is not None
+        and reply.error.code == "transaction_aborted"
+        and not reply.is_unknown
+        and tuple(item.transaction_id for item in reply.confirmed_effects)
+        == (request.attempt_id + "/start", request.attempt_id + "/failed")
+    )
+
+
 class ProjectRegistrations:
     """Serialize lifecycle calls across peers of one resident ProjectWatcher.
 
-    Start is single-use per admitted scope. Only a confirmed stage commit
-    enables another batch. No failure causes replay, rollback, or sets Ready.
+    Start is single-use per admitted scope. A confirmed continuous abort may
+    schedule one fresh inventory; no failure causes replay, rollback, or Ready.
     """
 
     def __init__(
@@ -325,6 +338,7 @@ class ProjectRegistrations:
             "batch_begin",
             registration=registration.attempt_id,
             change_count=len(request.changes),
+            reconcile=request.reconcile,
         )
         basis = None
         program = project.projection
@@ -390,8 +404,10 @@ class ProjectRegistrations:
                 generation=request.generation,
                 commit=reply.result.database_commit.commit_id,
                 issue_count=len(reply.result.format_issues),
+                reconcile=request.reconcile,
             )
         elif reply.error is not None:
+            work.reconcile_pending = _recoverable_abort(reply, request)
             batch_event(
                 request,
                 "batch_failed",
@@ -399,6 +415,7 @@ class ProjectRegistrations:
                 registration=registration.attempt_id,
                 code=issue_code(reply.error.code),
                 disposition="unknown" if reply.is_unknown else "refused",
+                reconcile_pending=work.reconcile_pending,
             )
         return reply
 
@@ -412,9 +429,12 @@ class ProjectRegistrations:
         )
 
     def drain(self) -> tuple[ContinuousStage, ...]:
-        """Process ordered, coalesced changes on the settled registration."""
+        """Process changes, then reconcile previously confirmed aborts once."""
         with self._serial_staging():
             outcomes: list[ContinuousStage] = []
+            pending = tuple(
+                work for work in self._work.values() if work.reconcile_pending
+            )
             for batch in self._watcher.drain():
                 if self._stopping():
                     break
@@ -427,10 +447,40 @@ class ProjectRegistrations:
                     continue
                 outcome = self._continuous(work, batch.changes)
                 outcomes.append(ContinuousStage(work.registration, outcome))
+            for work in pending:
+                if self._stopping():
+                    break
+                outcome = self._reconcile(work)
+                outcomes.append(ContinuousStage(work.registration, outcome))
             return tuple(outcomes)
 
+    def _reconcile(self, work: _Work) -> PipelineReply | Exception:
+        work.reconcile_pending = False
+        registration = work.registration
+        try:
+            paths = FileCapture(registration.watch.admission).initial_paths()
+        except OSError as error:
+            emit(
+                "reconcile_failed",
+                error=True,
+                project=registration.project.admission.scope.project,
+                registration=registration.attempt_id,
+                code="read_source",
+                disposition="not_dispatched",
+            )
+            return PipelineReply(error=LoadError("read_source", cause=error))
+        return self._continuous(
+            work,
+            tuple(Change("changed", path) for path in paths),
+            reconcile=True,
+        )
+
     def _continuous(
-        self, work: _Work, changes: tuple[Change, ...]
+        self,
+        work: _Work,
+        changes: tuple[Change, ...],
+        *,
+        reconcile: bool = False,
     ) -> PipelineReply | Exception:
         work.frozen = True
         work.settled = False
@@ -449,6 +499,7 @@ class ProjectRegistrations:
                 "continuous",
                 admission.coverage,
                 changes,
+                reconcile=reconcile,
             )
             if (
                 request.attempt_id in self._attempts

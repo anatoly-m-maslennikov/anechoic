@@ -92,7 +92,7 @@ class FileCapture:
             raise OSError("Capture request is not for the bound watcher")
         reader = self._reader()
         initial_inventory = (
-            self._inventory(reader) if request.phase == "foreground" else None
+            self._inventory(reader) if request.full_inventory else None
         )
         if initial_inventory is not None:
             paths, observed_versions = initial_inventory

@@ -626,6 +626,102 @@ class RegistrationTests(unittest.TestCase):
 
         check(self.binary, registration_cases=first)
 
+    def test_confirmed_abort_reconciles_once_from_fresh_disk(self):
+        def verify(
+            root,
+            scope,
+            rows,
+            adapter,
+            writer,
+            statement,
+            batch,
+            _sock,
+            _via,
+            server,
+        ):
+            project = self.project(
+                root, scope, adapter, writer, statement, batch, server
+            )
+            first = self.owner.start(project, "attempt", "gen")
+            assert first.staging.result is not None
+            changed, removed = root / ".anechoic/a.md", root / "extra/b.md"
+            self.edit(changed, "the aborted event")
+            load = _registration.load_anechoic
+            with patch(
+                f"{load.__module__}.stage_transaction",
+                return_value=[("SELECT error('abort test')", [])],
+            ):
+                (aborted,) = self.owner.drain()
+            assert isinstance(aborted.outcome, _registration.PipelineReply)
+            assert aborted.outcome.error is not None
+            self.assertEqual(aborted.outcome.error.code, "transaction_aborted")
+            self.assertFalse(aborted.outcome.is_unknown)
+            self.assertEqual(self.owner._work[scope].generation, "gen")
+
+            # No further event: reconciliation must read the current disk state.
+            removed.unlink()
+            changed.write_text(
+                "---\nid: test\n---\n## Summary\nreconciled from disk\n",
+                encoding="utf-8",
+            )
+            (recovered,) = self.owner.drain()
+            assert isinstance(recovered.outcome, _registration.PipelineReply)
+            commit = recovered.outcome.result
+            assert commit is not None
+            self.assertTrue(commit.request.reconcile)
+            self.assertEqual(commit.request.previous_generation, "gen")
+            self.assertNotEqual(commit.request.attempt_id, "c211-attempt-one")
+            self.assertEqual(
+                rows(
+                    "SELECT filename, json_extract_string(content, '$.Summary') "
+                    "FROM anechoic_loader.stg_atoms WHERE valid_until IS NULL AND filename IN ('a.md', 'b.md')"
+                ),
+                [["a.md", "reconciled from disk"]],
+            )
+            self.assertEqual(self.owner.drain(), ())
+
+        check(self.binary, registration_cases=verify)
+
+    def test_failed_reconciliation_is_not_retried(self):
+        def verify(
+            root,
+            scope,
+            rows,
+            adapter,
+            writer,
+            statement,
+            batch,
+            _sock,
+            _via,
+            server,
+        ):
+            first = self.owner.start(
+                self.project(
+                    root, scope, adapter, writer, statement, batch, server
+                ),
+                "attempt",
+                "gen",
+            )
+            assert first.staging.result is not None
+            self.edit(root / "extra/b.md", "changed")
+            load = _registration.load_anechoic
+            with patch(
+                f"{load.__module__}.stage_transaction",
+                return_value=[("SELECT error('abort test')", [])],
+            ) as stage:
+                self.assertEqual(len(self.owner.drain()), 1)
+                self.assertEqual(len(self.owner.drain()), 1)
+                self.assertEqual(self.owner.drain(), ())
+                self.assertEqual(stage.call_count, 2)
+            self.assertEqual(
+                rows(
+                    "SELECT status, count(*) FROM anechoic_loader.stg_ops_load_attempts GROUP BY status ORDER BY status"
+                ),
+                [["done", 1], ["failed", 2]],
+            )
+
+        check(self.binary, registration_cases=verify)
+
     def test_explicit_refusal_is_terminal_but_allows_removal(self):
         """Only the pre-write refusal is injected; the first stage is real."""
 
