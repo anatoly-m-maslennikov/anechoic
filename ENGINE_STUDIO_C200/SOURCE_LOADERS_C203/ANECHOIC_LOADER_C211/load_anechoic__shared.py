@@ -120,6 +120,12 @@ def _capture_matches(request, captured):
             or carrier.filename != expected.rsplit("/", 1)[-1]
         ):
             return False
+        if (
+            captured.raw_markdown
+            and isinstance(carrier, StagedAtom)
+            and not isinstance(carrier.content, str)
+        ):
+            return False
         if isinstance(carrier, IngestionIssue) and (
             not carrier.code.strip() or not carrier.message.strip()
         ):
@@ -293,6 +299,9 @@ def _load_anechoic_atomic(
         captured = _capture_exact(watcher, request, capture)
     except LoadError as error:
         raise _atomic_failure(started, error, fail_attempt) from error
+    if captured.raw_markdown:
+        error = LoadError("invalid_capture")
+        raise _atomic_failure(started, error, fail_attempt)
     try:
         issued = issue_atomic_load(
             request,
@@ -302,6 +311,7 @@ def _load_anechoic_atomic(
             projection_basis,
             checked_projection,
             startup_id=startup_id,
+            checkpoint=captured.checkpoint,
         )
     except LoadError as error:
         raise _atomic_failure(started, error, None) from error
@@ -357,7 +367,12 @@ def _load_anechoic(
         captured = _capture_exact(watcher, request, capture)
         transaction = f"{request.attempt_id}/stage"
         try:
-            statements = stage_transaction(request, captured.changes)
+            statements = stage_transaction(
+                request,
+                captured.changes,
+                checkpoint=captured.checkpoint,
+                raw_markdown=captured.raw_markdown,
+            )
         except (ValueError, TypeError) as err:
             raise LoadError("invalid_capture", cause=err) from err
         staged = _commit(

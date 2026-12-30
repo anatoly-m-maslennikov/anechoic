@@ -7,6 +7,7 @@ from ENGINE_STUDIO_C200.LIBRARIES.carrier_read__shared import (
     carrier_json_parts,
 )
 
+from ._raw_carrier import decode_raw_carrier
 from ._types import (
     Capture,
     CapturedChange,
@@ -16,16 +17,20 @@ from ._types import (
 )
 
 
-def _parse(raw, path):
+def _parse(raw, path, *, raw_markdown):
     filename = path.rsplit("/", 1)[-1]
     try:
-        header, content = carrier_json_parts(raw, Path(path))
+        if raw_markdown:
+            carrier = decode_raw_carrier(raw)
+            header, content = carrier.header, carrier.content
+        else:
+            header, content = carrier_json_parts(raw, Path(path))
     except CarrierError as err:
         return IngestionIssue(filename, path, err.code, str(err))
     return StagedAtom(filename, path, header, content)
 
 
-def _capture_path(request, read_file, path):
+def _capture_path(request, read_file, path, *, raw_markdown):
     try:
         raw = read_file(path)
     except (FileNotFoundError, NotADirectoryError):
@@ -46,10 +51,12 @@ def _capture_path(request, read_file, path):
             "CARRIER_READ_FAILED",
             "Observed file could not be read",
         )
-    return _parse(raw, path)
+    return _parse(raw, path, raw_markdown=raw_markdown)
 
 
-def capture_carriers(request, read_file, *, enumerated_roots=None):
+def capture_carriers(
+    request, read_file, *, enumerated_roots=None, raw_markdown=False
+):
     """Read only admitted event paths; do not infer full enumeration from the request."""
     changes = []
     for change in request.changes:
@@ -57,6 +64,8 @@ def capture_carriers(request, read_file, *, enumerated_roots=None):
             carrier = Removed(change.path)
         else:
             path = change.to_path if change.kind == "renamed" else change.path
-            carrier = _capture_path(request, read_file, path)
+            carrier = _capture_path(
+                request, read_file, path, raw_markdown=raw_markdown
+            )
         changes.append(CapturedChange(change, carrier))
-    return Capture(tuple(changes), enumerated_roots)
+    return Capture(tuple(changes), enumerated_roots, raw_markdown=raw_markdown)

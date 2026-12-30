@@ -10,6 +10,8 @@ from pydantic import (
 )
 from pydantic.dataclasses import dataclass
 
+from ._checkpoint import Delta
+
 _RECORD_CONFIG = ConfigDict(
     strict=True, extra="forbid", revalidate_instances="never"
 )
@@ -128,6 +130,8 @@ class CapturedChange:
 class Capture:
     changes: _PortTuple[CapturedChange]
     enumerated_roots: _PortTuple[str] | None = None
+    checkpoint: InstanceOf[Delta] | None = None
+    raw_markdown: bool = False
 
 
 @dataclass(frozen=True, config=_RECORD_CONFIG)

@@ -35,8 +35,9 @@ def _expected_paths(changes):
 class FileCapture:
     """Read only the issued roots. Never mint a watcher admission or claim completeness from the request."""
 
-    def __init__(self, watcher):
+    def __init__(self, watcher, *, raw_markdown=False):
         self.watcher = watcher
+        self.raw_markdown = raw_markdown
 
     def _reader(self):
         roots = [_absolute(root) for root in self.watcher.coverage]
@@ -117,6 +118,7 @@ class FileCapture:
         captured = capture_carriers(
             request,
             read,
+            raw_markdown=self.raw_markdown,
             enumerated_roots=(
                 self.watcher.coverage
                 if observed_versions is not None

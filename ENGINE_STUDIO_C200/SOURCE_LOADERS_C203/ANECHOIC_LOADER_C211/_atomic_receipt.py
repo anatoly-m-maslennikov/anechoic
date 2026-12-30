@@ -77,6 +77,7 @@ def issue_atomic_load(
     checked_projection,
     *,
     startup_id: str | None,
+    checkpoint=None,
 ):
     """Apply only the projection program paired by the issuer to this attempt."""
     require_projection_basis(
@@ -93,6 +94,7 @@ def issue_atomic_load(
         checked_projection,
         basis=basis,
         startup_id=startup_id,
+        checkpoint=checkpoint,
     )
     paths = tuple(
         dict.fromkeys(

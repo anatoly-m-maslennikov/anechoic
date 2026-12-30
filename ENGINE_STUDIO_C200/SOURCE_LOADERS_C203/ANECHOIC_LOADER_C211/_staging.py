@@ -2,6 +2,7 @@
 
 import json
 
+from ._checkpoint_sql import statements as checkpoint_statements
 from ._types import IngestionIssue, StagedAtom
 
 START_ATTEMPT = (
@@ -57,12 +58,15 @@ def _captures_and_issues(attempt, changes):
     return list(captures.values()), issues
 
 
-def stage_transaction(request, changes):
+def stage_transaction(
+    request, changes, *, checkpoint=None, raw_markdown=False
+):
     attempt = request.attempt_id
     previous = request.previous_generation
     foreground = request.phase == "foreground"
     captures, issues = _captures_and_issues(attempt, changes)
     return [
+        *([_RAW_LAYOUT_GUARD] if raw_markdown else []),
         (
             "WITH staged AS (UPDATE anechoic_loader.stg_ops_load_attempts SET status = 'done', "
             "generation = ?, generation_no = (SELECT COALESCE(max(generation_no), 0) + 1 "
@@ -82,16 +86,37 @@ def stage_transaction(request, changes):
             ],
         ),
         *_version_statements(
-            captures, request.full_inventory, attempt=attempt
+            captures,
+            request.full_inventory,
+            attempt=attempt,
+            raw_markdown=raw_markdown,
         ),
         *issues,
+        *(
+            checkpoint_statements(request, checkpoint, atomic=False)
+            if checkpoint is not None
+            else []
+        ),
     ]
 
 
 _GENERATION_PIN = "(SELECT number FROM temp.main.c211_attempt_generation)"
+_RAW_LAYOUT_GUARD = (
+    "SELECT CASE WHEN typeof((SELECT first(content) FROM anechoic_loader.stg_atoms)) = 'VARCHAR' "
+    "THEN true ELSE error('Raw staging requires explicit STG schema transition') END;",
+    [],
+)
+_RAW_CAPTURE = (
+    "CREATE TEMP TABLE c211_capture AS SELECT filepath, filename, "
+    "coalesce(header, 'null'::JSON) AS header, content FROM "
+    "(SELECT unnest(carrier) FROM (SELECT unnest(json_transform_strict(?::JSON, "
+    '\'[{"filepath":"VARCHAR","filename":"VARCHAR","header":"JSON","content":"VARCHAR"}]\')) AS carrier));'
+)
 
 
-def _version_statements(captures, full_inventory, *, attempt):
+def _version_statements(
+    captures, full_inventory, *, attempt, raw_markdown=False
+):
     if attempt is None:
         serial, pin_params = _GENERATION_PIN, []
     else:
@@ -99,10 +124,14 @@ def _version_statements(captures, full_inventory, *, attempt):
         pin_params = [attempt]
     return [
         (
-            "CREATE TEMP TABLE c211_capture AS SELECT filepath, filename, "
-            "coalesce(header, 'null'::JSON) AS header, coalesce(content, 'null'::JSON) AS content FROM "
-            "(SELECT unnest(carrier) FROM (SELECT unnest(json_transform_strict(?::JSON, "
-            '\'[{"filepath":"VARCHAR","filename":"VARCHAR","header":"JSON","content":"JSON"}]\')) AS carrier));',
+            _RAW_CAPTURE
+            if raw_markdown
+            else (
+                "CREATE TEMP TABLE c211_capture AS SELECT filepath, filename, "
+                "coalesce(header, 'null'::JSON) AS header, coalesce(content, 'null'::JSON) AS content FROM "
+                "(SELECT unnest(carrier) FROM (SELECT unnest(json_transform_strict(?::JSON, "
+                '\'[{"filepath":"VARCHAR","filename":"VARCHAR","header":"JSON","content":"JSON"}]\')) AS carrier));'
+            ),
             [
                 json.dumps(
                     captures,
@@ -174,7 +203,7 @@ def _guarded_finish(basis, startup_id, result):
 
 
 def atomic_stage_transaction(
-    request, changes, checked_projection, *, basis, startup_id
+    request, changes, checked_projection, *, basis, startup_id, checkpoint=None
 ):
     """Compose the bound C217 program after staging, before the final transition."""
     if not checked_projection:
@@ -196,6 +225,11 @@ def atomic_stage_transaction(
         ),
         *_version_statements(captures, request.full_inventory, attempt=None),
         *issues,
+        *(
+            checkpoint_statements(request, checkpoint, atomic=True)
+            if checkpoint is not None
+            else []
+        ),
         *checked_projection,
     ]
     projection_result_index = len(statements) - 1
