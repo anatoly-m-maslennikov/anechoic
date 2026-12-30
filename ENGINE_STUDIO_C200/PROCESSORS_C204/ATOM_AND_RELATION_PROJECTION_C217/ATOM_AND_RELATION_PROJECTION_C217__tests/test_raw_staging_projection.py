@@ -125,6 +125,19 @@ def test_raw_staging_verdicts_preserve_heading_evidence(sql_program):
     assert json.loads(row[columns.index("content")]) == legacy_sections
 
 
+def _install_projection(db, sql_program):
+    db.execute(
+        "CREATE TABLE atom_processor.int_parsed_atoms (id VARCHAR,version UBIGINT,path VARCHAR,formal_sections JSON,relations JSON)"
+    )
+    db.execute(
+        "CREATE TABLE atom_processor.int_parsed_atom_relations (source VARCHAR,source_version UBIGINT,relation VARCHAR,target VARCHAR)"
+    )
+    db.execute(
+        "CREATE TABLE atom_processor.ops_parse_atom_issues (path VARCHAR,id VARCHAR,version UBIGINT,code VARCHAR,message VARCHAR)"
+    )
+    db.execute(sql_program["mrt_ddl"])
+
+
 def test_owned_publication_pins_stg_and_commits_cursor_with_mrt(sql_program):
     duckdb = pytest.importorskip("duckdb")
     db = duckdb.connect(":memory:")
@@ -136,16 +149,7 @@ def test_owned_publication_pins_stg_and_commits_cursor_with_mrt(sql_program):
     db.execute(
         "CREATE TABLE anechoic_loader.stg_ops_load_attempts (attempt_id VARCHAR,generation VARCHAR,generation_no UBIGINT,status VARCHAR,retained BOOLEAN)"
     )
-    db.execute(
-        "CREATE TABLE atom_processor.int_parsed_atoms (id VARCHAR,version UBIGINT,path VARCHAR,formal_sections JSON,relations JSON)"
-    )
-    db.execute(
-        "CREATE TABLE atom_processor.int_parsed_atom_relations (source VARCHAR,source_version UBIGINT,relation VARCHAR,target VARCHAR)"
-    )
-    db.execute(
-        "CREATE TABLE atom_processor.ops_parse_atom_issues (path VARCHAR,id VARCHAR,version UBIGINT,code VARCHAR,message VARCHAR)"
-    )
-    db.execute(sql_program["mrt_ddl"])
+    _install_projection(db, sql_program)
     project = Path(__file__).resolve().parents[4]
     ddl_path = (
         project
@@ -211,7 +215,10 @@ def test_owned_publication_pins_stg_and_commits_cursor_with_mrt(sql_program):
     ):
         run("skip")
     claim(2, 1)
-    with pytest.raises(duckdb.Error, match="Invalid C217 publication claim or staged generation"):
+    with pytest.raises(
+        duckdb.Error,
+        match="Invalid C217 publication claim or staged generation",
+    ):
         run("next")
     # Resolve the conflicting claim before allowing generation 2 to publish.
     db.execute(
@@ -230,3 +237,146 @@ def test_owned_publication_pins_stg_and_commits_cursor_with_mrt(sql_program):
     assert db.execute(
         "SELECT count(*) FROM anechoic_loader.stg_atoms"
     ).fetchone() == (3,)
+
+
+def test_transition_recaptures_disk_before_new_int_and_mrt(
+    sql_program, tmp_path
+):
+    from ENGINE_STUDIO_C200.ENGINE_RUNTIME_C201._raw_storage_transition import (
+        Approval,
+        TargetDDL,
+        plan,
+    )
+    from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._checkpoint import (
+        Basis,
+    )
+    from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._file_capture import (
+        CheckpointInput,
+        FileCapture,
+    )
+    from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._staging import (
+        stage_transaction,
+    )
+    from ENGINE_STUDIO_C200.SOURCE_LOADERS_C203.ANECHOIC_LOADER_C211._types import (
+        Change,
+        LoadRequest,
+        Scope,
+        WatcherAdmission,
+    )
+
+    duckdb = pytest.importorskip("duckdb")
+    db = duckdb.connect(":memory:")
+    db.execute("CREATE SCHEMA anechoic_loader")
+    db.execute("CREATE SCHEMA atom_processor")
+    specs = (
+        Path(__file__).resolve().parents[4]
+        / "_anechoic_anechoic/ENGINE_STUDIO_C200"
+    )
+
+    def declaration(atom, folder):
+        text = next(specs.glob(f"**/{folder}/{atom}-*.md")).read_text()
+        return text.split("```sql\n")[1].split("```")[0].strip()
+
+    db.execute(declaration("AN-S-5853", "_SWE"))
+    db.execute(
+        "CREATE TABLE anechoic_loader.stg_ops_load_attempts (attempt_id VARCHAR,generation VARCHAR,generation_no UBIGINT,status VARCHAR,retained BOOLEAN)"
+    )
+    db.execute(
+        "INSERT INTO anechoic_loader.stg_ops_load_attempts VALUES ('legacy','g7',7,'done',true)"
+    )
+    db.execute(
+        "INSERT INTO anechoic_loader.stg_atoms VALUES ('/legacy/a.md',7,NULL,'a.md','{}','{\"Summary\":\"legacy map\"}')"
+    )
+    _install_projection(db, sql_program)
+    db.execute(
+        'INSERT INTO atom_processor.mrt_atoms ("Header.Identity.ID","Header.Revision.version") VALUES (\'AN-S-99\',1)'
+    )
+    target = TargetDDL(
+        *(
+            declaration(atom, "02_ready")
+            for atom in ("AN-S-5853", "AN-S-5935", "AN-S-5931")
+        )
+    )
+    layout, name = db.execute(
+        "SELECT sha256(sql),current_database() FROM duckdb_tables() WHERE schema_name='anechoic_loader' AND table_name='stg_atoms'"
+    ).fetchone()
+    approval = Approval(name, "g7", 7, layout, target.digest())
+    db.execute("BEGIN")
+    for sql, params in plan(approval, target):
+        db.execute(sql, params)
+    db.execute("COMMIT")
+    assert db.execute(
+        "SELECT count(*) FROM atom_processor.mrt_atoms"
+    ).fetchone() == (0,)
+
+    root = tmp_path / "control"
+    root.mkdir()
+    body = "\r\n## Summary\r\nFresh disk capture\r\n## Decision\r\nRetain raw body\r\n## Details\r\nReproject\r\n"
+    header = {
+        "atom_family": "SPEC",
+        "atom_id": "AN-S-8",
+        "tier": 2,
+        "container": {"component": "C00"},
+        "context": {"template": "decision", "viewpoint": "SWE"},
+        "state": {"status": "active", "version": 1},
+    }
+    (root / "AN-S-8.md").write_bytes(
+        ("---\r\n" + json.dumps(header) + "\r\n---\r\n" + body).encode()
+    )
+    scope = Scope("p", "runtime", "instance")
+    watcher = WatcherAdmission(scope, "watch", (str(root),))
+    capture = FileCapture(
+        watcher,
+        raw_markdown=True,
+        checkpoint=CheckpointInput(
+            Basis("p", str(root), "", "AN-", 1), 7, 8, None
+        ),
+    )
+    request = LoadRequest(
+        "stage-8",
+        scope,
+        "watch",
+        "g8",
+        "g7",
+        "continuous",
+        watcher.roots,
+        tuple(Change("changed", path) for path in capture.initial_paths()),
+        reconcile=True,
+    )
+    captured = capture(request)
+    db.execute(
+        "INSERT INTO anechoic_loader.stg_ops_load_attempts VALUES ('stage-8',NULL,NULL,'started',false)"
+    )
+    db.execute("BEGIN")
+    for sql, params in stage_transaction(
+        request,
+        captured.changes,
+        checkpoint=captured.checkpoint,
+        raw_markdown=True,
+    ):
+        db.execute(sql, params)
+    db.execute("COMMIT")
+    assert db.execute(
+        "SELECT content FROM anechoic_loader.stg_atoms"
+    ).fetchone() == (body,)
+    assert db.execute(
+        "SELECT count(*) FROM atom_processor.mrt_atoms"
+    ).fetchone() == (0,)
+
+    db.execute(
+        "INSERT INTO atom_processor.ops_publication_commits VALUES ('p','db',repeat('a',64),8,NULL,'runtime','instance','writer','publish-8','tx-8','dispatching')"
+    )
+    db.execute("BEGIN")
+    for statement in sql_program["migrated"]:
+        db.execute(statement["sql"], statement["parameters"])
+    assert db.fetchone() == (True, 8)
+    db.execute("COMMIT")
+    assert db.execute(
+        "SELECT id FROM atom_processor.int_parsed_atoms"
+    ).fetchall() == [("AN-S-8",)]
+    assert db.execute(
+        'SELECT "Header.Identity.ID","Content.Summary" FROM atom_processor.mrt_atoms'
+    ).fetchall() == [("AN-S-8", "Fresh disk capture")]
+    assert db.execute(
+        "SELECT content FROM anechoic_loader.stg_atoms_legacy_sections"
+    ).fetchone() == ('{"Summary":"legacy map"}',)
