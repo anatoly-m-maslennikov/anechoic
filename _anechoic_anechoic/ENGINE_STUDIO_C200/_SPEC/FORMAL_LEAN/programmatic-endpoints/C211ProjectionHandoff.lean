@@ -193,6 +193,36 @@ def recoverPublication (issued : PublicationRequest) (retained : Option Publicat
     else .unknown
   | _, _ => .unknown
 
+/-- All ports are owner-local. `serialize` holds the per-basis operation lane
+    for the entire callback. `compareAndSet` returns authoritative evidence
+    only for its own newly confirmed transition, never for a replay/readback. -/
+structure PublicationPorts where
+  serialize : DeclarationBasis → IO (Settlement PublicationReceipt) → IO (Settlement PublicationReceipt)
+  readUnresolved : DeclarationBasis → IO (List Intent)
+  compareAndSet : Intent → Intent → IO (Option (Intent × Intent))
+  sendNative : PublicationRequest → IO (Settlement PublicationReceipt)
+  readMarker : PublicationRequest → IO (Option PublicationMarker)
+  readNative : PublicationRequest → IO (Option PublicationReceipt)
+
+/-- The actual owner call site. A restart can resolve a committed invocation
+    by reading evidence; it cannot mint a dispatch slot from an existing
+    dispatching row. The single slot lives in this callback before send. -/
+def runPublication (ports : PublicationPorts) (issued : PublicationRequest) :
+    IO (Settlement PublicationReceipt) :=
+  ports.serialize issued.basis do
+    let before ← ports.readUnresolved issued.basis
+    let current := recoverPublication issued (← ports.readMarker issued) (← ports.readNative issued)
+    match current with
+    | .confirmed _ => pure current
+    | _ =>
+      match claimDispatch issued before, before with
+      | some next, [prior] =>
+        let confirmation ← ports.compareAndSet prior next
+        let slot ← IO.mkRef (slotAfterClaim issued before confirmation)
+        let _ ← dispatchOnce slot issued ports.sendNative
+        pure (recoverPublication issued (← ports.readMarker issued) (← ports.readNative issued))
+      | _, _ => pure .unknown
+
 def mayMarkReady (stageIssued : StageRequest) (stageRetained : Option StageReceipt)
     (stageNative : NativeOutcome StageRequest StageReceipt) (stageReply : Settlement StageReceipt)
     (issued : PublicationRequest) (retained : Option PublicationMarker)

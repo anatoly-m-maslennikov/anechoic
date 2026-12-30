@@ -109,9 +109,23 @@ def componentAPI := activeComponentInventory .atomProjection
 
 def c217_admit_publication := Anechoic.Programmatic.C211ProjectionHandoff.admitTarget
 def c217_claim_dispatch := Anechoic.Programmatic.C211ProjectionHandoff.claimDispatch
-def c217_slot_after_claim := Anechoic.Programmatic.C211ProjectionHandoff.slotAfterClaim
-def c217_dispatch_once := Anechoic.Programmatic.C211ProjectionHandoff.dispatchOnce
 def c217_visible_at := Anechoic.Programmatic.C211ProjectionHandoff.visibleAt
 def c217_publication_marker := Anechoic.Programmatic.C211ProjectionHandoff.markerFor
 def c217_recover_publication := Anechoic.Programmatic.C211ProjectionHandoff.recoverPublication
+```
+
+## Formal Solution
+
+The owner operation below retains the one slot inside the serialized
+publication lane. The only native send is inside `runPublication`, after
+consuming the slot created by that operation's confirmed claim. A later
+invocation that finds the intent already dispatching only settles it from
+retained C209 evidence. It cannot create another slot.
+
+```lean
+open Anechoic.Programmatic.C211ProjectionHandoff
+
+def c217_publish_next (ports : PublicationPorts) (issued : PublicationRequest) :
+    IO (Settlement PublicationReceipt) :=
+  runPublication ports issued
 ```
