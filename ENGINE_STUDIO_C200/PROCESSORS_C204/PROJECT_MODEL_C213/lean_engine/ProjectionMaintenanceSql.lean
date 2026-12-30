@@ -31,15 +31,18 @@ def stagedCarriers (basis : StagedBasis) : SqlStatement :=
     admitted Project. Walk each version without joining across versions,
     then combine affected paths. Set recursion terminates on repeated paths;
     it does not replace the validator's checks on the graphs themselves. -/
-def affectedDeltaPaths (predecessorEdges currentEdges : SqlStatement) : SqlStatement :=
-  ⟨"WITH RECURSIVE seed AS MATERIALIZED (" ++ directDeltaPaths.sql ++ "), " ++
+def expandAffectedPaths (seed predecessorEdges currentEdges : SqlStatement) : SqlStatement :=
+  ⟨"WITH RECURSIVE seed AS MATERIALIZED (" ++ seed.sql ++ "), " ++
     "edges AS MATERIALIZED (SELECT 0 AS basis, prerequisite_path, dependent_path FROM (" ++
     predecessorEdges.sql ++ ") predecessor UNION ALL SELECT 1 AS basis, prerequisite_path, dependent_path FROM (" ++
     currentEdges.sql ++ ") current_edges), closure(basis, path) AS (" ++
     "SELECT b.basis, s.path FROM seed s CROSS JOIN (VALUES (0), (1)) b(basis) " ++
     "UNION SELECT c.basis, e.dependent_path FROM closure c JOIN edges e " ++
     "ON e.basis = c.basis AND e.prerequisite_path = c.path) SELECT DISTINCT path FROM closure",
-    predecessorEdges.parameters ++ currentEdges.parameters⟩
+    seed.parameters ++ predecessorEdges.parameters ++ currentEdges.parameters⟩
+
+def affectedDeltaPaths (predecessorEdges currentEdges : SqlStatement) : SqlStatement :=
+  expandAffectedPaths directDeltaPaths predecessorEdges currentEdges
 
 /-- The build supplies the checked affected-path query, including retained
     dependents. It reads staging and its pinned basis, not the targets below.

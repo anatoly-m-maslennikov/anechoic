@@ -123,3 +123,110 @@ def test_raw_staging_verdicts_preserve_heading_evidence(sql_program):
     assert row is not None
     assert row[columns.index("message")] is None
     assert json.loads(row[columns.index("content")]) == legacy_sections
+
+
+def test_owned_publication_pins_stg_and_commits_cursor_with_mrt(sql_program):
+    duckdb = pytest.importorskip("duckdb")
+    db = duckdb.connect(":memory:")
+    db.execute("CREATE SCHEMA anechoic_loader")
+    db.execute("CREATE SCHEMA atom_processor")
+    db.execute(
+        "CREATE TABLE anechoic_loader.stg_atoms (filepath VARCHAR,filename VARCHAR,header JSON,content VARCHAR,valid_from UBIGINT,valid_until UBIGINT)"
+    )
+    db.execute(
+        "CREATE TABLE anechoic_loader.stg_ops_load_attempts (attempt_id VARCHAR,generation VARCHAR,generation_no UBIGINT,status VARCHAR,retained BOOLEAN)"
+    )
+    db.execute(
+        "CREATE TABLE atom_processor.int_parsed_atoms (id VARCHAR,version UBIGINT,path VARCHAR,formal_sections JSON,relations JSON)"
+    )
+    db.execute(
+        "CREATE TABLE atom_processor.int_parsed_atom_relations (source VARCHAR,source_version UBIGINT,relation VARCHAR,target VARCHAR)"
+    )
+    db.execute(
+        "CREATE TABLE atom_processor.ops_parse_atom_issues (path VARCHAR,id VARCHAR,version UBIGINT,code VARCHAR,message VARCHAR)"
+    )
+    db.execute(sql_program["mrt_ddl"])
+    project = Path(__file__).resolve().parents[4]
+    ddl_path = (
+        project
+        / "_anechoic_anechoic/ENGINE_STUDIO_C200/PROCESSORS_C204/ATOM_AND_RELATION_PROJECTION_C217/02_ready/AN-S-5931-SWE-TABLE_DDL--define-publication-commit-markers.md"
+    )
+    db.execute(ddl_path.read_text().split("```sql\n")[1].split("```")[0])
+    header = {
+        "atom_family": "SPEC",
+        "tier": 2,
+        "container": {"component": "C00"},
+        "context": {"template": "decision", "viewpoint": "SWE"},
+        "state": {"status": "active", "version": 1},
+    }
+    for number in (1, 2, 3):
+        db.execute(
+            "INSERT INTO anechoic_loader.stg_ops_load_attempts VALUES (?, ?, ?, 'done', TRUE)",
+            [f"stage-{number}", f"g{number}", number],
+        )
+        db.execute(
+            "INSERT INTO anechoic_loader.stg_atoms VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                f"/project/{number}.md",
+                f"{number}.md",
+                json.dumps(header | {"atom_id": f"AN-S-{number}"}),
+                f"## Summary\nGeneration {number}\n## Decision\nKeep it\n## Details\nTest it",
+                number,
+                number + 1 if number < 3 else None,
+            ],
+        )
+
+    def claim(generation, predecessor):
+        db.execute(
+            "INSERT INTO atom_processor.ops_publication_commits VALUES ('p','db',repeat('a',64),?,?,'runtime','instance','writer',?,?,'dispatching')",
+            [
+                generation,
+                predecessor,
+                f"publish-{generation}",
+                f"tx-{generation}",
+            ],
+        )
+
+    def run(name):
+        db.execute("BEGIN")
+        try:
+            for statement in sql_program[name]:
+                db.execute(statement["sql"], statement["parameters"])
+            result = db.fetchone()
+            db.execute("COMMIT")
+            return result
+        except duckdb.Error:
+            db.execute("ROLLBACK")
+            raise
+
+    claim(1, None)
+    assert run("first") == (True, 1)
+    assert db.execute(
+        'SELECT "Header.Identity.ID" FROM atom_processor.mrt_atoms'
+    ).fetchall() == [("AN-S-1",)]
+    claim(3, 1)
+    with pytest.raises(
+        duckdb.Error,
+        match="Invalid C217 publication claim or staged generation",
+    ):
+        run("skip")
+    claim(2, 1)
+    with pytest.raises(duckdb.Error, match="Invalid C217 publication claim or staged generation"):
+        run("next")
+    # Resolve the conflicting claim before allowing generation 2 to publish.
+    db.execute(
+        "UPDATE atom_processor.ops_publication_commits SET settlement='aborted' WHERE generation_no=3"
+    )
+    assert run("next") == (True, 2)
+    assert db.execute(
+        'SELECT "Header.Identity.ID" FROM atom_processor.mrt_atoms'
+    ).fetchall() == [("AN-S-2",)]
+    assert db.execute(
+        "SELECT id FROM atom_processor.int_parsed_atoms"
+    ).fetchall() == [("AN-S-2",)]
+    assert db.execute(
+        "SELECT generation_no FROM atom_processor.ops_publication_commits WHERE settlement='committed' ORDER BY 1"
+    ).fetchall() == [(1,), (2,)]
+    assert db.execute(
+        "SELECT count(*) FROM anechoic_loader.stg_atoms"
+    ).fetchone() == (3,)
