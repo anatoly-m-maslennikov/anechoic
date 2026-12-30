@@ -91,6 +91,27 @@ def _admitted(scope, watcher, request):
     )
 
 
+def _carrier_matches(item, *, raw_markdown, may_reuse):
+    change, carrier = item.change, item.carrier
+    if change.kind == "removed":
+        return isinstance(carrier, Removed) and carrier.filepath == change.path
+    expected = change.to_path if change.kind == "renamed" else change.path
+    if (
+        expected is None
+        or not isinstance(
+            carrier, (StagedAtom, IngestionIssue, RetainedCarrier)
+        )
+        or carrier.filepath != expected
+        or carrier.filename != expected.rsplit("/", 1)[-1]
+    ):
+        return False
+    if isinstance(carrier, RetainedCarrier):
+        return may_reuse
+    if isinstance(carrier, IngestionIssue):
+        return bool(carrier.code.strip() and carrier.message.strip())
+    return not raw_markdown or isinstance(carrier.content, str)
+
+
 def _capture_matches(request, captured):
     if (
         not isinstance(captured, Capture)
@@ -104,42 +125,17 @@ def _capture_matches(request, captured):
         or tuple(item.change for item in captured.changes) != request.changes
     ):
         return False
-    for item in captured.changes:
-        change, carrier = item.change, item.carrier
-        if change.kind == "removed":
-            if (
-                not isinstance(carrier, Removed)
-                or carrier.filepath != change.path
-            ):
-                return False
-            continue
-        expected = change.to_path if change.kind == "renamed" else change.path
-        if (
-            expected is None
-            or not isinstance(
-                carrier, (StagedAtom, IngestionIssue, RetainedCarrier)
-            )
-            or carrier.filepath != expected
-            or carrier.filename != expected.rsplit("/", 1)[-1]
-        ):
-            return False
-        if (
-            captured.raw_markdown
-            and isinstance(carrier, StagedAtom)
-            and not isinstance(carrier.content, str)
-        ):
-            return False
-        if isinstance(carrier, RetainedCarrier) and (
-            not captured.raw_markdown
-            or captured.checkpoint is None
-            or not request.full_inventory
-        ):
-            return False
-        if isinstance(carrier, IngestionIssue) and (
-            not carrier.code.strip() or not carrier.message.strip()
-        ):
-            return False
-    return True
+    may_reuse = (
+        captured.raw_markdown
+        and request.full_inventory
+        and captured.checkpoint is not None
+    )
+    return all(
+        _carrier_matches(
+            item, raw_markdown=captured.raw_markdown, may_reuse=may_reuse
+        )
+        for item in captured.changes
+    )
 
 
 def _writer_admitted(writer, statement_grant, batch_grant, scope):

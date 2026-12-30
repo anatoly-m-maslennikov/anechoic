@@ -246,6 +246,33 @@ def test_raw_snapshot_reuses_only_the_retained_versions(tmp_path, monkeypatch):
         "SELECT changed_generation FROM anechoic_loader.stg_watch_checkpoint WHERE path='.'"
     ).fetchone() == (2,)
 
+    assert reconciled.checkpoint is not None
+    prior = restore(
+        reconciled.checkpoint.basis, 2, db.execute(READ_ROWS).fetchall()
+    )
+    next_request = replace(
+        request,
+        attempt_id="attempt-3",
+        previous_generation="g2",
+        generation="g3",
+    )
+    next_capture = FileCapture(
+        watcher,
+        raw_markdown=True,
+        checkpoint=CheckpointInput(basis, 2, 3, prior, True),
+    )(next_request)
+    db.execute(
+        "DELETE FROM anechoic_loader.stg_atoms WHERE filename='AN-keep.md'"
+    )
+    with pytest.raises(
+        duckdb.Error, match="Retained checkpoint carrier disagrees with STG"
+    ):
+        stage(next_request, next_capture)
+    db.execute("ROLLBACK")
+    assert db.execute(
+        "SELECT changed_generation FROM anechoic_loader.stg_watch_checkpoint WHERE path='.'"
+    ).fetchone() == (2,)
+
 
 def test_stg_and_checkpoint_write_share_one_transaction():
     duckdb = pytest.importorskip("duckdb")
