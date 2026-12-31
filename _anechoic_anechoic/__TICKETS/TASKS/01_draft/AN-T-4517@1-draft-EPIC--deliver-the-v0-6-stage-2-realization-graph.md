@@ -13,7 +13,7 @@ relations:
 state:
   status: draft
   version: 1
-  updated_at: '2026-12-21T07:30:55Z'
+  updated_at: '2026-12-30T17:41:30Z'
 ---
 
 ## Summary
@@ -50,6 +50,7 @@ As-Is realization facts to the published Formal Spec.
    after C210 confirms writing the complete CSV. MCP only relays the response.
    Generate and verify both branches against the promoted Stage 2 contracts.
    Stage 1 continues to return complete matrices inline and writes no result files.
+7. Complete legacy runtime retirement, moved from [AN-T-4521](../in_work/AN-T-4521-EPIC--consolidate-studio-after-the-stage-1-release.md). Inventory legacy launch, build, release, and consumer paths. Move supported uses and needed shared code to Studio-owned paths, then remove the legacy runtime, launchers, packaging, fallback paths, and obsolete references. Preserve independent setup functions, Project data, authored configuration, and historical Specs and releases.
 
 ## Definition of Done
 
@@ -64,6 +65,7 @@ As-Is realization facts to the published Formal Spec.
   evidence link to the exact delivered implementation.
 - Static case definitions are generated from the current Active Spec, with
   equivalent coverage and verified provenance.
+- Studio is the only supported runtime in code, launch, and release paths. Verify retained setup functions, Project data, authored configuration, and history. Historical evidence may still refer to the retired runtime.
 
 Automatic conformance publication, additional editing tools, and IWE
 Console are out of scope for Stage 2.

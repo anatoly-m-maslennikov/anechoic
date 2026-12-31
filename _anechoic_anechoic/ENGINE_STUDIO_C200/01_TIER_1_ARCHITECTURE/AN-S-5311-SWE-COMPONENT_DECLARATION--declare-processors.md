@@ -7,15 +7,15 @@ tier: 1
 context:
   template: component_declaration
   viewpoint: SWE
-state:
-  status: active
-  version: 9
-  updated_at: '2026-12-28T23:41:32Z'
 relations:
   IS_REPLACEMENT_FOR:
   - AN-S-5311@8
+  - AN-S-5311@9
+state:
+  status: active
+  version: 10
+  updated_at: '2026-12-30T19:58:10+00:00'
 ---
-
 ## Summary
 
 Declare Processors
@@ -52,6 +52,9 @@ selected Formal source block for that build type. The processor records an
 Atom-revision or prose-only provenance change even where the selected Formal
 block bytes are unchanged; that change preserves the formal-source hash, not
 the prior provenance record.
+
+Order the recorded sources by stage and by ascending numeric Atom ID inside each group or Canonical subgroup. Keep Project Structure identity-only; Architecture takes the non-identity declarations and solutions. Compile the Canonical manifest layers L1 → L2 → L3; after manifest compilation and package assembly, the shared-module prefix is `lean_edsl` → `formal_statement_syntax` → `anechoic_abstract_model` → `project_kinds` → `anechoic_project_model` → `relation_catalog` → `model_manifests` → `parent_relation_admission`, before the remaining engine modules.
+Compile against the current resolved Lean import graph. Within the current group or subgroup, take the lowest Atom ID whose imports are ready; generated modules without Atom IDs use their declared build positions. When a selected group requires an artifact from a later group, compile only the required prerequisite closure early, using the same dependency and Atom ID ordering; record its exact source in the precompile basis before invocation without advancing that group's admission or publication. Refuse missing or ambiguous imports and cycles; never substitute the compiler trace for the recorded source order.
 
 The full chain records its ordered stage source hashes—Canonical Model →
 Project Model → Project Structure → Policies → Traits → Architecture—and a

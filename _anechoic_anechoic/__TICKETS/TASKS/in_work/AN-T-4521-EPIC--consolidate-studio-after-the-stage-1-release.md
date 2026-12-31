@@ -13,7 +13,7 @@ relations:
 state:
   status: in_work
   version: 1
-  updated_at: '2026-12-30T17:21:15Z'
+  updated_at: '2026-12-30T19:01:16Z'
 ---
 
 ## Summary
@@ -22,7 +22,7 @@ Consolidate Studio after the Stage 1 release
 
 ## Task
 
-Make the released Studio the only supported runtime. Close the MCP authoring
+Consolidate the installed Studio release and shorten the release cycle. Close the MCP authoring
 gaps exposed by the
 [Stage 1 release](../done/AN-T-4514-EPIC--rebuild-engine-studio-for-v0-6.md).
 Stop the separate import-repair effort. Preserve the verified fixes, baseline
@@ -35,8 +35,7 @@ in their existing Epics.
 **Implementation order:** Finish and verify Ticket/Epic and authored Project
 Config lifecycle support, together with the required MCP connection changes
 and related renames. Once that authoring works through MCP, run the local
-release. Resume legacy retirement only after that release. Import repair is
-stopped and does not block this sequence; keep the configured gates unchanged.
+release. Full legacy retirement is Stage 2 work in [AN-T-4517](../01_draft/AN-T-4517@1-draft-EPIC--deliver-the-v0-6-stage-2-realization-graph.md). Import repair is stopped; keep the configured gates unchanged.
 
 1. **MCP authoring.** Extend the existing lifecycle tools to support Tickets,
    including Epics, and authored Project Config. Review supported operations,
@@ -68,12 +67,8 @@ stopped and does not block this sequence; keep the configured gates unchanged.
    shorten the slowest steps. Measure the comparable end-to-end suite against
    15 minutes, with no loss of gate coverage, severity, or case provenance.
    Shorten the time from a fix to the verified replacement serving in production, and from a production issue to the next fix. Fail on cheap checks first, reuse exact verified Lean compilation and preparation artifacts, and run independent checks in parallel where safe. Report time to first failure, qualification and verified production cutover separately. Keep production installation separately authorized and preserve all configured gates and verified cleanup. Use a new Spec, independent Spec review, and Active promotion before implementation.
-   Keep reusable `.olean` artifacts between releases under the explicitly selected and trusted host Project’s `.anechoic_tmp/cache/olean/`, or another Project-local location approved by the Operator. Never fall back to a global cache, a peer Project, or the frozen checkout. Rebuild on unknown, changed, or corrupt compiler inputs; keep mutable entries outside the source freeze, image, packaged evidence, and authored Project artifacts. Run admission and all configured gates fresh, and compare clean/warm results and fix-to-production timing.
-3. **Retire the legacy runtime after the local release.** Identify the
-   remaining launch, build, release, and consumer paths. Move supported uses
-   and needed shared code to their Studio-owned paths, then remove the legacy
-   runtime, launchers, packaging, fallback paths, and obsolete references.
-   Preserve Project data, authored configuration, and historical Specs and releases.
+   Keep reusable `.olean` artifacts between releases under the explicitly selected and trusted host Project’s `.anechoic_tmp/cache/olean/`, or another Project-local location approved by the Operator. Never fall back to a global cache, a peer Project, or the frozen checkout. Rebuild on unknown, changed, or corrupt compiler inputs; keep mutable entries outside the source freeze, image, packaged evidence, and authored Project artifacts. Run admission and all configured gates fresh, and compare clean/warm results and fix-to-production timing. Mirror the Lean module tree in the cache: place a versioned `.olean.origin.json` sidecar next to each `.olean`, recording the original Lean source hash, a fingerprint of the complete compiler inputs for that specific object, and output digests including required companions. Unrelated files and the release commit are not cache keys. A missing or mismatched sidecar or artifact is a miss.
+3. **Reuse unchanged generated release cases.** Regenerate only cases affected by changed inputs, assemble the complete current plan, and verify its full inventory and provenance before any runner uses it. Remove repeated work only when it proves the same obligation. Keep configured gate coverage, severity, and fresh runtime evidence; this does not move the Stage 2 Static case migration into Stage 1.5.
 4. **Stop the import-repair slice.** Keep the baseline and recorded fixes and
    remaining findings. Do not claim a majority repair or suppress findings,
    narrow coverage, or otherwise change the configured checks.
@@ -110,8 +105,7 @@ stopped and does not block this sequence; keep the configured gates unchanged.
   effects, same-IID smoke and live canary, and verified cleanup. Its evidence
   identifies the tested IID and reports comparable suite timing against the
   15-minute target without weakening case provenance, coverage or severity. Measure fix-to-verified-production latency and demonstrate faster iteration against matched evidence; a diagnostic pass alone is not a release.
-- After the local release, Studio is the only supported runtime in code,
-  launch, and release paths. Project data, authored configuration, and
-  history are preserved.
+- Verified Project-local `.olean` reuse and incremental release-case generation are wired into qualification. Clean, warm, and changed-input runs confirm exact case-plan bytes for each input state, equivalent checked outputs, and unchanged gate behavior. Report measured savings and distinguish isolated timings from full release timing.
+- The installed Studio replacement preserves Project data, authored configuration, and history. Full legacy retirement is not a Stage 1.5 completion requirement.
 - The import baseline, verified repairs, and remaining findings are retained
   as evidence. No majority-fix claim or import gate change is required.
